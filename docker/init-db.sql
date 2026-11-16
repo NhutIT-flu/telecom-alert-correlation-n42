@@ -11,7 +11,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 -- Tạo database riêng cho SonarQube trên cùng PostgreSQL server (tránh cảnh báo Embedded H2)
 SELECT 'CREATE DATABASE sonarqube'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec;
 
 -- ============================================================
 -- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - events)
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp_inferred BOOLEAN DEFAULT TRUE,
     source_ip VARCHAR(45) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
-    -- Missing PRI is valid input: preserve unknown values as NULL, without inventing a priority.
+    -- Thiếu PRI là dữ liệu hợp lệ: giữ NULL, không tự gán facility/severity.
     facility SMALLINT CHECK (facility >= 0 AND facility <= 23),
     severity SMALLINT CHECK (severity >= 0 AND severity <= 7),
     vendor VARCHAR(30) NOT NULL,
@@ -51,27 +51,21 @@ SELECT create_hypertable(
 -- ============================================================
 -- 3. HỆ THỐNG CHỈ MỤC B-TREE TỐI ƯU HÓA TRUY VẤN (events)
 -- ============================================================
--- 3.1. Chỉ mục lọc cảnh báo nguy cấp theo dòng thời gian (Jira DoD)
-CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev 
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev
     ON events (event_timestamp DESC, severity);
 
--- 3.2. Chỉ mục lọc lịch sử cảnh báo theo thiết bị (Jira DoD)
-CREATE INDEX IF NOT EXISTS idx_alerts_host_ts 
+CREATE INDEX IF NOT EXISTS idx_alerts_host_ts
     ON events (hostname, event_timestamp DESC);
 
--- 3.3. Chỉ mục đa thuộc tính kết hợp thời gian - thiết bị - mức nghiêm trọng (Quyết định D-02)
-CREATE INDEX IF NOT EXISTS idx_alerts_ts_host_sev 
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_host_sev
     ON events (event_timestamp DESC, hostname, severity);
 
--- 3.4. Chỉ mục lọc theo hãng thiết bị và thời gian
-CREATE INDEX IF NOT EXISTS idx_alerts_vendor_ts 
+CREATE INDEX IF NOT EXISTS idx_alerts_vendor_ts
     ON events (vendor, event_timestamp DESC);
-
 
 -- ============================================================
 -- 4. BẢNG SỰ CỐ GỐC TƯƠNG QUAN (Module M6 - alerts)
 -- ============================================================
--- Lưu vết các sự cố mạng sau khi chạy thuật toán gom nhóm và suy diễn nguyên nhân gốc (RCA)
 CREATE TABLE IF NOT EXISTS alerts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     incident_name VARCHAR(255) NOT NULL,
@@ -80,7 +74,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     root_cause_type VARCHAR(100) NOT NULL,
     root_cause_alert_id UUID,
     severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
-    status VARCHAR(30) NOT NULL DEFAULT 'OPEN' 
+    status VARCHAR(30) NOT NULL DEFAULT 'OPEN'
         CHECK (status IN ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED')),
     first_seen TIMESTAMPTZ NOT NULL,
     last_seen TIMESTAMPTZ NOT NULL,
@@ -94,7 +88,6 @@ CREATE TABLE IF NOT EXISTS alerts (
 -- ============================================================
 -- 5. BẢNG LIÊN KẾT CẢNH BÁO - SỰ CỐ (alert_events)
 -- ============================================================
--- Quan hệ nhiều-nhiều liên kết danh sách các cảnh báo thuộc về một sự cố gốc
 CREATE TABLE IF NOT EXISTS alert_events (
     incident_id UUID NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
     alert_id UUID NOT NULL,
@@ -109,18 +102,17 @@ CREATE TABLE IF NOT EXISTS alert_events (
 -- ============================================================
 -- 6. HỆ THỐNG CHỈ MỤC CHO MODULE TƯƠNG QUAN (M6)
 -- ============================================================
-CREATE INDEX IF NOT EXISTS idx_incidents_status_last_seen 
+CREATE INDEX IF NOT EXISTS idx_incidents_status_last_seen
     ON alerts (status, last_seen DESC);
 
-CREATE INDEX IF NOT EXISTS idx_incidents_host_last_seen 
+CREATE INDEX IF NOT EXISTS idx_incidents_host_last_seen
     ON alerts (hostname, last_seen DESC);
 
-CREATE INDEX IF NOT EXISTS idx_incidents_severity 
+CREATE INDEX IF NOT EXISTS idx_incidents_severity
     ON alerts (severity, last_seen DESC);
 
-CREATE INDEX IF NOT EXISTS idx_incident_events_alert 
+CREATE INDEX IF NOT EXISTS idx_incident_events_alert
     ON alert_events (alert_id, event_timestamp);
-
 
 -- ============================================================
 -- 7. CHÚ THÍCH TÀI LIỆU LƯỢC ĐỒ (Documentation Comments)
@@ -131,28 +123,20 @@ COMMENT ON TABLE alerts IS 'Bảng lưu trữ sự cố mạng viễn thông đ�
 COMMENT ON COLUMN alerts.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
 COMMENT ON TABLE alert_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
 
-
 -- ============================================================
 -- 8. ĐỀ XUẤT CHÍNH SÁCH NÉN DỮ LIỆU & LƯU TRỮ (Chờ phê duyệt)
 -- ============================================================
 -- Trạng thái: ĐỀ XUẤT CHỜ DUYỆT (PROPOSED - PENDING FORMAL APPROVAL)
 -- Căn cứ: docs/N42-16_DESIGN.md, DATA_AND_API_DESIGN.md Mục 2
 --
--- LƯU Ý BẢO MẬT & AN TOÀN DỮ LIỆU (Review N42-16 ngày 22/11/2026):
--- Tuyệt đối KHÔNG kích hoạt tự động các lệnh nén và xóa retention trong quá trình khởi tạo (bootstrap) CSDL.
--- Các câu lệnh dưới đây được lưu lại dưới dạng template tham chiếu để Quản trị viên hệ thống (DBA)
--- kích hoạt bằng kịch bản di chuyển (migration script) sau khi đã có văn bản phê duyệt chính thức
--- về thời hạn lưu trữ và thử nghiệm phục hồi dữ liệu thành công.
+-- Tuyệt đối KHÔNG kích hoạt tự động các lệnh nén và xóa retention trong
+-- quá trình khởi tạo (bootstrap) CSDL. Các lệnh dưới đây chỉ là template
+-- tham chiếu cho DBA sau khi có phê duyệt và bằng chứng phục hồi dữ liệu.
 --
--- 8.1. Đề xuất bật tính năng nén TimescaleDB Native Compression cho hypertable events:
 -- ALTER TABLE events SET (
 --     timescaledb.compress,
 --     timescaledb.compress_segmentby = 'hostname, vendor',
 --     timescaledb.compress_orderby = 'event_timestamp DESC'
 -- );
---
--- 8.2. Đề xuất lập lịch chính sách nén tự động sau 7 ngày (7-day chunk compression):
 -- SELECT add_compression_policy('events', INTERVAL '7 days', if_not_exists => TRUE);
---
--- 8.3. Đề xuất lập lịch chính sách lưu trữ (Data Retention Policy - Đề xuất 30 ngày Lab / 90 ngày Prod):
 -- SELECT add_retention_policy('events', INTERVAL '30 days', if_not_exists => TRUE);
