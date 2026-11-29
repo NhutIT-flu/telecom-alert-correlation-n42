@@ -1,32 +1,27 @@
 # -*- coding: utf-8 -*-
-"""
-Unit Tests cho công cụ sinh dữ liệu giả lập CLI 3 nguồn (tools/generator.py - N42-11).
-Kiểm tra:
-- Định dạng bản tin RFC 3164 và RFC 5424 đa hãng (Cisco, Huawei, Fortinet, Mixed).
-- Tính tất định khi truyền --seed số nguyên hoặc chuỗi kịch bản như KB-08-v1 (FR-13 / TC-REP-001).
-- Tuân thủ 100% dải IP Private Lab RFC 1918 & TEST-NET-3 RFC 5737 (AC-08 / TC-SEC-001 / D-09).
-- Phát bản tin qua 3 nguồn chuẩn Baseline: UDP Socket, HTTP REST API, và Log File.
-- Xử lý biên (rate <= 0, duration limit, send error, request_stop).
-"""
+"""N42-11 engine, CLI, outputs and local QA API regressions using test-only templates."""
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import io
+import os
 from pathlib import Path
-import re
 import socket
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
 from typing import Iterator
 import unittest
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, patch
 
-from tools.generator import DEFAULT_API_URL, FILE_FLUSH_EVERY, SyslogGenerator, main, parse_args
+from tools.generator import main
+from tools.qa_generator import profiles
+from tools.qa_generator.engine import RunConfig, catalog, execute, prepare, preview
+from tools.qa_generator.profiles import Template
+from tools.qa_generator.transport import Output, lab_address, resolve_lab
+from tools.qa_generator.web import Jobs, handler_for
 
 
 class _IngestHandler(BaseHTTPRequestHandler):
@@ -87,468 +82,383 @@ def _server_url(server: ThreadingHTTPServer) -> str:
     return f"http://127.0.0.1:{server.server_address[1]}/api/v1/events/ingest"
 
 
-class SyslogGeneratorTests(unittest.TestCase):
-    """Bộ kiểm thử đơn vị cho SyslogGenerator và CLI (N42-11)."""
+def _render_fixture(context):
+    """Generic test data only; this is not a Cisco/Juniper format sample."""
+    return (
+        f"<134>{context['timestamp'].isoformat()} {context['hostname']} "
+        f"LAB event={context['event']} interface={context['interface']} seq={context['sequence']}"
+    )
 
-    def test_vendor_message_formats_rfc3164_and_rfc5424(self) -> None:
-        """Kiểm tra định dạng bản tin chuẩn RFC 3164 và RFC 5424 cho từng hãng thiết bị."""
-        gen_3164 = SyslogGenerator(seed=42, syslog_format="rfc3164")
 
-        cisco_msg = gen_3164.generate_message(vendor="cisco")
-        self.assertTrue(cisco_msg.startswith("<"))
-        self.assertTrue(
-            any(
-                tag in cisco_msg
-                for tag in [
-                    "%LINK-3-UPDOWN",
-                    "%LINEPROTO-5-UPDOWN",
-                    "%BGP-5-ADJCHANGE",
-                    "%IP-4-DUPADDR",
-                ]
+def _expected_fixture(context):
+    return {"hostname": context["hostname"], "interface": context["interface"]}
+
+
+@contextmanager
+def fixture_templates(*events):
+    entries = {("ios-xr", event): Template("test-only-v1", _render_fixture, _expected_fixture) for event in events}
+    with patch.dict(profiles.TEMPLATES, entries, clear=True):
+        yield
+
+
+@contextmanager
+def qa_server(root):
+    jobs = Jobs(root)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(jobs))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, jobs
+    finally:
+        jobs.stop.set()
+        if jobs.worker:
+            jobs.worker.join(timeout=4)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+class GeneratorTests(unittest.TestCase):
+    """FR-13 + N42-11: no fake readiness, complete scenarios and exact output accounting."""
+
+    def run_config(self, config, stop=None):
+        with tempfile.TemporaryDirectory() as directory:
+            stats = execute(config, Path(directory), stop)
+            folder = Path(directory) / stats["run_id"]
+            raw = (folder / "generated.log").read_text(encoding="utf-8") if (folder / "generated.log").exists() else ""
+            labels = (
+                (folder / "expected.jsonl").read_text(encoding="utf-8") if (folder / "expected.jsonl").exists() else ""
             )
-        )
+            manifest = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(stats, manifest)
+            return stats, raw, labels
 
-        huawei_msg = gen_3164.generate_message(vendor="huawei")
-        self.assertTrue(huawei_msg.startswith("<"))
-        self.assertIn("%%01", huawei_msg)
+    def test_catalog_has_no_fortinet_or_fabricated_readiness(self):
+        data = catalog()
+        self.assertEqual([v["id"] for v in data["vendors"]], ["cisco", "juniper", "huawei"])
+        self.assertFalse(any(p["ready"] for p in data["platforms"]))
+        self.assertEqual(next(p for p in data["platforms"] if p["id"] == "nexus")["device"], "switch")
+        with self.assertRaisesRegex(ValueError, "Chờ mẫu"):
+            prepare(RunConfig())
 
-        fortinet_msg = gen_3164.generate_message(vendor="fortinet")
-        self.assertTrue(fortinet_msg.startswith("<188>"))
-        self.assertIn('type="traffic"', fortinet_msg)
-        self.assertIn("srcip=10.10.", fortinet_msg)
+    def test_new_template_enables_only_compatible_scenarios(self):
+        with fixture_templates("power_failed"):
+            data = catalog()
+            xr = next(p for p in data["platforms"] if p["id"] == "ios-xr")
+            enabled = [s["id"] for s in xr["scenarios"] if s["ready"]]
+            self.assertEqual(enabled, ["kb02", "kb08"])
+            self.assertFalse(next(p for p in data["platforms"] if p["id"] == "vmx")["ready"])
 
-        # Kiểm tra chuẩn RFC 5424
-        gen_5424 = SyslogGenerator(seed=42, syslog_format="rfc5424")
-        cisco_5424 = gen_5424.generate_message(vendor="cisco")
-        self.assertRegex(cisco_5424, r"^<\d+>1 2026-11-10T12:\d{2}:\d{2}\.\d{3}Z ")
-        huawei_5424 = gen_5424.generate_message(vendor="huawei")
-        self.assertRegex(huawei_5424, r"^<\d+>1 2026-11-10T12:\d{2}:\d{2}\.\d{3}Z ")
-        forti_5424 = gen_5424.generate_message(vendor="fortinet")
-        self.assertTrue(forti_5424.startswith("<188>1 2026-11-10T"))
+    def test_model_selection_is_scoped_and_saved_with_output(self):
+        with patch.dict(profiles.MODELS, {"ios-xr": [{"id": "lab-model-a", "label": "Lab model A"}]}):
+            xr = next(p for p in catalog()["platforms"] if p["id"] == "ios-xr")
+            self.assertEqual(xr["models"][0]["id"], "lab-model-a")
+            with self.assertRaisesRegex(ValueError, "Model"):
+                RunConfig(vendor="juniper", platform="vmx", model="lab-model-a")
+            with fixture_templates("power_failed"):
+                stats, _, labels = self.run_config(RunConfig(model="lab-model-a", scenario="kb02"))
+                self.assertEqual(stats["config"]["model"], "lab-model-a")
+                self.assertEqual(json.loads(labels)["model"], "lab-model-a")
 
-        with self.assertRaises(ValueError):
-            gen_3164.generate_message(vendor="unknown_vendor")  # type: ignore[arg-type]
+    def test_invalid_configs_fail_before_output(self):
+        for values in (
+            {"count": 0},
+            {"count": True},
+            {"repeat": 1001},
+            {"rate": float("nan")},
+            {"rate": 0},
+            {"rate": "500"},
+            {"port": 65536},
+            {"threshold": 1},
+            {"hostname": "injected\nline"},
+            {"device_ip": "127.0.0.1"},
+            {"vendor": "juniper"},
+            {"device": "firewall"},
+            {"model": "unregistered-model"},
+            {"model": None},
+            {"start_time": "2026-11-16"},
+        ):
+            with self.subTest(values=values), self.assertRaises((ValueError, TypeError)):
+                RunConfig(**values)
 
-    def test_timestamp_without_seed_and_explicit_datetime(self) -> None:
-        """Kiểm tra định dạng timestamp khi không truyền seed hoặc truyền mốc datetime cụ thể."""
-        gen_no_seed = SyslogGenerator(seed=None)
-        fixed_now = datetime(2026, 11, 9, 8, 5, 3)
+    def test_link_flap_boundaries_and_grouping_specs(self):
+        with fixture_templates("link_down", "link_up"):
+            standard = prepare(RunConfig(scenario="kb01"))
+            self.assertEqual([s["offset"] for s in standard], [0, 10, 20, 30, 40])
+            self.assertEqual(
+                [s["event"] for s in standard], ["link_down", "link_up", "link_down", "link_up", "link_down"]
+            )
+            for variant, count, last in (("below", 4, 30), ("boundary", 5, 60), ("outside", 5, 61), ("storm", 20, 38)):
+                specs = prepare(RunConfig(scenario="kb01", variant=variant))
+                self.assertEqual((len(specs), specs[-1]["offset"]), (count, last))
+            for variant, field in (("other_interface", "interface"), ("other_device", "hostname")):
+                specs = prepare(RunConfig(scenario="kb01", variant=variant))
+                self.assertEqual(len(specs), 6)
+                self.assertEqual(sum(field in spec for spec in specs), 3)
 
-        msg_3164 = gen_no_seed.build_cisco_message(now=fixed_now)
-        self.assertIn("Nov  9 08:05:03", msg_3164)
+    def test_repeat_keeps_complete_sequences_separate(self):
+        with fixture_templates("link_down", "link_up"):
+            specs = prepare(RunConfig(scenario="kb01", repeat=2))
+            self.assertEqual(len(specs), 10)
+            self.assertGreater(specs[5]["offset"] - specs[4]["offset"], 60)
 
-        msg_live = gen_no_seed.build_huawei_message()
-        self.assertTrue(msg_live.startswith("<"))
+    def test_random_replay_is_deterministic_and_never_truncates_chain(self):
+        with fixture_templates("link_down", "link_up", "power_failed"):
+            cfg = RunConfig(count=23)
+            first = prepare(cfg)
+            self.assertEqual(first, prepare(cfg))
+            self.assertEqual(len(first), 23)
+            link_events = [spec for spec in first if spec["scenario"] == "kb01"]
+            self.assertEqual(len(link_events) % 5, 0)
+            self.assertEqual(preview(cfg), preview(cfg))
+        with fixture_templates("link_down", "link_up"), self.assertRaisesRegex(ValueError, "chuỗi đầy đủ"):
+            prepare(RunConfig(count=4))
 
-        gen_5424_no_seed = SyslogGenerator(seed=None, syslog_format="rfc5424")
-        msg_5424 = gen_5424_no_seed.build_cisco_message(now=fixed_now)
-        self.assertIn("2026-11-09T08:05:03.000Z", msg_5424)
-        msg_5424_live = gen_5424_no_seed.build_fortinet_message()
-        self.assertTrue(gen_5424_no_seed.syslog_format == "rfc5424" and msg_5424_live.startswith("<188>1 "))
+    def test_scenario_variants_use_trial_threshold(self):
+        with fixture_templates("bgp_down", "temperature_high", "ip_conflict"):
+            self.assertEqual(len(prepare(RunConfig(scenario="kb05", threshold=4, variant="below"))), 3)
+            self.assertEqual(len(prepare(RunConfig(scenario="kb05", threshold=4, variant="above"))), 5)
+            self.assertEqual(prepare(RunConfig(scenario="kb06", variant="boundary"))[0]["temperature"], 80)
+            self.assertEqual(len(prepare(RunConfig(scenario="kb04", variant="other_interface"))), 2)
+            with self.assertRaises(ValueError):
+                prepare(RunConfig(scenario="kb06", variant="storm"))
 
-    def test_deterministic_seed_replay_int_and_string(self) -> None:
-        """Kiểm tra tính năng Deterministic Replay (FR-13 / TC-REP-001) với seed số và chuỗi KB-08-v1."""
-        gen_a = SyslogGenerator(seed=2026)
-        gen_b = SyslogGenerator(seed=2026)
-        batch_a = [gen_a.generate_message(vendor="mixed") for _ in range(30)]
-        batch_b = [gen_b.generate_message(vendor="mixed") for _ in range(30)]
-        self.assertEqual(batch_a, batch_b)
+    def test_file_artifacts_replay_and_hash(self):
+        with fixture_templates("power_failed"):
+            first, raw, labels = self.run_config(RunConfig(count=450, rate=10000))
+            second, raw2, labels2 = self.run_config(RunConfig(count=450, rate=10000))
+        self.assertEqual(first["status"], "completed")
+        self.assertEqual((first["generated"], first["attempted"], first["sent"], first["errors"]), (450, 450, 450, 0))
+        self.assertEqual(len(raw.splitlines()), 450)
+        self.assertEqual(len(labels.splitlines()), 450)
+        self.assertEqual((raw, labels, first["log_sha256"]), (raw2, labels2, second["log_sha256"]))
+        self.assertIsNone(first["persisted"])
+        self.assertIsNone(first["receiver_accepted"])
+        self.assertNotIn("template_version", raw)
 
-        gen_str_1 = SyslogGenerator(seed="KB-08-v1")
-        gen_str_2 = SyslogGenerator(seed="KB-08-v1")
-        batch_str_1 = [gen_str_1.generate_message(vendor="mixed") for _ in range(25)]
-        batch_str_2 = [gen_str_2.generate_message(vendor="mixed") for _ in range(25)]
-        self.assertEqual(batch_str_1, batch_str_2)
+    def test_template_cannot_inject_multiple_lines(self):
+        template = Template("bad", lambda _: "first\nsecond", lambda _: {})
+        with patch.dict(profiles.TEMPLATES, {("ios-xr", "power_failed"): template}, clear=True):
+            with self.assertRaisesRegex(ValueError, "một dòng"):
+                preview(RunConfig(scenario="kb02"))
 
-    def test_synthetic_ip_compliance(self) -> None:
-        """Đảm bảo 100% địa chỉ IP trong bản tin sinh ra thuộc dải Private Lab RFC 1918 hoặc TEST-NET-3 RFC 5737."""
-        gen = SyslogGenerator(seed=99)
-        ip_regex = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
-
-        for _ in range(100):
-            msg = gen.generate_message(vendor="mixed")
-            for ip in ip_regex.findall(msg):
-                self.assertTrue(
-                    ip.startswith("10.")
-                    or ip.startswith("192.168.")
-                    or ip.startswith("203.0.113.")
-                    or ip.startswith("127."),
-                    f"Phát hiện IP nằm ngoài dải Lab an toàn: {ip}",
-                )
-
-    def test_rate_control_validation_and_error_handling(self) -> None:
-        """Kiểm tra điều kiện biên rate <= 0, đếm lỗi khi gửi thất bại, duration và request_stop."""
-        gen = SyslogGenerator(seed=11)
-
-        with self.assertRaises(ValueError):
-            gen._run_rate_controlled_loop(rate_per_sec=0, count=5, vendor="cisco", send_fn=lambda _: None)
-
-        # Kiểm tra đếm lỗi khi hàm gửi ném ngoại lệ
-        def _failing_sender(_: str) -> None:
-            raise RuntimeError("Simulated network failure")
-
-        err_stats = gen._run_rate_controlled_loop(
-            rate_per_sec=1000,
-            count=0,
-            vendor="cisco",
-            send_fn=_failing_sender,
-            duration_sec=0.01,
-        )
-        self.assertEqual(err_stats["sent"], 0)
-        self.assertGreater(err_stats["errors"], 0)
-
-        # Kiểm tra dừng chủ động qua request_stop()
-        gen_stop = SyslogGenerator(seed=12)
-
-        def _stop_after_first(_: str) -> None:
-            gen_stop.request_stop()
-
-        stop_stats = gen_stop._run_rate_controlled_loop(
-            rate_per_sec=100,
-            count=50,
-            vendor="huawei",
-            send_fn=_stop_after_first,
-        )
-        self.assertEqual(stop_stats["sent"], 1)
-
-    def test_emit_udp_batch_loopback(self) -> None:
-        """Kiểm tra phát luồng bản tin qua UDP socket tới cổng loopback nội bộ."""
+    def test_udp_loopback_exact_bytes_and_counts(self):
         receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         receiver.bind(("127.0.0.1", 0))
-        receiver.settimeout(2.0)
-        _, port = receiver.getsockname()
-
+        receiver.settimeout(2)
         try:
-            gen = SyslogGenerator(target_host="127.0.0.1", udp_port=port, seed=10)
-            stats = gen.emit_udp_batch(rate_per_sec=1000, count=5, vendor="cisco")
-
-            self.assertEqual(stats["mode"], "udp")
-            self.assertEqual(stats["sent"], 5)
-            self.assertEqual(stats["errors"], 0)
-
-            received_data, _ = receiver.recvfrom(4096)
-            self.assertIn(b"%", received_data)
+            with fixture_templates("power_failed"):
+                config = RunConfig(mode="udp", port=receiver.getsockname()[1], scenario="kb08", count=3, rate=1000)
+                stats, raw, _ = self.run_config(config)
+            received = [receiver.recvfrom(65535)[0].decode("utf-8") for _ in range(3)]
+            self.assertEqual(received, raw.splitlines())
+            self.assertEqual((stats["attempted"], stats["sent"], stats["errors"]), (3, 3, 0))
         finally:
             receiver.close()
 
-    def test_default_api_url_matches_n42_14_contract(self) -> None:
-        """Endpoint mặc định phải khớp router N42-14: /api + /v1/events + /ingest."""
-        self.assertEqual(DEFAULT_API_URL, "http://127.0.0.1:8000/api/v1/events/ingest")
-        self.assertEqual(SyslogGenerator().api_url, DEFAULT_API_URL)
-        self.assertEqual(parse_args([]).api_url, DEFAULT_API_URL)
+    def test_network_scenario_keeps_event_timing_and_stop_interrupts_wait(self):
+        stop = threading.Event()
+        updates = []
+        with fixture_templates("link_down", "link_up"), tempfile.TemporaryDirectory() as directory:
 
-    def test_emit_http_batch_reuses_single_keepalive_connection(self) -> None:
-        """50 bản tin HTTP phải đi qua đúng 1 kết nối TCP (tránh TIME_WAIT storm) và đúng payload/đường dẫn."""
-        with _run_ingest_server() as server:
-            gen = SyslogGenerator(api_url=_server_url(server), seed=7)
-            stats = gen.emit_http_batch(rate_per_sec=5000, count=50, vendor="huawei")
+            def progress(stats):
+                updates.append(stats)
+                if stats["generated"] == 1:
+                    stop.set()
 
-        self.assertEqual(stats["mode"], "http")
-        self.assertEqual(stats["sent"], 50)
-        self.assertEqual(stats["errors"], 0)
-        self.assertEqual(len(server.requests), 50)
-        self.assertEqual({req["client_port"] for req in server.requests}, {server.requests[0]["client_port"]})
-        self.assertEqual({req["path"] for req in server.requests}, {"/api/v1/events/ingest"})
-        first_body = server.requests[0]["body"]
-        self.assertEqual(first_body["source"], "REST_CLIENT")
-        self.assertIn("%%01", first_body["raw_message"])
+            stats = execute(RunConfig(mode="udp", scenario="kb01"), Path(directory), stop, progress)
+        self.assertEqual(stats["status"], "stopped")
+        self.assertEqual(stats["generated"], 1)
+        self.assertLess(stats["elapsed_seconds"], 2)
 
-    def test_emit_http_batch_reconnects_when_server_closes_connection(self) -> None:
-        """Server đóng kết nối sau mỗi response: generator tự mở lại, không mất bản tin nào."""
-        with _run_ingest_server(close_each=True) as server:
-            gen = SyslogGenerator(api_url=_server_url(server), seed=8)
-            stats = gen.emit_http_batch(rate_per_sec=5000, count=6, vendor="cisco")
+    def test_pre_cancelled_run_does_not_send(self):
+        stop = threading.Event()
+        stop.set()
+        with fixture_templates("power_failed"):
+            stats, raw, _ = self.run_config(RunConfig(scenario="kb02"), stop)
+        self.assertEqual((stats["status"], stats["attempted"], raw), ("stopped", 0, ""))
 
-        self.assertEqual(stats["sent"], 6)
-        self.assertEqual(stats["errors"], 0)
-        self.assertEqual(len({req["client_port"] for req in server.requests}), 6)
+    def test_http_profile_keepalive_does_not_hint_vendor(self):
+        with fixture_templates("power_failed"), _run_ingest_server() as server:
+            stats, raw, _ = self.run_config(
+                RunConfig(mode="http", api_url=_server_url(server), scenario="kb08", count=5, rate=1000)
+            )
+        self.assertEqual(stats["sent"], 5)
+        self.assertEqual(len({r["client_port"] for r in server.requests}), 1)
+        self.assertEqual(server.requests[0]["body"], {"raw_message": raw.splitlines()[0], "source": "REST_CLIENT"})
+        self.assertEqual(server.requests[0]["path"], "/api/v1/events/ingest")
 
-    def test_emit_http_batch_counts_non_2xx_as_errors(self) -> None:
-        """Mã trả về ngoài 2xx (ví dụ 404 do sai endpoint) phải tính vào errors, không tính là đã gửi."""
-        with _run_ingest_server(reply_status=404) as server:
-            gen = SyslogGenerator(api_url=_server_url(server), seed=9)
-            stats = gen.emit_http_batch(rate_per_sec=5000, count=5, vendor="fortinet")
+    def test_http_partial_errors_count_attempts_without_replacement(self):
+        with fixture_templates("power_failed"), _run_ingest_server(reply_status=[201, 503, 201]) as server:
+            stats, _, _ = self.run_config(
+                RunConfig(mode="http", api_url=_server_url(server), scenario="kb08", count=3, rate=1000)
+            )
+        self.assertEqual(len(server.requests), 3)
+        self.assertEqual((stats["attempted"], stats["sent"], stats["errors"], stats["unknown_outcomes"]), (3, 2, 1, 0))
+        self.assertEqual(stats["status"], "completed_with_errors")
 
-        self.assertEqual(stats["sent"], 0)
-        self.assertEqual(stats["errors"], 5)
-
-    def test_emit_http_batch_counts_unreachable_server_as_errors(self) -> None:
-        """Không kết nối được server: không crash, mọi bản tin đều tính vào errors."""
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.bind(("127.0.0.1", 0))
-        _, closed_port = probe.getsockname()
-        probe.close()
-
-        gen = SyslogGenerator(api_url=f"http://127.0.0.1:{closed_port}/api/v1/events/ingest", seed=10)
-        stats = gen.emit_http_batch(rate_per_sec=1000, count=3, vendor="cisco", timeout=0.5)
-
-        self.assertEqual(stats["sent"], 0)
-        self.assertEqual(stats["errors"], 3)
-        self.assertEqual(stats["unknown_outcomes"], 0)
-
-    def test_lost_response_does_not_resend_accepted_payload(self) -> None:
-        with _run_ingest_server(drop_response_once=True) as server:
-            gen = SyslogGenerator(api_url=_server_url(server), seed=42)
-            stats = gen.emit_http_batch(rate_per_sec=1000, count=1)
-
-        self.assertEqual(len(server.requests), 1)
-        self.assertEqual(stats["sent"], 0)
-        self.assertEqual(stats["errors"], 1)
-        self.assertEqual(stats["unknown_outcomes"], 1)
-        self.assertEqual(stats["attempted"], 1)
-
-    def test_after_lost_response_next_message_uses_new_connection(self) -> None:
-        with _run_ingest_server(drop_response_once=True) as server:
-            gen = SyslogGenerator(api_url=_server_url(server), seed=42)
-            stats = gen.emit_http_batch(rate_per_sec=1000, count=2)
-
+    def test_lost_http_response_never_retries_accepted_payload(self):
+        with fixture_templates("power_failed"), _run_ingest_server(drop_response_once=True) as server:
+            stats, _, _ = self.run_config(
+                RunConfig(mode="http", api_url=_server_url(server), scenario="kb08", count=2, rate=1000)
+            )
         self.assertEqual(len(server.requests), 2)
         self.assertNotEqual(server.requests[0]["body"], server.requests[1]["body"])
         self.assertNotEqual(server.requests[0]["client_port"], server.requests[1]["client_port"])
         self.assertEqual((stats["sent"], stats["errors"], stats["unknown_outcomes"]), (1, 1, 1))
-        self.assertEqual(stats["attempted"], 2)
 
-    def test_timeout_or_partial_body_never_retries_post(self) -> None:
+    def test_timeout_partial_body_and_connect_failure(self):
         import http.client
 
-        for failure in (TimeoutError("response timeout"), http.client.IncompleteRead(b"partial", 20)):
-            with self.subTest(failure=type(failure).__name__):
-                connection = MagicMock()
-                connection.getresponse.return_value.read.side_effect = failure
-                with patch("tools.generator.http.client.HTTPConnection", return_value=connection):
-                    stats = SyslogGenerator(seed=42).emit_http_batch(rate_per_sec=1000, count=1)
-                self.assertEqual(connection.request.call_count, 1)
-                self.assertEqual(stats["unknown_outcomes"], 1)
-                self.assertEqual(stats["errors"], 1)
-                self.assertEqual(stats["sent"], 0)
-                connection.close.assert_called()
-
-    def test_mixed_http_results_keep_exact_attempt_count(self) -> None:
-        with _run_ingest_server(reply_status=[201, 503, 201]) as server:
-            stats = SyslogGenerator(api_url=_server_url(server), seed=42).emit_http_batch(1000, 3)
-        self.assertEqual(len(server.requests), 3)
-        self.assertEqual((stats["attempted"], stats["sent"], stats["errors"], stats["unknown_outcomes"]), (3, 2, 1, 0))
-
-    def test_cli_exit_code_for_all_failed_and_partial_http_batches(self) -> None:
-        for reply in (404, [201, 503, 201]):
-            with self.subTest(reply=reply), _run_ingest_server(reply_status=reply) as server:
-                with redirect_stdout(io.StringIO()):
-                    result = main(["--mode", "http", "--api-url", _server_url(server), "--count", "3"])
-                self.assertEqual(result, 1)
-                self.assertEqual(len(server.requests), 3)
-
-    def test_cli_reports_connection_failure_as_error(self) -> None:
+        for failure in (TimeoutError(), http.client.IncompleteRead(b"partial", 20)):
+            connection = MagicMock()
+            connection.getresponse.return_value.read.side_effect = failure
+            with (
+                fixture_templates("power_failed"),
+                patch("tools.qa_generator.transport.http.client.HTTPConnection", return_value=connection),
+            ):
+                stats, _, _ = self.run_config(RunConfig(mode="http", scenario="kb02"))
+            self.assertEqual(connection.request.call_count, 1)
+            self.assertEqual(stats["unknown_outcomes"], 1)
         connection = MagicMock()
         connection.sock = None
-        connection.connect.side_effect = ConnectionRefusedError("local server not listening")
-        with patch("tools.generator.http.client.HTTPConnection", return_value=connection):
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(main(["--mode", "http", "--count", "2"]), 1)
-        self.assertEqual(connection.connect.call_count, 2)
-        connection.request.assert_not_called()
-
-    def test_cli_process_returns_nonzero_when_response_is_lost(self) -> None:
-        with _run_ingest_server(drop_response_once=True) as server:
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-X",
-                    "utf8",
-                    str(Path(__file__).parents[1] / "tools/generator.py"),
-                    "--mode",
-                    "http",
-                    "--api-url",
-                    _server_url(server),
-                    "--count",
-                    "1",
-                    "--seed",
-                    "42",
-                ],
-                capture_output=True,
-                encoding="utf-8",
-                timeout=10,
-            )
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(len(server.requests), 1)
-        self.assertIn("chưa rõ kết quả: 1", result.stdout)
-
-    def test_cli_rejects_invalid_options_before_creating_file(self) -> None:
-        for options in (
-            ["--rate", "0"],
-            ["--count", "-1"],
-            ["--duration", "nan"],
-            ["--duration", "inf"],
-            ["--duration", "0"],
-            ["--port", "65536"],
+        connection.connect.side_effect = ConnectionRefusedError()
+        with (
+            fixture_templates("power_failed"),
+            patch("tools.qa_generator.transport.http.client.HTTPConnection", return_value=connection),
         ):
-            with self.subTest(options=options), redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as raised:
-                    parse_args(options)
-                self.assertEqual(raised.exception.code, 2)
+            stats, _, _ = self.run_config(RunConfig(mode="http", scenario="kb02"))
+        connection.request.assert_not_called()
+        self.assertEqual((stats["errors"], stats["unknown_outcomes"]), (1, 0))
 
-    def test_cli_runtime_errors_return_nonzero_and_restore_sigint(self) -> None:
-        original = signal.getsignal(signal.SIGINT)
-        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            result = main(["--mode", "file", "--file-path", directory, "--count", "1"])
-        self.assertEqual(result, 1)
-        self.assertEqual(signal.getsignal(signal.SIGINT), original)
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(main(["--mode", "http", "--api-url", "invalid-url", "--count", "1"]), 1)
-        self.assertEqual(signal.getsignal(signal.SIGINT), original)
-
-    def test_sigint_returns_130_and_restores_previous_handler(self) -> None:
-        original = signal.getsignal(signal.SIGINT)
-        emit = SyslogGenerator.emit_file_batch
-
-        def interrupted_batch(generator, **kwargs):
-            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-            return emit(generator, **kwargs)
-
-        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
-            with patch.object(SyslogGenerator, "emit_file_batch", interrupted_batch):
-                result = main(["--mode", "file", "--file-path", str(Path(directory) / "stop.log"), "--count", "5"])
-        self.assertEqual(result, 130)
-        self.assertEqual(signal.getsignal(signal.SIGINT), original)
-
-    def test_emit_http_batch_rejects_invalid_url(self) -> None:
-        """api_url sai định dạng phải báo ValueError rõ ràng ngay từ đầu."""
-        for bad_url in ("ftp://127.0.0.1/ingest", "not-a-url", "http:///path"):
-            gen = SyslogGenerator(api_url=bad_url)
+    def test_destination_validation_is_fail_closed(self):
+        self.assertTrue(lab_address("10.10.1.10"))
+        self.assertFalse(lab_address("203.0.113.1"))
+        with self.assertRaises(ValueError):
+            resolve_lab("203.0.113.1", 5514)
+        for url in ("file:///results", "http://user:pass@localhost/", "http://localhost/#fragment"):
             with self.assertRaises(ValueError):
-                gen.emit_http_batch(rate_per_sec=100, count=1)
+                Output(RunConfig(mode="http", api_url=url))
 
-    def test_emit_file_batch(self) -> None:
-        """Kiểm tra phát luồng bản tin ghi trực tiếp ra file log."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            log_file = Path(tmp_dir) / "simulated_syslog.log"
-            gen = SyslogGenerator(file_path=str(log_file), seed=15)
+    def test_cli_success_failure_catalog_and_sigint_restore(self):
+        import signal
 
-            stats = gen.emit_file_batch(rate_per_sec=1000, count=6, vendor="fortinet")
-
-            self.assertEqual(stats["mode"], "file")
-            self.assertEqual(stats["sent"], 6)
-            self.assertTrue(log_file.exists())
-
-            lines = log_file.read_text(encoding="utf-8").strip().splitlines()
-            self.assertEqual(len(lines), 6)
-            self.assertTrue(all('type="traffic"' in line for line in lines))
-
-    def test_emit_file_batch_flushes_periodically_and_keeps_all_lines(self) -> None:
-        """Ghi nhiều hơn FILE_FLUSH_EVERY dòng: flush định kỳ nhưng file cuối cùng vẫn đủ 100% dòng."""
-        total = FILE_FLUSH_EVERY * 2 + 50
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            log_file = Path(tmp_dir) / "bulk_syslog.log"
-            gen = SyslogGenerator(file_path=str(log_file), seed=16)
-
-            stats = gen.emit_file_batch(rate_per_sec=1_000_000, count=total, vendor="mixed")
-
-            self.assertEqual(stats["sent"], total)
-            self.assertEqual(stats["errors"], 0)
-            self.assertEqual(len(log_file.read_text(encoding="utf-8").splitlines()), total)
-
-    def test_file_flush_is_batched_instead_of_per_line(self) -> None:
-        opened = mock_open()
-        total = FILE_FLUSH_EVERY * 2 + 50
-        with tempfile.TemporaryDirectory() as directory, patch("pathlib.Path.open", opened):
-            gen = SyslogGenerator(file_path=str(Path(directory) / "batched.log"), seed=42)
-            stats = gen.emit_file_batch(rate_per_sec=1_000_000, count=total)
-        self.assertEqual(stats["sent"], total)
-        self.assertEqual(opened().write.call_count, total)
-        self.assertEqual(opened().flush.call_count, 2)
-        opened().__exit__.assert_called_once()
-
-    def test_cli_parse_args_and_main_all_modes(self) -> None:
-        """Kiểm tra hàm parse_args và luồng thực thi CLI main() trên cả 3 chế độ (file, udp, http)."""
-        args_int = parse_args(
-            [
-                "--mode",
-                "udp",
-                "--rate",
-                "500",
-                "--vendor",
-                "mixed",
-                "--count",
-                "10",
-                "--seed",
-                "123",
-            ]
+        previous = signal.getsignal(signal.SIGINT)
+        with fixture_templates("power_failed"), tempfile.TemporaryDirectory() as directory:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--scenario", "kb02", "--output-dir", directory]), 0)
+            with _run_ingest_server(reply_status=503) as server, redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    main(
+                        [
+                            "--scenario",
+                            "kb02",
+                            "--mode",
+                            "http",
+                            "--api-url",
+                            _server_url(server),
+                            "--output-dir",
+                            directory,
+                        ]
+                    ),
+                    1,
+                )
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(main([]), 2)
+        self.assertEqual(signal.getsignal(signal.SIGINT), previous)
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "tools/generator.py", "--catalog"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
         )
-        self.assertEqual(args_int.mode, "udp")
-        self.assertEqual(args_int.rate, 500)
-        self.assertEqual(args_int.vendor, "mixed")
-        self.assertEqual(args_int.count, 10)
-        self.assertEqual(args_int.seed, 123)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["version"], "N42-11-v2")
 
-        args_str = parse_args(["--mode", "file", "--seed", "KB-08-v1", "--format", "rfc5424"])
-        self.assertEqual(args_str.seed, "KB-08-v1")
-        self.assertEqual(args_str.format, "rfc5424")
+    def test_cli_help_works_in_windows_non_utf8_terminal(self):
+        result = subprocess.run(
+            [sys.executable, "tools/generator.py", "--help"],
+            capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("giả lập", result.stdout.decode("utf-8"))
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            out_file = Path(tmp_dir) / "cli_out.log"
-            exit_file = main(
-                [
-                    "--mode",
-                    "file",
-                    "--rate",
-                    "1000",
-                    "--count",
-                    "5",
-                    "--vendor",
-                    "mixed",
-                    "--file-path",
-                    str(out_file),
-                    "--seed",
-                    "KB-08-v1",
-                ]
-            )
-            self.assertEqual(exit_file, 0)
-            self.assertEqual(len(out_file.read_text(encoding="utf-8").strip().splitlines()), 5)
 
-        # Kiểm tra main() với chế độ UDP
-        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        receiver.bind(("127.0.0.1", 0))
-        _, udp_port = receiver.getsockname()
+class WebTests(unittest.TestCase):
+    def request(self, server, path, body=None, headers=None):
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
         try:
-            exit_udp = main(
-                [
-                    "--mode",
-                    "udp",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(udp_port),
-                    "--rate",
-                    "1000",
-                    "--count",
-                    "3",
-                    "--vendor",
-                    "cisco",
-                    "--seed",
-                    "42",
-                ]
+            conn.request(
+                "POST" if body is not None else "GET",
+                path,
+                json.dumps(body) if body is not None else None,
+                headers or ({"Content-Type": "application/json"} if body is not None else {}),
             )
-            self.assertEqual(exit_udp, 0)
+            response = conn.getresponse()
+            return response.status, response.read(), dict(response.getheaders())
         finally:
-            receiver.close()
+            conn.close()
 
-        # Kiểm tra main() với chế độ HTTP REST (server ingest cục bộ giả lập endpoint N42-14)
-        with _run_ingest_server() as server:
-            exit_http = main(
-                [
-                    "--mode",
-                    "http",
-                    "--api-url",
-                    _server_url(server),
-                    "--rate",
-                    "1000",
-                    "--count",
-                    "2",
-                    "--vendor",
-                    "huawei",
-                ]
+    def test_static_catalog_health_and_missing_sample_validation(self):
+        with tempfile.TemporaryDirectory() as directory, qa_server(directory) as (server, _):
+            for path in ("/", "/app.js", "/style.css", "/health", "/api/catalog"):
+                code, body, headers = self.request(server, path)
+                self.assertEqual(code, 200)
+                self.assertTrue(body)
+                self.assertIn("Content-Security-Policy", headers)
+            for path in ("/api/preview", "/api/runs"):
+                code, body, _ = self.request(server, path, {})
+                self.assertEqual(code, 422)
+                self.assertIn("Chờ mẫu", json.loads(body)["error"])
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_web_preview_run_stop_and_download_with_separate_expected(self):
+        with (
+            fixture_templates("power_failed"),
+            tempfile.TemporaryDirectory() as directory,
+            qa_server(directory) as (server, jobs),
+        ):
+            code, body, _ = self.request(server, "/api/preview", {"scenario": "kb02"})
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(body)["planned"], 1)
+            code, body, _ = self.request(server, "/api/runs", {"scenario": "kb02"})
+            self.assertEqual(code, 202)
+            run_id = json.loads(body)["run_id"]
+            jobs.worker.join(timeout=3)
+            code, body, _ = self.request(server, f"/api/runs/{run_id}")
+            self.assertEqual(json.loads(body)["status"], "completed")
+            for filename in ("generated.log", "expected.jsonl", "run.json"):
+                code, body, headers = self.request(server, f"/api/runs/{run_id}/files/{filename}")
+                self.assertEqual(code, 200)
+                self.assertIn("attachment", headers["Content-Disposition"])
+            self.assertEqual(len(json.loads(self.request(server, "/api/runs")[1])), 1)
+            self.assertEqual(self.request(server, "/api/runs/../../AGENTS.md")[0], 404)
+
+    def test_csrf_and_json_validation(self):
+        with tempfile.TemporaryDirectory() as directory, qa_server(directory) as (server, _):
+            self.assertEqual(
+                self.request(
+                    server, "/api/runs", {}, {"Origin": "http://other.test", "Content-Type": "application/json"}
+                )[0],
+                403,
             )
-            self.assertEqual(exit_http, 0)
-            self.assertEqual(len(server.requests), 2)
+            self.assertEqual(self.request(server, "/api/runs", {}, {"Content-Type": "text/plain"})[0], 415)
+            self.assertEqual(self.request(server, "/api/runs", {"unexpected": 1})[0], 422)
+
+    def test_one_active_job_and_cancellation(self):
+        with fixture_templates("link_down", "link_up"), tempfile.TemporaryDirectory() as directory:
+            jobs = Jobs(directory)
+            run = jobs.start(RunConfig(mode="udp", scenario="kb01"))
+            with self.assertRaisesRegex(ValueError, "Đang có"):
+                jobs.start(RunConfig(mode="udp", scenario="kb01"))
+            jobs.cancel(run["run_id"])
+            jobs.worker.join(timeout=3)
+            self.assertEqual(jobs.get(run["run_id"])["status"], "stopped")
 
 
 if __name__ == "__main__":
