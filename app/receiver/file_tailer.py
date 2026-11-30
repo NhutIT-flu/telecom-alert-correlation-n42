@@ -2,8 +2,8 @@
 
 Chịu trách nhiệm theo dõi và đọc liên tục các dòng log mới phát sinh từ tệp
 trong môi trường lab, xử lý bộ đệm dòng dở dang, hỗ trợ xoay tệp (log rotation),
-và đóng gói thành RawEvent nạp vào hàng đợi bất đồng bộ.
-Truy vết: FR-03, AC-01/07, TC-ING-011..013, TC-SEC-006.
+giới hạn bộ nhớ trước enqueue và đóng gói thành RawEvent nạp vào hàng đợi.
+Truy vết: FR-03, AC-01/07, TC-ING-011..013, TC-SEC-006, NFR-08.
 """
 
 import asyncio
@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
-from typing import BinaryIO, List, Optional, Tuple, Union
+from typing import BinaryIO, List, Literal, Optional, Tuple, Union
 
 from app.models.raw_event import RawEvent
 
@@ -20,12 +20,48 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL = 0.1  # Giây
 DEFAULT_MAX_LINE_LENGTH = 65536  # 64 KB
+DEFAULT_READ_CHUNK_SIZE = 65536  # 64 KB mỗi lần đọc đĩa
+DEFAULT_MAX_BYTES_PER_POLL = 262144  # 256 KB tối đa mỗi lượt poll
 DEFAULT_SOURCE_IP = "127.0.0.1"
+
+
+def _open_shared_read(path: Path) -> BinaryIO:
+    """Mở tệp ở chế độ đọc nhị phân, cho phép đổi tên/xóa khi đang mở trên Windows."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        generic_read = 0x80000000
+        share_all = 0x00000001 | 0x00000002 | 0x00000004  # READ | WRITE | DELETE
+        open_existing = 3
+        normal_attr = 0x80
+
+        handle = ctypes.windll.kernel32.CreateFileW(
+            str(path),
+            generic_read,
+            share_all,
+            None,
+            open_existing,
+            normal_attr,
+            None,
+        )
+        invalid_handle = ctypes.c_void_p(-1).value
+        if handle in (-1, invalid_handle):
+            raise ctypes.WinError()
+
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except Exception:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            raise
+        return os.fdopen(fd, "rb")
+
+    return open(path, "rb")
 
 
 @dataclass
 class FileTailerConfig:
-    """Cấu hình cho FileTailer với kiểm tra an toàn đường dẫn."""
+    """Cấu hình cho FileTailer với kiểm tra an toàn đường dẫn và giới hạn bộ nhớ."""
 
     file_path: Union[str, Path]
     allowed_dir: Optional[Union[str, Path]] = None
@@ -33,14 +69,23 @@ class FileTailerConfig:
     from_beginning: bool = False
     source_ip: str = DEFAULT_SOURCE_IP
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH
+    read_chunk_size: int = DEFAULT_READ_CHUNK_SIZE
+    max_bytes_per_poll: int = DEFAULT_MAX_BYTES_PER_POLL
+    overflow_policy: Literal["backpressure", "drop"] = "backpressure"
 
     def __post_init__(self) -> None:
-        """Thẩm định cấu hình và kiểm tra chống Path Traversal (TC-SEC-006)."""
+        """Thẩm định cấu hình, giới hạn bộ nhớ và chống Path Traversal (TC-SEC-006)."""
+        if self.max_line_length <= 0:
+            raise ValueError("max_line_length phải lớn hơn 0")
+        if self.read_chunk_size <= 0:
+            raise ValueError("read_chunk_size phải lớn hơn 0")
+        if self.max_bytes_per_poll <= 0:
+            raise ValueError("max_bytes_per_poll phải lớn hơn 0")
+
         raw_path = Path(self.file_path)
 
         if self.allowed_dir is not None:
             resolved_allowed = Path(self.allowed_dir).resolve()
-            # Nếu path tương đối, ghép với allowed_dir để kiểm tra
             target_path = (resolved_allowed / raw_path).resolve() if not raw_path.is_absolute() else raw_path.resolve()
 
             try:
@@ -52,7 +97,6 @@ class FileTailerConfig:
             self.file_path = target_path
             self.allowed_dir = resolved_allowed
         else:
-            # Nếu không chỉ định allowed_dir, kiểm tra chuỗi path traversal cơ bản
             if ".." in raw_path.parts:
                 raise ValueError(f"Path traversal detected: '{self.file_path}' chứa ký tự chuyển hướng thư mục '..'")
             self.file_path = raw_path.resolve()
@@ -67,6 +111,8 @@ class FileTailerMetrics:
     incomplete_lines_buffered: int = 0
     rotations_detected: int = 0
     dropped_lines: int = 0
+    oversized_lines_dropped: int = 0
+    backpressure_pauses: int = 0
     open_failures: int = 0
 
 
@@ -87,8 +133,9 @@ class FileTailer:
         self._last_offset: int = 0
         self._last_mtime_ns: int = 0
         self._line_buffer: bytes = b""
+        self._skipping_oversized_line: bool = False
         self._is_running: bool = False
-        self._file_id: Optional[Tuple[int, int]] = None  # (inode/dev hoặc stat snapshot)
+        self._file_id: Optional[Tuple[int, int]] = None
         self._task: Optional[asyncio.Task] = None
 
     @property
@@ -103,17 +150,23 @@ class FileTailer:
     def line_buffer(self) -> bytes:
         return self._line_buffer
 
-    def _get_file_id(self, stat_result: os.stat_result) -> Tuple[int, int]:
-        """Tạo định danh duy nhất cho tệp tin trên hệ điều hành."""
-        # Trên Unix/Linux: st_ino và st_dev xác định duy nhất inode
-        # Trên Windows: st_ino có thể là 0, kết hợp st_mtime_ns và st_ctime_ns
+    def _get_file_id(self, stat_result: os.stat_result) -> Optional[Tuple[int, int]]:
+        """Trả về định danh tệp (st_ino, st_dev) nếu hệ thống tệp hỗ trợ inode."""
         ino = getattr(stat_result, "st_ino", 0)
         dev = getattr(stat_result, "st_dev", 0)
-        if ino == 0:
-            mtime = int(stat_result.st_mtime_ns)
-            size = int(stat_result.st_size)
-            return (mtime, size)
-        return (ino, dev)
+        if ino:
+            return (int(ino), int(dev))
+        return None
+
+    def _is_queue_full(self) -> bool:
+        """Kiểm tra hàng đợi đã đầy hay chưa trước khi cấp phát/đọc thêm dữ liệu."""
+        return self.queue is not None and hasattr(self.queue, "full") and bool(self.queue.full())
+
+    def _reset_stream_state(self) -> None:
+        """Đặt lại bộ đệm dòng khi chuyển tệp hoặc truncate."""
+        self._line_buffer = b""
+        self._skipping_oversized_line = False
+        self.metrics.incomplete_lines_buffered = 0
 
     def open_file(self, seek_to_end: Optional[bool] = None) -> bool:
         """Mở tệp tin và định vị con trỏ đọc ban đầu."""
@@ -123,7 +176,7 @@ class FileTailer:
             return False
 
         try:
-            f = open(target_path, "rb")
+            f = _open_shared_read(target_path)
             stat_res = os.fstat(f.fileno())
             self._file_id = self._get_file_id(stat_res)
             self._last_mtime_ns = int(stat_res.st_mtime_ns)
@@ -149,25 +202,81 @@ class FileTailer:
             self._file.close()
         self._file = None
         self._last_offset = 0
+        self._file_id = None
+        self._reset_stream_state()
 
-    def check_log_rotation(self) -> bool:
-        """Phát hiện và xử lý khi tệp log bị xoay (truncate hoặc đổi tên tệp mới)."""
+    def _drain_old_handle_before_switch(self) -> Tuple[List[RawEvent], bool]:
+        """Đọc vét phần còn lại của tệp cũ trước khi chuyển sang tệp mới sau rotation.
+
+        Trả về (danh sách events vét được, đã đọc tới EOF hay chưa).
+        """
+        drained: List[RawEvent] = []
+        if self._file is None or self._file.closed:
+            return drained, True
+
+        while True:
+            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+                self.metrics.backpressure_pauses += 1
+                return drained, False
+
+            chunk_events, reached_eof, paused = self._read_bounded_chunk(self.config.read_chunk_size)
+            drained.extend(chunk_events)
+            if paused:
+                return drained, False
+            if reached_eof:
+                break
+
+        # Nếu tệp cũ đã rotate và kết thúc bằng dòng chưa có \n, xử lý nốt nếu còn chỗ
+        if self._line_buffer:
+            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+                self.metrics.backpressure_pauses += 1
+                return drained, False
+
+            clean_tail = self._line_buffer.rstrip(b"\r")
+            self._reset_stream_state()
+            if clean_tail:
+                ev = self._emit_line(clean_tail, datetime.now(timezone.utc))
+                if ev is not None:
+                    drained.append(ev)
+
+        return drained, True
+
+    def check_log_rotation(self) -> Tuple[bool, List[RawEvent]]:
+        """Phát hiện và xử lý xoay tệp (ưu tiên kiểm tra đổi inode trước truncate)."""
         target_path = Path(self.config.file_path)
         if self._file is None:
-            return False
+            return False, []
 
         if not target_path.exists():
-            # Tệp có thể vừa bị đổi tên hoặc xóa trong quá trình xoay tệp
-            return False
+            return False, []
 
         try:
             curr_stat = os.stat(target_path)
             curr_size = curr_stat.st_size
             curr_mtime = int(curr_stat.st_mtime_ns)
+            curr_id = self._get_file_id(curr_stat)
 
-            # Trường hợp 1: Tệp bị thu nhỏ kích thước (truncate rotation) hoặc ghi đè từ đầu
+            # Ưu tiên 1: Kiểm tra tệp bị thay thế (rename/create rotation) TRƯỚC kiểm tra kích thước
+            # để tránh trường hợp tệp mới ngắn hơn _last_offset bị nhận nhầm thành truncate trên handle cũ.
+            if self._file_id is not None and curr_id is not None and curr_id != self._file_id:
+                logger.info("Log rotation detected (file replaced with new identity)")
+                drained_events, fully_drained = self._drain_old_handle_before_switch()
+                if not fully_drained:
+                    # Vẫn giữ handle cũ nếu queue đầy giữa chừng để không bỏ sót dòng cuối tệp cũ
+                    return False, drained_events
+
+                self.metrics.rotations_detected += 1
+                self._file.close()
+                self._file = None
+                self._last_offset = 0
+                self._file_id = None
+                self._reset_stream_state()
+                self.open_file(seek_to_end=False)
+                return True, drained_events
+
+            # Ưu tiên 2: Cùng inode nhưng tệp bị thu nhỏ kích thước hoặc ghi đè (copytruncate)
             if curr_size < self._last_offset or (
-                self._last_offset > 0 and curr_size <= self._last_offset and curr_mtime != self._last_mtime_ns
+                self._last_offset > 0 and curr_size == self._last_offset and curr_mtime != self._last_mtime_ns
             ):
                 logger.info(
                     "Log rotation detected (file truncated/rewritten from %d to %d)",
@@ -178,79 +287,44 @@ class FileTailer:
                 self._file.seek(0, os.SEEK_SET)
                 self._last_offset = 0
                 self._last_mtime_ns = curr_mtime
-                self._line_buffer = b""
-                return True
-
-            # Trường hợp 2: Tệp bị thay thế bằng inode/file mới (rename/create rotation)
-            curr_id = self._get_file_id(curr_stat)
-            if self._file_id is not None and curr_id != self._file_id:
-                logger.info("Log rotation detected (file replaced with new identity)")
-                self.metrics.rotations_detected += 1
-                # Đọc nốt phần còn lại của file cũ
-                self._read_lines_from_handle()
-                self._file.close()
-                self._file = None
-                # Mở file mới từ đầu (offset = 0)
-                return self.open_file(seek_to_end=False)
+                self._reset_stream_state()
+                return True, []
 
         except (OSError, PermissionError) as err:
             logger.debug("Stat failed during rotation check: %s", err)
 
-        return False
+        return False, []
 
-    def _read_lines_from_handle(self) -> List[RawEvent]:
-        """Đọc các byte mới phát sinh từ file handle hiện tại và tách dòng."""
-        if self._file is None or self._file.closed:
-            return []
-
-        self._file.seek(self._last_offset)
-        new_data = self._file.read()
-        if not new_data:
-            return []
-
-        self._last_offset = self._file.tell()
-        try:
-            stat_after = os.fstat(self._file.fileno())
-            self._last_mtime_ns = int(stat_after.st_mtime_ns)
-        except OSError:
-            pass
-        self.metrics.total_bytes_read += len(new_data)
-
-        # Ghép nối với bộ đệm dòng dở dang trước đó (Line Buffering)
-        data = self._line_buffer + new_data
-        lines = data.split(b"\n")
-
-        # Phần tử cuối cùng là dòng chưa có ký tự xuống dòng -> lưu vào buffer
-        self._line_buffer = lines[-1]
-        if self._line_buffer:
-            self.metrics.incomplete_lines_buffered = len(self._line_buffer)
-        else:
-            self.metrics.incomplete_lines_buffered = 0
-
-        # Tất cả các phần tử trước phần tử cuối là các dòng hoàn chỉnh
-        events: List[RawEvent] = []
-        now = datetime.now(timezone.utc)
-
-        for raw_line in lines[:-1]:
-            clean_line = raw_line.rstrip(b"\r")
-            if not clean_line:
-                # Bỏ qua dòng trống theo chuẩn xử lý Syslog
-                continue
-
-            event = RawEvent(
-                payload=clean_line,
-                source_ip=self.config.source_ip,
-                received_at=now,
-                channel="file",
+    def _emit_line(self, clean_line: bytes, received_at: datetime) -> Optional[RawEvent]:
+        """Kiểm tra độ dài, áp dụng queue policy và tạo RawEvent khi được chấp nhận."""
+        if len(clean_line) > self.config.max_line_length:
+            self.metrics.oversized_lines_dropped += 1
+            self.metrics.dropped_lines += 1
+            logger.warning(
+                "Dropped oversized log line (%d bytes > max %d bytes)",
+                len(clean_line),
+                self.config.max_line_length,
             )
-            self.metrics.total_lines_read += 1
-            events.append(event)
+            return None
 
-            # Đẩy vào queue nếu có
-            if self.queue is not None:
-                self._enqueue_event(event)
+        if self.queue is not None and self.config.overflow_policy == "drop" and self._is_queue_full():
+            self.metrics.dropped_lines += 1
+            logger.warning("Ingest queue full: dropped file log line: %s", clean_line[:40])
+            return None
 
-        return events
+        event = RawEvent(
+            payload=clean_line,
+            source_ip=self.config.source_ip,
+            received_at=received_at,
+            channel="file",
+        )
+        self.metrics.total_lines_read += 1
+
+        if self.queue is not None:
+            if not self._enqueue_event(event):
+                return None
+
+        return event
 
     def _enqueue_event(self, event: RawEvent) -> bool:
         """Đẩy event vào queue có kiểm soát dung lượng (Bounded Queue)."""
@@ -258,7 +332,6 @@ class FileTailer:
             return False
 
         try:
-            # Thử put_nowait nếu queue là asyncio.Queue
             if hasattr(self.queue, "full") and self.queue.full():
                 self.metrics.dropped_lines += 1
                 logger.warning("Ingest queue full: dropped file log line: %s", event.payload[:40])
@@ -272,21 +345,134 @@ class FileTailer:
             return False
         return False
 
-    def read_available(self) -> List[RawEvent]:
-        """Xử lý đọc toàn bộ dữ liệu log có sẵn tại thời điểm hiện tại.
+    def _read_bounded_chunk(self, chunk_size: int) -> Tuple[List[RawEvent], bool, bool]:
+        """Đọc tối đa chunk_size byte từ đĩa, giới hạn RAM trước enqueue.
 
-        Hàm đồng bộ an toàn, thuận tiện cho unit test và kiểm tra định kỳ.
+        Trả về: (events, reached_eof, paused_by_backpressure).
         """
-        # Kiểm tra rotation trước khi đọc
-        if self._file is not None:
-            self.check_log_rotation()
+        if self._file is None or self._file.closed:
+            return [], True, False
 
-        # Mở file nếu chưa mở
+        chunk_start_offset = self._last_offset
+        self._file.seek(chunk_start_offset)
+        new_data = self._file.read(chunk_size)
+        if not new_data:
+            return [], True, False
+
+        reached_eof = len(new_data) < chunk_size
+
+        try:
+            stat_after = os.fstat(self._file.fileno())
+            self._last_mtime_ns = int(stat_after.st_mtime_ns)
+        except OSError:
+            pass
+
+        # Nếu đang ở trạng thái xả bỏ phần dư của dòng quá dài, tìm \n tiếp theo mà không giữ RAM
+        scan_start = 0
+        if self._skipping_oversized_line:
+            nl_idx = new_data.find(b"\n")
+            if nl_idx == -1:
+                self._last_offset = chunk_start_offset + len(new_data)
+                self.metrics.total_bytes_read += len(new_data)
+                return [], reached_eof, False
+            scan_start = nl_idx + 1
+            self._skipping_oversized_line = False
+
+        effective_data = new_data[scan_start:]
+        pre_buffer_len = len(self._line_buffer)
+        combined = self._line_buffer + effective_data
+
+        events: List[RawEvent] = []
+        now = datetime.now(timezone.utc)
+        pos = 0
+        committed_offset = chunk_start_offset + scan_start
+        committed_any_line = scan_start > 0
+
+        while True:
+            nl_pos = combined.find(b"\n", pos)
+            if nl_pos == -1:
+                break
+
+            raw_line = combined[pos:nl_pos]
+            line_end_pos = nl_pos + 1
+            clean_line = raw_line.rstrip(b"\r")
+
+            # Kiểm tra hàng đợi TRƯỚC khi tạo RawEvent và tiêu thụ dòng tiếp theo
+            if clean_line and self.config.overflow_policy == "backpressure" and self._is_queue_full():
+                self.metrics.backpressure_pauses += 1
+                if committed_any_line:
+                    self._last_offset = committed_offset
+                    self._reset_stream_state()
+                else:
+                    self._last_offset = chunk_start_offset
+                self._file.seek(self._last_offset)
+                self.metrics.total_bytes_read += self._last_offset - chunk_start_offset
+                return events, False, True
+
+            if clean_line:
+                ev = self._emit_line(clean_line, now)
+                if ev is not None:
+                    events.append(ev)
+
+            pos = line_end_pos
+            if line_end_pos >= pre_buffer_len:
+                committed_offset = chunk_start_offset + scan_start + (line_end_pos - pre_buffer_len)
+                committed_any_line = True
+
+        # Xử lý phần dòng chưa có \n ở cuối chunk (giới hạn chặt bởi max_line_length)
+        trailing = combined[pos:]
+        if len(trailing) > self.config.max_line_length:
+            self.metrics.oversized_lines_dropped += 1
+            self.metrics.dropped_lines += 1
+            logger.warning(
+                "Cleared oversized incomplete line buffer (%d bytes > max %d bytes)",
+                len(trailing),
+                self.config.max_line_length,
+            )
+            self._line_buffer = b""
+            self._skipping_oversized_line = True
+            self.metrics.incomplete_lines_buffered = 0
+        else:
+            self._line_buffer = trailing
+            self.metrics.incomplete_lines_buffered = len(self._line_buffer)
+
+        self._last_offset = chunk_start_offset + len(new_data)
+        self.metrics.total_bytes_read += len(new_data)
+        return events, reached_eof, False
+
+    def read_available(self) -> List[RawEvent]:
+        """Đọc dữ liệu log có sẵn theo từng chunk giới hạn bộ nhớ."""
+        if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+            self.metrics.backpressure_pauses += 1
+            return []
+
+        events: List[RawEvent] = []
+        if self._file is not None:
+            _, drained_events = self.check_log_rotation()
+            events.extend(drained_events)
+            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+                return events
+
         if self._file is None:
             if not self.open_file():
-                return []
+                return events
 
-        return self._read_lines_from_handle()
+        bytes_budget = self.config.max_bytes_per_poll
+        while bytes_budget > 0:
+            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+                self.metrics.backpressure_pauses += 1
+                break
+
+            to_read = min(self.config.read_chunk_size, bytes_budget)
+            before_offset = self._last_offset
+            chunk_events, reached_eof, paused = self._read_bounded_chunk(to_read)
+            events.extend(chunk_events)
+            bytes_budget -= max(0, self._last_offset - before_offset)
+
+            if paused or reached_eof:
+                break
+
+        return events
 
     async def start(self) -> None:
         """Khởi động tác vụ nền theo dõi tệp (File Tailer Background Task)."""

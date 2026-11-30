@@ -3,9 +3,9 @@
 Bao phủ các bước:
 - Bước 1: Khởi tạo cấu hình và Chống Path Traversal (TC-SEC-006).
 - Bước 2: Bộ đệm dòng dở dang (Line Buffering & Incomplete Lines).
-- Bước 3: Cơ chế xoay tệp (Log Rotation Support).
+- Bước 3: Cơ chế xoay tệp (Log Rotation Support) — đảm bảo thứ tự, số lượng và không phát lại dòng cũ.
 - Bước 4: Cơ chế thử lại & Chịu lỗi (Retry Policy khi tệp chưa sẵn sàng).
-- Bước 5: Kiểm soát hàng đợi có giới hạn & Tránh tràn RAM (Bounded Queue theo NFR-08).
+- Bước 5: Giới hạn bộ nhớ trước enqueue (Chunked Read, max_line_length, Backpressure/Drop theo NFR-08).
 - Bước 6: Tích hợp vòng đời FastAPI Lifespan & E2E Batch Import (FR-03, TC-ING-011).
 """
 
@@ -43,7 +43,6 @@ class TestFileTailerStep1To6:
         outside_file = tmp_path / "secret.log"
         outside_file.write_text("secret log data\n", encoding="utf-8")
 
-        # Thử truy cập ra ngoài allowed_dir bằng đường dẫn tương đối
         with pytest.raises(ValueError, match="Path traversal detected"):
             FileTailerConfig(
                 file_path="../secret.log",
@@ -75,7 +74,6 @@ class TestFileTailerStep1To6:
         config = FileTailerConfig(file_path=log_file, from_beginning=True)
         tailer = FileTailer(config=config, queue=queue, metrics=metrics)
 
-        # 1. Ghi một dòng hoàn chỉnh và một dòng dở dang (chưa có \n)
         with open(log_file, "ab") as f:
             f.write(b"Line 1: Cisco Link Up\nLine 2: Cisco Port Flap")
 
@@ -86,7 +84,6 @@ class TestFileTailerStep1To6:
         assert tailer.line_buffer == b"Line 2: Cisco Port Flap"
         assert queue.qsize() == 1
 
-        # 2. Ghi tiếp phần đuôi của dòng dở dang kèm ký tự \n
         with open(log_file, "ab") as f:
             f.write(b" - Resolved\n")
 
@@ -96,7 +93,6 @@ class TestFileTailerStep1To6:
         assert tailer.line_buffer == b""
         assert queue.qsize() == 2
 
-        # 3. Ghi dòng có cả ký tự \r\n (chuẩn Windows / Telnet)
         with open(log_file, "ab") as f:
             f.write(b"Line 3: Windows CRLF\r\n")
 
@@ -111,60 +107,93 @@ class TestFileTailerStep1To6:
     # BƯỚC 3: Cơ chế xoay tệp (Log Rotation Support)
     # --------------------------------------------------------------------------
 
-    def test_step3_log_rotation_truncated(self, tmp_path: Path) -> None:
-        """Kiểm tra phát hiện xoay tệp khi tệp bị truncate về 0 byte."""
+    def test_step3_log_rotation_truncated_shorter_new_file(self, tmp_path: Path) -> None:
+        """Kiểm tra xoay tệp kiểu truncate khi tệp mới ngắn hơn offset cũ, không phát lại dòng cũ."""
         log_file = tmp_path / "app.log"
-        log_file.write_bytes(b"Old Line 1\nOld Line 2\n")
+        old_lines = [
+            b"Old Line 1 - padding to make initial offset much longer\n",
+            b"Old Line 2 - padding to make initial offset much longer\n",
+            b"Old Line 3 - padding to make initial offset much longer\n",
+        ]
+        log_file.write_bytes(b"".join(old_lines))
 
         queue: asyncio.Queue[RawEvent] = asyncio.Queue()
         metrics = FileTailerMetrics()
         config = FileTailerConfig(file_path=log_file, from_beginning=True)
         tailer = FileTailer(config=config, queue=queue, metrics=metrics)
 
-        # Đọc dữ liệu ban đầu
         initial_events = tailer.read_available()
-        assert len(initial_events) == 2
+        assert [e.payload for e in initial_events] == [line.rstrip(b"\n") for line in old_lines]
+        assert tailer.current_offset == sum(len(line) for line in old_lines)
         assert metrics.rotations_detected == 0
 
-        # Mô phỏng truncate rotation: xóa sạch file và ghi 2 dòng hoàn toàn mới
-        log_file.write_bytes(b"New Line 1\nNew Line 2\n")
+        # Mô phỏng copytruncate: tệp mới ngắn hơn hẳn offset cũ (12 bytes < 171 bytes)
+        log_file.write_bytes(b"New 1\nNew 2\n")
 
         new_events = tailer.read_available()
-        assert len(new_events) == 2
-        assert new_events[0].payload == b"New Line 1"
-        assert new_events[1].payload == b"New Line 2"
+        assert [e.payload for e in new_events] == [b"New 1", b"New 2"]
         assert metrics.rotations_detected == 1
+
+        # Xác nhận thứ tự và tổng số lượng trong queue không bị lặp dòng cũ
+        all_queued = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        assert len(all_queued) == 5
+        assert all_queued[-2:] == [b"New 1", b"New 2"]
 
         tailer.close()
 
-    def test_step3_log_rotation_renamed_and_recreated(self, tmp_path: Path) -> None:
-        """Kiểm tra xoay tệp theo cơ chế rename file cũ và tạo file mới."""
+    def test_step3_log_rotation_renamed_shorter_new_file_preserves_order(self, tmp_path: Path) -> None:
+        """Kiểm tra rename rotation khi handle đang mở và tệp mới ngắn hơn offset cũ.
+
+        Đảm bảo: đọc vét đúng phần còn lại của tệp cũ, chuyển sang tệp mới ở offset 0,
+        giữ đúng thứ tự, đúng số lượng và KHÔNG phát lại dòng cũ.
+        """
         log_file = tmp_path / "rotating.log"
-        log_file.write_bytes(b"Log Before Rotation\n")
+        initial_content = (
+            b"Old Line 1 - long syslog payload before rotation happened\n"
+            b"Old Line 2 - long syslog payload before rotation happened\n"
+        )
+        log_file.write_bytes(initial_content)
 
         queue: asyncio.Queue[RawEvent] = asyncio.Queue()
         metrics = FileTailerMetrics()
         config = FileTailerConfig(file_path=log_file, from_beginning=True)
         tailer = FileTailer(config=config, queue=queue, metrics=metrics)
 
-        # Đọc dữ liệu trước khi xoay
         events1 = tailer.read_available()
-        assert len(events1) == 1
-        assert events1[0].payload == b"Log Before Rotation"
+        assert [e.payload for e in events1] == [
+            b"Old Line 1 - long syslog payload before rotation happened",
+            b"Old Line 2 - long syslog payload before rotation happened",
+        ]
+        old_offset = tailer.current_offset
+        assert old_offset == len(initial_content)
 
-        tailer.close()
+        # Ghi thêm dòng sát lúc xoay vào tệp cũ (chưa đọc) rồi rename KHI TAILER VẪN ĐANG MỞ
+        with open(log_file, "ab") as f:
+            f.write(b"Old Line 3 - trailing before rotate\n")
 
-        # Tạo file mới với dữ liệu mới
         rotated_backup = tmp_path / "rotating.log.1"
         log_file.rename(rotated_backup)
 
-        log_file.write_bytes(b"Log After Rotation 1\nLog After Rotation 2\n")
+        # Tạo tệp mới ngắn hơn hẳn old_offset (12 bytes < 116 bytes)
+        log_file.write_bytes(b"New 1\nNew 2\n")
 
-        # Tailer tiếp tục đọc và nhận diện tệp mới
         events2 = tailer.read_available()
-        assert len(events2) == 2
-        assert events2[0].payload == b"Log After Rotation 1"
-        assert events2[1].payload == b"Log After Rotation 2"
+        assert metrics.rotations_detected == 1
+        assert [e.payload for e in events2] == [
+            b"Old Line 3 - trailing before rotate",
+            b"New 1",
+            b"New 2",
+        ]
+
+        # Kiểm tra toàn bộ thứ tự và số lượng trong queue (đúng 5 dòng, không lặp Old 1/2)
+        all_queued = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        assert all_queued == [
+            b"Old Line 1 - long syslog payload before rotation happened",
+            b"Old Line 2 - long syslog payload before rotation happened",
+            b"Old Line 3 - trailing before rotate",
+            b"New 1",
+            b"New 2",
+        ]
 
         tailer.close()
 
@@ -186,15 +215,12 @@ class TestFileTailerStep1To6:
         await tailer.start()
         assert tailer.is_running is True
 
-        # Chờ tailer chạy retry khi chưa có file
         await asyncio.sleep(0.12)
         assert metrics.open_failures >= 1
         assert queue.empty()
 
-        # Tạo file và ghi dữ liệu
         log_file.write_bytes(b"Delayed Line 1\nDelayed Line 2\n")
 
-        # Chờ tailer tự động phát hiện và đọc
         await asyncio.sleep(0.15)
         assert queue.qsize() == 2
         event1 = queue.get_nowait()
@@ -205,26 +231,107 @@ class TestFileTailerStep1To6:
         assert tailer.is_running is False
 
     # --------------------------------------------------------------------------
-    # BƯỚC 5: Kiểm soát hàng đợi có giới hạn & Tránh tràn RAM (NFR-08)
+    # BƯỚC 5: Giới hạn bộ nhớ trước enqueue & Kiểm soát hàng đợi (NFR-08)
     # --------------------------------------------------------------------------
 
-    def test_step5_queue_full_bounded_handling(self, tmp_path: Path) -> None:
-        """Kiểm tra xử lý an toàn khi hàng đợi đầy (QueueFull) theo NFR-08."""
+    def test_step5_queue_full_stops_reading_before_enqueue(self, tmp_path: Path) -> None:
+        """Khi queue đầy, dừng đọc đĩa trước khi cấp phát/enqueue và đọc tiếp khi có chỗ."""
         log_file = tmp_path / "bounded.log"
         log_file.write_bytes(b"Msg 1\nMsg 2\nMsg 3\nMsg 4\nMsg 5\n")
 
-        # Hàng đợi chỉ chứa tối đa 2 event
         queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
         metrics = FileTailerMetrics()
-        config = FileTailerConfig(file_path=log_file, from_beginning=True)
+        config = FileTailerConfig(file_path=log_file, from_beginning=True, overflow_policy="backpressure")
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        # Lần 1: Chỉ đọc và tạo đúng 2 RawEvent tương ứng sức chứa của queue
+        events1 = tailer.read_available()
+        assert [e.payload for e in events1] == [b"Msg 1", b"Msg 2"]
+        assert queue.qsize() == 2
+        assert metrics.total_lines_read == 2
+        assert metrics.total_bytes_read == len(b"Msg 1\nMsg 2\n")
+        assert tailer.current_offset == len(b"Msg 1\nMsg 2\n")
+        assert metrics.backpressure_pauses >= 1
+
+        # Lần 2: Queue vẫn đầy -> không đọc thêm bất kỳ byte nào từ đĩa
+        bytes_before = metrics.total_bytes_read
+        events2 = tailer.read_available()
+        assert events2 == []
+        assert metrics.total_bytes_read == bytes_before
+
+        # Giải phóng queue -> đọc tiếp đúng phần còn lại theo thứ tự, không mất dòng
+        assert [queue.get_nowait().payload for _ in range(2)] == [b"Msg 1", b"Msg 2"]
+        events3 = tailer.read_available()
+        assert [e.payload for e in events3] == [b"Msg 3", b"Msg 4"]
+
+        assert [queue.get_nowait().payload for _ in range(2)] == [b"Msg 3", b"Msg 4"]
+        events4 = tailer.read_available()
+        assert [e.payload for e in events4] == [b"Msg 5"]
+        assert queue.get_nowait().payload == b"Msg 5"
+
+        tailer.close()
+
+    def test_step5_bounded_chunk_read_and_max_line_length(self, tmp_path: Path) -> None:
+        """Kiểm tra giới hạn read_chunk_size/max_bytes_per_poll và trần max_line_length cho buffer."""
+        log_file = tmp_path / "fast_growth.log"
+        # Ghi 10 dòng x 20 byte = 200 byte
+        content = b"".join(f"Line {i:02d} padding ok!\n".encode("utf-8") for i in range(10))
+        log_file.write_bytes(content)
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=100)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            from_beginning=True,
+            read_chunk_size=32,
+            max_bytes_per_poll=64,
+            max_line_length=40,
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        # Một lượt poll không được đọc vượt quá max_bytes_per_poll (64 bytes)
+        events_first_poll = tailer.read_available()
+        assert metrics.total_bytes_read <= 64
+        assert len(events_first_poll) < 10
+
+        # Đọc tiếp các lượt sau cho tới hết tệp
+        collected = [e.payload for e in events_first_poll]
+        for _ in range(10):
+            collected.extend(e.payload for e in tailer.read_available())
+        assert len(collected) == 10
+
+        # Kiểm tra dòng vượt quá max_line_length (40 bytes) không làm phình _line_buffer
+        with open(log_file, "ab") as f:
+            f.write(b"X" * 120)
+        tailer.read_available()
+        assert len(tailer.line_buffer) <= 40
+        assert metrics.oversized_lines_dropped == 1
+
+        with open(log_file, "ab") as f:
+            f.write(b"TRAILING_OVER\nValid after huge\n")
+        tailer.read_available()
+        tailer.read_available()
+
+        tail_items = []
+        while not queue.empty():
+            tail_items.append(queue.get_nowait().payload)
+        assert tail_items[-1] == b"Valid after huge"
+
+        tailer.close()
+
+    def test_step5_drop_policy_when_configured(self, tmp_path: Path) -> None:
+        """Kiểm tra chế độ overflow_policy='drop' vẫn giới hạn RAM và không tạo list thừa."""
+        log_file = tmp_path / "drop_policy.log"
+        log_file.write_bytes(b"Msg 1\nMsg 2\nMsg 3\nMsg 4\nMsg 5\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=True, overflow_policy="drop")
         tailer = FileTailer(config=config, queue=queue, metrics=metrics)
 
         events = tailer.read_available()
-        assert len(events) == 5
-        assert metrics.total_lines_read == 5
-        # Queue chỉ chứa 2 dòng đầu do giới hạn dung lượng
+        assert [e.payload for e in events] == [b"Msg 1", b"Msg 2"]
         assert queue.qsize() == 2
-        # 3 dòng sau bị drop an toàn
         assert metrics.dropped_lines == 3
 
         tailer.close()
@@ -245,7 +352,6 @@ class TestFileTailerStep1To6:
         monkeypatch.setenv("N42_FILE_TAILER_FROM_BEGINNING", "true")
         monkeypatch.setenv("N42_FILE_TAILER_POLL_INTERVAL", "0.05")
 
-        # Dọn sạch ingest_queue trước khi test
         while not ingest_queue.empty():
             ingest_queue.get_nowait()
 
@@ -254,19 +360,16 @@ class TestFileTailerStep1To6:
             assert tailer is not None
             assert tailer.is_running is True
 
-            # Ghi thêm dòng mới vào file
             with open(log_file, "ab") as f:
                 f.write(b"Lifespan dynamic event\n")
 
             time.sleep(0.15)
 
-            # Kiểm tra event đã vào ingest_queue
             assert not ingest_queue.empty()
             event = ingest_queue.get_nowait()
             assert event.payload == b"Initial line"
             assert event.channel == "file"
 
-        # Sau khi đóng client (lifespan shutdown), tailer phải dừng an toàn
         assert tailer.is_running is False
 
     def test_step6_tc_ing_011_batch_100_lines(self, tmp_path: Path) -> None:
