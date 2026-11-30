@@ -10,6 +10,7 @@ Bao phủ các bước:
 """
 
 import asyncio
+import os
 from pathlib import Path
 import time
 
@@ -300,6 +301,107 @@ class TestFileTailerStep1To6:
 
         tailer.close()
 
+    def test_step3_mtime_change_without_rotation_does_not_replay(self, tmp_path: Path) -> None:
+        """Chỉ đổi mtime trên cùng inode và cùng kích thước KHÔNG được kích hoạt rotation hay phát lại dòng cũ."""
+        log_file = tmp_path / "mtime_only.log"
+        log_file.write_bytes(b"Line A\nLine B\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"Line A", b"Line B"]
+        assert queue.qsize() == 2
+
+        # Chỉ cập nhật mtime mà không thay đổi nội dung hay kích thước
+        now_ns = time.time_ns() + 5_000_000_000
+        os.utime(log_file, ns=(now_ns, now_ns))
+
+        assert tailer.read_available() == []
+        assert metrics.rotations_detected == 0
+        assert queue.qsize() == 2
+
+        tailer.close()
+
+    def test_step3_eof_startup_skips_trailing_incomplete_fragment(self, tmp_path: Path) -> None:
+        """Ở chế độ mặc định (from_beginning=False), phần nối tiếp của dòng dang dở lúc mở ở EOF không được phát lẻ."""
+        log_file = tmp_path / "eof_boundary.log"
+        log_file.write_bytes(b"Old line 1\nOld incomplete prefix")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=False)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert tailer.read_available() == []
+
+        # Ghi nốt phần đuôi của dòng có sẵn trước khi khởi động, kèm 1 dòng mới hoàn chỉnh
+        with open(log_file, "ab") as f:
+            f.write(b" rest_of_old_line\nNew complete 1\n")
+
+        events = tailer.read_available()
+        assert [e.payload for e in events] == [b"New complete 1"]
+        assert queue.qsize() == 1
+        assert queue.get_nowait().payload == b"New complete 1"
+
+        tailer.close()
+
+    def test_step3_id_reconciliation_across_rename_rotation(self, tmp_path: Path) -> None:
+        """Đối soát ID liên tục qua xoay tệp kiểu rename: không trùng, không sót, đúng thứ tự."""
+        log_file = tmp_path / "id_reconcile.log"
+        log_file.write_bytes(b"ID=001\nID=002\nID=003\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=True, rotation_mode="rename")
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001", b"ID=002", b"ID=003"]
+
+        with open(log_file, "ab") as f:
+            f.write(b"ID=004\nID=005\n")
+
+        log_file.rename(tmp_path / "id_reconcile.log.1")
+        log_file.write_bytes(b"ID=006\nID=007\nID=008\nID=009\nID=010\n")
+
+        tailer.read_available()
+        assert metrics.rotations_detected == 1
+
+        received_ids = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        expected_ids = [f"ID={i:03d}".encode("utf-8") for i in range(1, 11)]
+        assert received_ids == expected_ids
+        assert metrics.total_lines_read == 10
+        assert metrics.lines_forwarded == 10
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+
+    def test_step3_truncate_and_fast_rewrite_larger_than_old_offset_keeps_first_lines(self, tmp_path: Path) -> None:
+        """Khi tệp bị truncate về 0 và ghi đè nhanh vượt old_offset giữa 2 lượt poll, vẫn phát hiện và đọc từ đầu."""
+        log_file = tmp_path / "fast_truncate.log"
+        log_file.write_bytes(b"ID=001\nID=002\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=True, rotation_mode="rename_or_truncate")
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001", b"ID=002"]
+        assert tailer.current_offset == 14
+
+        # Truncate và ghi đè ngay lập tức 3 dòng (21 byte >= 14 byte old_offset) giữa hai lượt poll
+        log_file.write_bytes(b"ID=003\nID=004\nID=005\n")
+
+        events = tailer.read_available()
+        assert metrics.rotations_detected == 1
+        assert [e.payload for e in events] == [b"ID=003", b"ID=004", b"ID=005"]
+
+        received_ids = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        assert received_ids == [b"ID=001", b"ID=002", b"ID=003", b"ID=004", b"ID=005"]
+
+        tailer.close()
+
     # --------------------------------------------------------------------------
     # BƯỚC 4: Cơ chế thử lại khi tệp chưa sẵn sàng (Retry Policy)
     # --------------------------------------------------------------------------
@@ -502,3 +604,39 @@ class TestFileTailerStep1To6:
         assert first_event.channel == "file"
 
         tailer.close()
+
+    def test_step6_tc_ing_012_013_empty_file_and_non_utf8_bytes(self, tmp_path: Path) -> None:
+        """TC-ING-012/013: Tệp 0 byte an toàn, giữ nguyên bytes non-UTF8 và tách số nhận/chuyển/drop."""
+        empty_file = tmp_path / "empty.log"
+        empty_file.write_bytes(b"")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=3)
+        metrics = FileTailerMetrics()
+        empty_tailer = FileTailer(
+            config=FileTailerConfig(file_path=empty_file, from_beginning=True),
+            queue=queue,
+            metrics=metrics,
+        )
+        assert empty_tailer.read_available() == []
+        assert metrics.total_lines_read == 0
+        assert metrics.lines_forwarded == 0
+        empty_tailer.close()
+
+        mixed_file = tmp_path / "mixed.log"
+        # Dòng 1 hợp lệ, dòng 2 chứa bytes non-UTF8, dòng 3 & 4 hợp lệ (vượt maxsize=3 với overflow_policy='drop')
+        mixed_file.write_bytes(b"Valid line 1\nBad bytes \xff\xfe\x00\nValid line 3\nValid line 4\n")
+
+        mixed_metrics = FileTailerMetrics()
+        mixed_tailer = FileTailer(
+            config=FileTailerConfig(file_path=mixed_file, from_beginning=True, overflow_policy="drop"),
+            queue=queue,
+            metrics=mixed_metrics,
+        )
+        events = mixed_tailer.read_available()
+        assert len(events) == 3
+        assert events[1].payload == b"Bad bytes \xff\xfe\x00"
+        assert mixed_metrics.total_lines_read == 4
+        assert mixed_metrics.lines_forwarded == 3
+        assert mixed_metrics.dropped_lines == 1
+
+        mixed_tailer.close()

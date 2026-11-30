@@ -23,6 +23,7 @@ DEFAULT_MAX_LINE_LENGTH = 65536  # 64 KB
 DEFAULT_READ_CHUNK_SIZE = 65536  # 64 KB mỗi lần đọc đĩa
 DEFAULT_MAX_BYTES_PER_POLL = 262144  # 256 KB tối đa mỗi lượt poll
 DEFAULT_SOURCE_IP = "127.0.0.1"
+HEAD_PREFIX_BYTES = 256
 
 
 def _open_shared_read(path: Path) -> BinaryIO:
@@ -61,17 +62,27 @@ def _open_shared_read(path: Path) -> BinaryIO:
 
 @dataclass
 class FileTailerConfig:
-    """Cấu hình cho FileTailer với kiểm tra an toàn đường dẫn và giới hạn bộ nhớ."""
+    """Cấu hình cho FileTailer với kiểm tra an toàn đường dẫn và giới hạn bộ nhớ.
+
+    Chính sách rotation:
+    - 'rename_or_truncate' (mặc định): ưu tiên rename/create theo định danh inode;
+      truncate chỉ kích hoạt khi kích thước tệp giảm thực sự (< _last_offset),
+      không kích hoạt chỉ vì thay đổi mtime.
+    - 'rename': chỉ xoay tệp khi đổi định danh tệp (khuyến nghị khi đối soát ID nghiêm ngặt).
+    Lưu ý: trạng thái offset lưu trong RAM; khi restart tiến trình tuân theo from_beginning.
+    """
 
     file_path: Union[str, Path]
     allowed_dir: Optional[Union[str, Path]] = None
     poll_interval: float = DEFAULT_POLL_INTERVAL
     from_beginning: bool = False
+    encoding: str = "utf-8"
     source_ip: str = DEFAULT_SOURCE_IP
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH
     read_chunk_size: int = DEFAULT_READ_CHUNK_SIZE
     max_bytes_per_poll: int = DEFAULT_MAX_BYTES_PER_POLL
     overflow_policy: Literal["backpressure", "drop"] = "backpressure"
+    rotation_mode: Literal["rename", "rename_or_truncate"] = "rename_or_truncate"
 
     def __post_init__(self) -> None:
         """Thẩm định cấu hình, giới hạn bộ nhớ và chống Path Traversal (TC-SEC-006)."""
@@ -104,9 +115,10 @@ class FileTailerConfig:
 
 @dataclass
 class FileTailerMetrics:
-    """Bộ đếm chỉ số hoạt động của FileTailer."""
+    """Bộ đếm chỉ số hoạt động của FileTailer (tách riêng nhận, chuyển tiếp, từ chối)."""
 
     total_lines_read: int = 0
+    lines_forwarded: int = 0
     total_bytes_read: int = 0
     incomplete_lines_buffered: int = 0
     rotations_detected: int = 0
@@ -133,6 +145,7 @@ class FileTailer:
         self._last_offset: int = 0
         self._last_mtime_ns: int = 0
         self._line_buffer: bytes = b""
+        self._head_prefix: bytes = b""
         self._skipping_oversized_line: bool = False
         self._has_opened_once: bool = False
         self._is_running: bool = False
@@ -169,6 +182,36 @@ class FileTailer:
         self._skipping_oversized_line = False
         self.metrics.incomplete_lines_buffered = 0
 
+    def _refresh_head_prefix(self) -> None:
+        """Lưu lại tối đa HEAD_PREFIX_BYTES đầu tệp để phát hiện ghi đè sau truncate."""
+        if self._file is None or self._file.closed or self._last_offset <= 0:
+            return
+        target_len = min(self._last_offset, HEAD_PREFIX_BYTES)
+        if len(self._head_prefix) >= target_len:
+            return
+        saved_pos = self._file.tell()
+        try:
+            self._file.seek(0, os.SEEK_SET)
+            self._head_prefix = self._file.read(target_len)
+        except OSError:
+            pass
+        finally:
+            self._file.seek(saved_pos, os.SEEK_SET)
+
+    def _has_head_prefix_changed(self) -> bool:
+        """Kiểm tra phần đầu tệp đã bị thay đổi do truncate + ghi đè nhanh hay chưa."""
+        if self._file is None or self._file.closed or self._last_offset <= 0 or not self._head_prefix:
+            return False
+        saved_pos = self._file.tell()
+        try:
+            self._file.seek(0, os.SEEK_SET)
+            current_head = self._file.read(len(self._head_prefix))
+            return current_head != self._head_prefix
+        except OSError:
+            return False
+        finally:
+            self._file.seek(saved_pos, os.SEEK_SET)
+
     def open_file(self, seek_to_end: Optional[bool] = None) -> bool:
         """Mở tệp tin và định vị con trỏ đọc ban đầu."""
         target_path = Path(self.config.file_path)
@@ -192,12 +235,24 @@ class FileTailer:
 
             if should_seek_end:
                 f.seek(0, os.SEEK_END)
+                file_size = f.tell()
+                # Nếu tệp đang kết thúc giữa dòng (chưa có \n), bỏ qua phần nối tiếp
+                # cho tới \n đầu tiên để tránh phát mảnh dòng dở khi mở ở EOF.
+                if file_size > 0:
+                    f.seek(file_size - 1, os.SEEK_SET)
+                    self._skipping_oversized_line = f.read(1) != b"\n"
+                else:
+                    self._skipping_oversized_line = False
+                self._last_offset = file_size
             else:
                 f.seek(0, os.SEEK_SET)
+                self._skipping_oversized_line = False
+                self._last_offset = 0
 
-            self._last_offset = f.tell()
             self._file = f
             self._has_opened_once = True
+            self._head_prefix = b""
+            self._refresh_head_prefix()
             logger.info("FileTailer opened file %s at offset %d", target_path, self._last_offset)
             return True
         except (OSError, PermissionError) as err:
@@ -213,6 +268,7 @@ class FileTailer:
         self._last_offset = 0
         self._file_id = None
         self._has_opened_once = False
+        self._head_prefix = b""
         self._reset_stream_state()
 
     def _read_within_budget(self, bytes_budget: int) -> Tuple[List[RawEvent], int, bool, bool]:
@@ -296,16 +352,18 @@ class FileTailer:
                 self._file = None
                 self._last_offset = 0
                 self._file_id = None
+                self._head_prefix = b""
                 self._reset_stream_state()
                 self.open_file(seek_to_end=False)
                 return True, drained_events, remaining_budget
 
-            # Ưu tiên 2: Cùng inode nhưng tệp bị thu nhỏ kích thước hoặc ghi đè (copytruncate)
-            if curr_size < self._last_offset or (
-                self._last_offset > 0 and curr_size == self._last_offset and curr_mtime != self._last_mtime_ns
+            # Ưu tiên 2: Cùng inode nhưng tệp bị thu nhỏ kích thước thực sự hoặc bị truncate + ghi đè nhanh
+            # Tuyệt đối không kích hoạt rotation chỉ vì đổi mtime để tránh phát lại dòng cũ.
+            if self.config.rotation_mode == "rename_or_truncate" and (
+                curr_size < self._last_offset or self._has_head_prefix_changed()
             ):
                 logger.info(
-                    "Log rotation detected (file truncated/rewritten from %d to %d)",
+                    "Log rotation detected (file truncated from %d to %d)",
                     self._last_offset,
                     curr_size,
                 )
@@ -313,6 +371,7 @@ class FileTailer:
                 self._file.seek(0, os.SEEK_SET)
                 self._last_offset = 0
                 self._last_mtime_ns = curr_mtime
+                self._head_prefix = b""
                 self._reset_stream_state()
                 return True, [], budget
 
@@ -333,6 +392,8 @@ class FileTailer:
             )
             return None
 
+        self.metrics.total_lines_read += 1
+
         if self.queue is not None and self.config.overflow_policy == "drop" and self._is_queue_full():
             self.metrics.dropped_lines += 1
             logger.warning("Ingest queue full: dropped file log line: %s", clean_line[:40])
@@ -344,11 +405,11 @@ class FileTailer:
             received_at=received_at,
             channel="file",
         )
-        self.metrics.total_lines_read += 1
 
         if self.queue is not None:
             if not self._enqueue_event(event):
                 return None
+            self.metrics.lines_forwarded += 1
 
         return event
 
@@ -400,6 +461,7 @@ class FileTailer:
             if nl_idx == -1:
                 self._last_offset = chunk_start_offset + len(new_data)
                 self.metrics.total_bytes_read += len(new_data)
+                self._refresh_head_prefix()
                 return [], reached_eof, False
             scan_start = nl_idx + 1
             self._skipping_oversized_line = False
@@ -433,6 +495,7 @@ class FileTailer:
                     self._last_offset = chunk_start_offset
                 self._file.seek(self._last_offset)
                 self.metrics.total_bytes_read += self._last_offset - chunk_start_offset
+                self._refresh_head_prefix()
                 return events, False, True
 
             if clean_line:
@@ -464,6 +527,7 @@ class FileTailer:
 
         self._last_offset = chunk_start_offset + len(new_data)
         self.metrics.total_bytes_read += len(new_data)
+        self._refresh_head_prefix()
         return events, reached_eof, False
 
     def read_available(self) -> List[RawEvent]:
