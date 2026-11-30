@@ -99,13 +99,14 @@ class EventIngestRequest(BaseModel):
 
     model_config = ConfigDict(
         extra="forbid",
-        str_strip_whitespace=True,
+        str_strip_whitespace=False,
     )
 
     raw_message: str = Field(
+        strict=True,
         min_length=1,
         max_length=65535,
-        description="Nội dung thô của bản tin syslog (RFC 3164 / RFC 5424)",
+        description="Chuỗi syslog nguyên trạng sau JSON decode; không trim space, tab hoặc CRLF",
     )
     source_ip: Optional[str] = Field(
         default=None,
@@ -191,6 +192,39 @@ class EventIngestResponse(BaseModel):
             raise ValueError("receipt_id is required when status is 'queued'")
         if self.status == "queued" and (self.event_id is not None or self.event_timestamp is not None):
             raise ValueError("event_id and event_timestamp must be null when status is 'queued'")
+        return self
+
+
+class EventIngestBatchItemResponse(BaseModel):
+    """Kết quả của phần tử request theo index bắt đầu từ 0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    index: int = Field(ge=0, le=999, strict=True)
+    result: EventIngestResponse
+
+
+class EventIngestBatchResponse(BaseModel):
+    """ACK toàn lô: đúng một kết quả mỗi input, cùng trạng thái, theo thứ tự request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["persisted", "queued"]
+    items: List[EventIngestBatchItemResponse] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_batch_results(self) -> EventIngestBatchResponse:
+        for index, item in enumerate(self.items):
+            if item.index != index:
+                raise ValueError("batch indexes must be contiguous and ordered from 0")
+            if item.result.status != self.status:
+                raise ValueError("every result must match the batch status")
+        return self
+
+    def validate_against_request(self, request: EventIngestBatchRequest) -> EventIngestBatchResponse:
+        """Handler must check response cardinality against the actual request before returning ACK."""
+        if len(self.items) != len(request.items):
+            raise ValueError("batch response must contain exactly one result per request item")
         return self
 
 

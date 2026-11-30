@@ -158,5 +158,7 @@ Local FR-02/AC-01 & FR-07/AC-03 → TC-ING-007..010, TC-UI-002: Hoàn thành h�
 
 ### Bổ sung review N42-62 ngày 30/11/2026
 
+Vòng raw/batch: FR-02/AC-01 và FR-05/AC-02 → `N42-62-CONTRACT-03/04` (TC-ING-007..010/TC-PAR-011). DTO giữ nguyên raw_message sau JSON decode ở cả đơn/lô; IP chuẩn hóa riêng. Batch ACK ánh xạ đúng index 0..N-1 theo input, đủ locator mỗi persisted hoặc receipt mỗi queued, cùng status và đối chiếu số kết quả với request. Thành công toàn lô, không trả ACK đơn/thành công một phần cho batch. DTO, OpenAPI, fixture và test đồng bộ; expected/dependency ở Test Case Specification, evidence mục 8 N42-62_DESIGN.md. Hợp đồng all-or-nothing chờ TL duyệt; chưa khẳng định queue/transaction runtime đã hiện thực.
+
 FR-02/AC-01 và FR-07/AC-03 → ca cục bộ `N42-62-CONTRACT-01/02`, bổ sung TC-ING-007..010/TC-UI-002: EventView cho phép facility/severity null nhưng vẫn yêu cầu key và giữ miền số RFC; danh sách fixture gồm event có/thiếu PRI. ACK persisted bắt buộc đủ `(event_id, event_timestamp)` timezone-aware dùng cho GET chi tiết; queued chỉ có receipt_id, không trộn locator. DTO/OpenAPI/fixture đồng bộ 1.0.0.
 Input/expected/boundary/dependency tại phần bổ sung N42-62 trong Test Case Specification; thực thi tại `tests/test_event_contract.py`, evidence trong [thiết kế N42-62 mục 7](N42-62_DESIGN.md#7-review-toàn-vẹn-contract-ngày-30112026). BE2 thực thi; QA review coverage/TL sign-off chờ review. Đây là kiểm thử hợp đồng, không chứng minh runtime ACK sau DB commit, query API hay parser nullable đã triển khai.

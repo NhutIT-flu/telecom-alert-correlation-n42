@@ -813,6 +813,13 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
+#### Bổ sung contract N42-62 vòng review raw/batch (30/11/2026)
+
+- **Truy vết:** FR-02/AC-01, FR-05/AC-02 → `N42-62-CONTRACT-03/04`, bổ sung TC-ING-007..010/TC-PAR-011. BE2 unit test; QA coverage, TL sign-off chờ review. Phạm vi chỉ DTO/OpenAPI, chưa chạy endpoint/DB.
+- **CONTRACT-03:** input JSON raw_message có space đầu/cuối, tab, CRLF, Unicode, chuỗi chỉ whitespace; thử rỗng và biên 65535/65536 ký tự. Expected: giữ nguyên giá trị chuỗi sau JSON decode ở cả request đơn/batch và serialize; không trim/normalize raw; rỗng/quá giới hạn bị từ chối; source_ip vẫn được chuẩn hóa độc lập.
+- **CONTRACT-04:** batch hai phần tử, ACK có items ánh xạ index 0..N-1 và result riêng từng phần tử. Persisted: mỗi result đủ locator; queued: mỗi result có receipt_id, không locator. Expected: cùng status toàn lô; từ chối index trùng/thiếu/đảo/ngoài miền, status trộn, locator thiếu, batch ACK rỗng/quá 1000. Đối chiếu với request phải từ chối thiếu/thừa kết quả. Batch một phần tử vẫn dùng envelope batch. Hợp đồng all-or-nothing; không trả 201/202 thành công một phần.
+- **Dependency/evidence:** review TL do chủ task cung cấp; hợp đồng mới chờ TL duyệt cho bên tích hợp. Input fixture và test tại tests/fixtures/contract_v1, tests/test_event_contract.py; kết quả thực ở mục 8 docs/N42-62_DESIGN.md, không suy từ đặc tả thành PASS.
+
 #### Bổ sung review N42-16 ngày 30/11/2026: lỗi DDL và khôi phục
 
 - **ID cục bộ:** N42-16-DDL-RECOVERY-01; FR-06 / AC-07. Không renumber TC-DB nguồn.

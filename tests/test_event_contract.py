@@ -22,6 +22,7 @@ from app.models.alert_event import AlertEvent
 from app.schemas.event_contract import (
     CONTRACT_VERSION,
     EventIngestBatchRequest,
+    EventIngestBatchResponse,
     EventIngestRequest,
     EventIngestResponse,
     EventListQuery,
@@ -339,3 +340,118 @@ def test_persisted_rejects_queue_receipt() -> None:
     data["receipt_id"] = str(uuid.uuid4())
     with pytest.raises(ValidationError, match="receipt_id must be null"):
         EventIngestResponse.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "  <189>synthetic  ",
+        "\t<189>synthetic\t",
+        "\r\n<189>synthetic\r\n",
+        "  bản tin giả lập\t\r\n",
+        " \t\r\n",
+        "x" * 65534 + " ",
+    ],
+    ids=["spaces", "tabs", "crlf", "unicode", "whitespace-only", "max-length"],
+)
+def test_raw_message_is_preserved(raw: str) -> None:
+    """CONTRACT-03: preserve the decoded JSON string through DTO validation/serialization."""
+    payload = {"raw_message": raw, "source_ip": " 192.0.2.1 "}
+    request = EventIngestRequest.model_validate_json(json.dumps(payload))
+    assert request.raw_message == raw
+    assert json.loads(request.model_dump_json())["raw_message"] == raw
+    assert request.source_ip == "192.0.2.1"
+    batch = EventIngestBatchRequest.model_validate_json(json.dumps({"items": [payload]}))
+    assert batch.items[0].raw_message == raw
+    assert json.loads(batch.model_dump_json())["items"][0]["raw_message"] == raw
+
+
+@pytest.mark.parametrize("raw", ["", "x" * 65535 + " "], ids=["empty", "over-limit"])
+def test_raw_message_length_checked_without_trimming(raw: str) -> None:
+    with pytest.raises(ValidationError):
+        EventIngestRequest(raw_message=raw)
+    with pytest.raises(ValidationError):
+        EventIngestBatchRequest(items=[{"raw_message": raw}])
+
+
+def batch_fixture(status: str) -> dict:
+    suffix = "durable" if status == "persisted" else "queued"
+    return json.loads((FIXTURES_DIR / f"ingest_response_batch_{suffix}.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("status", ["persisted", "queued"])
+def test_batch_ack_reconciles_every_input(status: str) -> None:
+    """CONTRACT-04: every input has an indexed locator or receipt in the batch ACK."""
+    request = EventIngestBatchRequest.model_validate_json(
+        (FIXTURES_DIR / "ingest_request_batch.json").read_text(encoding="utf-8")
+    )
+    ack = EventIngestBatchResponse.model_validate(batch_fixture(status)).validate_against_request(request)
+    assert len(ack.items) == len(request.items) == 2
+    for index, item in enumerate(ack.items):
+        assert item.index == index
+        assert item.result.status == status
+        if status == "persisted":
+            assert item.result.event_id is not None
+            assert EventLocatorQuery(event_timestamp=item.result.event_timestamp).event_timestamp is not None
+        else:
+            assert item.result.receipt_id is not None
+            assert item.result.event_id is item.result.event_timestamp is None
+    # A one-item batch still uses the batch envelope, not a single-event ACK.
+    one = EventIngestBatchResponse(status=status, items=ack.items[:1])
+    one.validate_against_request(EventIngestBatchRequest(items=request.items[:1]))
+    assert "items" in json.loads(one.model_dump_json())
+    with pytest.raises(ValueError, match="exactly one result"):
+        one.validate_against_request(request)
+    with pytest.raises(ValueError, match="exactly one result"):
+        ack.validate_against_request(EventIngestBatchRequest(items=request.items[:1]))
+
+
+@pytest.mark.parametrize("indexes", [[1, 0], [0, 0], [0, 2], [-1, 1], [0, 1000]])
+def test_batch_ack_rejects_invalid_indexes(indexes: list[int]) -> None:
+    data = batch_fixture("persisted")
+    for item, index in zip(data["items"], indexes):
+        item["index"] = index
+    with pytest.raises(ValidationError):
+        EventIngestBatchResponse.model_validate(data)
+
+
+def test_batch_ack_rejects_mixed_status_and_missing_locator() -> None:
+    mixed = batch_fixture("persisted")
+    mixed["items"][1] = batch_fixture("queued")["items"][1]
+    with pytest.raises(ValidationError, match="match the batch status"):
+        EventIngestBatchResponse.model_validate(mixed)
+    missing = batch_fixture("persisted")
+    del missing["items"][1]["result"]["event_timestamp"]
+    with pytest.raises(ValidationError, match="event_timestamp is required"):
+        EventIngestBatchResponse.model_validate(missing)
+    queued = batch_fixture("queued")
+    del queued["items"][1]["result"]["receipt_id"]
+    with pytest.raises(ValidationError, match="receipt_id is required"):
+        EventIngestBatchResponse.model_validate(queued)
+
+
+@pytest.mark.parametrize("count", [0, 1001])
+def test_batch_ack_rejects_invalid_size(count: int) -> None:
+    data = batch_fixture("queued")
+    data["items"] = data["items"][:1] * count
+    with pytest.raises(ValidationError):
+        EventIngestBatchResponse.model_validate(data)
+
+
+def test_openapi_batch_ack_branches() -> None:
+    spec = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+    schemas = spec["components"]["schemas"]
+    responses = spec["paths"]["/api/v1/events"]["post"]["responses"]
+    for code, suffix in (("201", "Persisted"), ("202", "Queued")):
+        single = f"EventIngest{suffix}Response"
+        batch = f"EventIngestBatch{suffix}Response"
+        assert responses[code]["content"]["application/json"]["schema"]["oneOf"] == [
+            {"$ref": f"#/components/schemas/{single}"},
+            {"$ref": f"#/components/schemas/{batch}"},
+        ]
+        branch = schemas[batch]
+        assert set(branch["required"]) == {"status", "items"}
+        items = branch["properties"]["items"]
+        assert (items["minItems"], items["maxItems"]) == (1, 1000)
+        assert set(items["items"]["required"]) == {"index", "result"}
+        assert items["items"]["properties"]["result"]["$ref"] == f"#/components/schemas/{single}"

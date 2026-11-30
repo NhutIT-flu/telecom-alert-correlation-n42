@@ -1,7 +1,7 @@
 # N42-62 - Đặc tả Thiết kế Hợp đồng API và Sự kiện v1.0.0 (API & Event Contract v1)
 
 - **Phiên bản:** `1.0.0`, Cập nhật ngày 30/11/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
-- **Trạng thái:** UPDATED PER TL REVIEW — bổ sung nullable PRI và locator bắt buộc trong ACK persisted; chờ TL review lại, chưa ghi nhận sign-off.
+- **Trạng thái:** UPDATED PER TL REVIEW — nullable PRI, locator bắt buộc, giữ raw nguyên trạng và ACK theo từng phần tử batch; chờ TL review lại, chưa ghi nhận sign-off.
 - **Kỹ sư phụ trách:** Phạm Tấn Thành (Backend Engineer 2 - BE2).
 - **Thẻ Jira:** [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62).
 - **Khối công việc:** Epic CHUANHOA (M3, M4).
@@ -67,6 +67,7 @@ Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp gi�
 
 ### 3.2. Cấu trúc Request Body (`EventIngestRequest`)
 Hỗ trợ cả gửi bản tin thô (Syslog Raw String) và gửi bản tin có metadata:
+`raw_message` giữ nguyên giá trị chuỗi Unicode sau JSON decode, kể cả space đầu/cuối, tab và CRLF; không trim hoặc normalize. Chuỗi rỗng bị từ chối; 1..65535 ký tự (không phải byte), chuỗi chỉ whitespace được giữ để parser xử lý. Chỉ `source_ip` được chuẩn hóa riêng. Không tuyên bố giữ nguyên cách escape hay whitespace của cả JSON HTTP body.
 ```json
 {
   "raw_message": "<189>Nov 16 07:15:30 r-core-01 %LINK-3-UPDOWN: Interface GigabitEthernet0/0/1, changed state to down",
@@ -84,6 +85,7 @@ Hoặc dạng nhận theo lô (Batch Ingest):
 ```
 
 ### 3.3. Phân định Ngữ nghĩa Trả về (ACK Semantics), Ràng buộc ID & Mã lỗi HTTP
+Request đơn trả `EventIngestResponse`; request có `items` luôn trả `EventIngestBatchResponse`, kể cả lô chỉ một phần tử. Quy tắc ACK từng phần tử và tính toàn lô ở mục 8; không dùng ACK đơn để đại diện cho cả lô.
 - **Quy tắc ràng buộc hành vi ACK sau commit trong hợp đồng:**
   - Việc hiện thực hóa luồng ghi bền vững thuộc các ticket triển khai ([N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14), [N42-31](https://nhutp2945-1793259952237.atlassian.net/browse/N42-31)), nhưng **hợp đồng N42-62 bắt buộc phân tách rõ điều kiện phản hồi**:
 - **`201 Created` (`status: "persisted"` — Durable Commit):**
@@ -211,7 +213,7 @@ Yêu cầu từ Request Changes TL do chủ task cung cấp: `EventView` phải 
 - ACK persisted bắt buộc cả `event_id` và `event_timestamp` khác null, timezone-aware; thiếu timestamp, timestamp naive hoặc sai định dạng đều bị từ chối. Test dựng được `EventLocatorQuery` từ ACK. ACK queued giữ receipt_id, không trả locator bản ghi đã commit; DTO từ chối trộn các loại ACK theo OpenAPI.
 - Không sửa model/parser N42-15, DB hoặc triển khai route trong N42-62. `AlertEvent` nội bộ hiện còn yêu cầu số nguyên; `from_alert_event` tiếp tục phục vụ model hiện tại. DTO nullable chấp nhận dữ liệu response từ store; parser/store cần đồng bộ ở ticket tương ứng. Fixture là synthetic theo trường hợp review, không tuyên bố đã đối chiếu toàn bộ bộ mẫu mentor hoặc đã hoàn tất E2E.
 
-### Kết quả thực thi và nguồn đã chạy
+### Kết quả vòng nullable PRI/locator (lịch sử; vòng raw/batch ở mục 8)
 
 Run ngày **30/11/2026 khoảng 10:19 UTC (17:19 Việt Nam)** trên Windows, Python **3.14.3**, Pydantic **2.14.3**, PyYAML **6.0.3**. SHA nền thực `270ec1e9cee35537e0d50fade21b99104c726e8a` không phải SHA bản sửa: các thay đổi review đang ở working tree chưa commit. Unit test dùng fixture JSON v1.0.0, không kết nối DB/thiết bị hoặc gọi API runtime.
 
@@ -233,4 +235,47 @@ SHA-256 nguồn thực thi (không tính tài liệu đang ghi evidence):
 | `docs/openapi-v1.yaml` | `a51a471ff03e451a185641c0a46c684a0e2c56ccb4f9741841c44697c2d7d2da` |
 | `tests/fixtures/contract_v1/event_list_response.json` | `9563405ce59803a49d64e54a23d0b7820f1ac0e6797701f7cab801e658ee5ed2` |
 | `tests/fixtures/contract_v1/ingest_response_durable.json` | `e0862d407f389af3f72499a134768e8ed51108b443e16600be86c3c842e1feaf` |
+
+## 8. Review tiếp theo 30/11/2026: giữ raw và đối soát batch
+
+Yêu cầu từ TL do chủ task cung cấp: không làm thay đổi raw khi tiếp nhận và phải đối soát được từng bản tin đã lưu trong lô. Ca `N42-62-CONTRACT-03/04` tại Test Case Specification và RTM liên kết FR-02/AC-01, FR-05/AC-02. Thay đổi giữ phiên bản hợp đồng đang review `1.0.0`, chờ TL sign-off.
+
+### Raw request
+
+`str_strip_whitespace=False`; raw_message chỉ nhận string và giữ nguyên giá trị sau JSON decode ở request đơn/lô, kể cả tab/CRLF/Unicode và whitespace đầu/cuối. Kiểm tra 1..65535 ký tự trước mọi xử lý parser; không dùng strip để kiểm tra độ dài. Validation source_ip vẫn chuẩn hóa IP độc lập. Không thay parser hoặc canonicalize raw trong N42-62.
+
+### ACK batch và đối soát
+
+`EventIngestBatchResponse` có `status` và `items`. Mỗi phần tử gồm `index` (0-based theo input) và `result` (ACK cùng hợp đồng với request đơn). Ví dụ hình dạng rút gọn: `{"status":"persisted","items":[{"index":0,"result":{"status":"persisted","event_id":"...","event_timestamp":"...","received_at":"..."}}]}`; UUID/timestamp thực hợp lệ ở fixture, không dùng dấu `...` làm dữ liệu chạy.
+
+- Request `{items:[...]}` luôn nhận envelope batch, kể cả lô một bản tin. 201 đơn dùng EventIngestPersistedResponse, 201 batch dùng EventIngestBatchPersistedResponse; tương tự 202 queued. OpenAPI oneOf tách đơn/lô, additionalProperties=false để không lẫn hai hình dạng.
+- `items[i].index == i`, đủ 0..N-1 theo thứ tự, không trùng hoặc bỏ vị trí; 1..1000 kết quả. Mỗi result persisted có event_id + event_timestamp timezone-aware để gọi GET chi tiết cho đúng input. Queued có receipt_id, không locator. Không suy từ queued rằng DB đã ghi thành công.
+- Tất cả result cùng status của lô. Handler **phải** gọi `ack.validate_against_request(request)` trước khi trả response: DTO đứng riêng không biết số input nên không thể chứng minh đủ kết quả nếu không đối chiếu request thực. Method từ chối thiếu/thừa kết quả.
+- Quyết định thiết kế đề nghị TL duyệt: **all-or-nothing**, không hỗ trợ kết quả thành công một phần/HTTP 207 ở phiên bản này. 422 nếu bất kỳ input sai schema, trước nhận/xử lý lô; 201 chỉ sau commit toàn lô trong cùng transaction; 202 chỉ khi toàn lô được nhận vào queue, mỗi input có receipt riêng. Nếu không thể nhận/commit toàn lô thì không trả ACK thành công; lỗi queue/DB dùng 503. Key idempotency của request batch áp dụng cả lô theo thứ tự input. Cơ chế transaction/queue/idempotency runtime do N42-14/N42-30/31 triển khai sau khi chốt, chưa được chứng minh bằng unit test contract.
+- Fixtures synthetic: `ingest_request_batch.json` hai input, `ingest_response_batch_durable.json` đủ hai locator và `ingest_response_batch_queued.json` đủ hai receipt. Không tạo endpoint hoặc thay schema DB trong lần sửa này.
+
+### Evidence vòng raw/batch
+
+Run **30/11/2026 khoảng 11:12 UTC (18:12 Việt Nam)**, Windows, Python **3.14.3**, Pydantic **2.14.3**, PyYAML **6.0.3**. SHA nền thực `e0bd5b0553e72572098a7f1d9e7a364312e32557`; code vòng raw/batch là working tree chưa commit, không gán SHA nền thành SHA bản sửa. Fixture JSON synthetic v1.0.0, không DB/network/thiết bị thật.
+
+| Lệnh thực thi | Actual |
+|---|---|
+| `python -m pytest tests/test_event_contract.py -q -p no:cacheprovider` | `50 passed in 0.38s`, exit 0 |
+| `python -m flake8 app tests tools --count --max-line-length=120 --statistics` | `0`, exit 0 |
+| `python -m black --workers 1 --check --line-length 120 app/schemas/event_contract.py app/schemas/__init__.py tests/test_event_contract.py` | 3 files would be left unchanged, exit 0 |
+| `python tools/check_sensitive.py .` | 207 tệp, không phát hiện từ khóa nhạy cảm, exit 0 |
+| `git diff --check` | Không lỗi whitespace, exit 0 |
+
+Expected-vs-actual: CONTRACT-03 giữ nguyên chuỗi ở request đơn/batch và serialize, nhận raw 65535 ký tự có space cuối, từ chối raw rỗng/65536 ký tự; source_ip vẫn chuẩn hóa riêng. CONTRACT-04 đối soát hai kết quả theo index cho cả persisted/queued, dựng được locator mỗi persisted item, batch một phần tử vẫn có envelope. Index trùng/thiếu/đảo/ngoài miền, status trộn, thiếu locator/receipt và số kết quả 0/1001 bị từ chối; validate_against_request từ chối số kết quả ít/nhiều hơn input. Những assertion này PASS; không phải bằng chứng commit/queue toàn lô thực hay approval hợp đồng. QA/TL sign-off chờ review.
+
+SHA-256 nguồn thực thi vòng raw/batch:
+
+| File | SHA-256 |
+|---|---|
+| `app/schemas/event_contract.py` | `79cc38c96eeb18cdb3aa47c0a10c279fe6d0687682e63ee5458d850bbdee5394` |
+| `app/schemas/__init__.py` | `5cc7b25c60ce87b1e96b2972f1daf9153984908fced4dbaed77e6c0746a7501a` |
+| `tests/test_event_contract.py` | `c83a578074775cea4cade0d70af698be397e73daed0ad2d17aaed35b768450a4` |
+| `docs/openapi-v1.yaml` | `1ca55dd2ed15d0df4d96020d3fd50d2205abd3b5e911ad9e2cec085e5c84857b` |
+| `tests/fixtures/contract_v1/ingest_response_batch_durable.json` | `aea0e136281fa9c97d63576f874151f6882006fba5c4d9680e5eeddfcbaaf102` |
+| `tests/fixtures/contract_v1/ingest_response_batch_queued.json` | `01500bb4ec376375150f9bc897cb1d6e4f154e6aa9fa7006eb5c4cf29996c66f` |
 

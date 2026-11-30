@@ -27,6 +27,7 @@ paths:
             format: uuid
           description: Mã định danh chống trùng lặp khi client retry
       requestBody:
+        description: raw_message giữ nguyên chuỗi sau JSON decode, không trim. Object items luôn là batch kể cả một phần tử.
         required: true
         content:
           application/json:
@@ -36,17 +37,21 @@ paths:
                 - $ref: "#/components/schemas/EventIngestBatchRequest"
       responses:
         "201":
-          description: Đã parse và commit bền vững vào TimescaleDB (chỉ trả sau commit)
+          description: Đơn trả một locator; batch trả đủ locator từng input sau commit toàn lô, không thành công một phần
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/EventIngestPersistedResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/EventIngestPersistedResponse"
+                  - $ref: "#/components/schemas/EventIngestBatchPersistedResponse"
         "202":
-          description: Đã đưa bản tin vào hàng đợi RAM xử lý bất đồng bộ
+          description: Đơn trả một receipt; batch trả một receipt mỗi input khi toàn lô được nhận vào RAM, không có locator
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/EventIngestQueuedResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/EventIngestQueuedResponse"
+                  - $ref: "#/components/schemas/EventIngestBatchQueuedResponse"
         "400":
           description: Malformed JSON hoặc thiếu trường bắt buộc
         "409":
@@ -157,6 +162,7 @@ components:
           type: string
           minLength: 1
           maxLength: 65535
+          description: Giữ nguyên giá trị Unicode sau JSON decode, gồm space/tab/CRLF; giới hạn tính theo ký tự, không trim
         source_ip:
           type:
             - string
@@ -221,6 +227,62 @@ components:
         received_at:
           type: string
           format: date-time
+
+    EventIngestBatchPersistedResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items]
+      description: |
+        ACK sau commit bền vững toàn lô. Đúng một result cho mỗi request.items[index],
+        index liên tục từ 0 đến N-1 theo thứ tự request; số kết quả bằng số input.
+        Không trả thành công một phần; handler phải kiểm tra cardinality với request.
+      properties:
+        status:
+          type: string
+          enum: ["persisted"]
+        items:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, result]
+            properties:
+              index:
+                type: integer
+                minimum: 0
+                maximum: 999
+              result:
+                $ref: "#/components/schemas/EventIngestPersistedResponse"
+
+    EventIngestBatchQueuedResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items]
+      description: |
+        Toàn lô được nhận vào RAM, chưa cam kết lưu DB. Đúng một receipt theo từng
+        request.items[index], index liên tục 0..N-1 theo thứ tự; không trả thành công một phần.
+        Handler phải kiểm tra số kết quả bằng số input; không có event locator.
+      properties:
+        status:
+          type: string
+          enum: ["queued"]
+        items:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, result]
+            properties:
+              index:
+                type: integer
+                minimum: 0
+                maximum: 999
+              result:
+                $ref: "#/components/schemas/EventIngestQueuedResponse"
 
     EventView:
       type: object

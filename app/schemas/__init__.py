@@ -2,7 +2,9 @@
 
 from app.schemas.event_contract import (
     CONTRACT_VERSION,
+    EventIngestBatchItemResponse,
     EventIngestBatchRequest,
+    EventIngestBatchResponse,
     EventIngestRequest,
     EventIngestResponse,
     EventListQuery,
@@ -18,6 +20,8 @@ __all__ = [
     "EventView",
     "EventIngestRequest",
     "EventIngestBatchRequest",
+    "EventIngestBatchItemResponse",
+    "EventIngestBatchResponse",
     "EventIngestResponse",
     "EventListQuery",
     "EventLocatorQuery",
