@@ -803,6 +803,14 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ---
 
+### Bổ sung contract N42-62 theo review ngày 30/11/2026
+
+- **Truy vết:** FR-02/AC-01, FR-07/AC-03 → ca cục bộ `N42-62-CONTRACT-01/02`; bổ sung TC-ING-007..010 và TC-UI-002, không renumber TC nguồn. BE2 thực thi unit test, QA review coverage và TL nghiệm thu.
+- **Dependency/phạm vi:** DTO `EventView`, ACK `EventIngestResponse`, OpenAPI 1.0.0 và fixture synthetic; theo Request Changes TL do chủ task cung cấp. Không cần DB để kiểm thử hợp đồng; chưa xác nhận runtime ingest/query hay parser nullable đã hoàn thành.
+- **CONTRACT-01 input:** event thiếu PRI với facility/severity NULL, severity_label `UNKNOWN`; danh sách chứa cả event có và không có PRI. **Expected:** DTO chấp nhận NULL, serialize giữ NULL, OpenAPI khai báo required nhưng nullable; thiếu hẳn key vẫn bị từ chối. Số đã biết giữ miền facility 0..23, severity 0..7, giá trị ngoài miền bị từ chối.
+- **CONTRACT-02 input:** ACK persisted có event_id và event_timestamp timezone-aware; thử thiếu key, NULL, timestamp naive/sai định dạng; ACK queued có receipt_id. **Expected:** persisted chỉ hợp lệ với đủ locator, timestamp quy UTC và dùng được cho `EventLocatorQuery`; queued không cần locator. Từ chối trộn event locator với ACK queued hoặc receipt_id với persisted, theo OpenAPI hiện có.
+- **Evidence:** test `tests/test_event_contract.py`, fixture `tests/fixtures/contract_v1/`, kết quả thực thi và SHA/hash tại mục review 30/11 trong `docs/N42-62_DESIGN.md`. Đặc tả không phải kết quả chạy; QA/TL sign-off chờ review.
+
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
 #### Bổ sung review N42-16 ngày 30/11/2026: lỗi DDL và khôi phục

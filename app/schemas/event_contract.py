@@ -58,8 +58,8 @@ class EventView(BaseModel):
     received_at: datetime = Field(description="Thời điểm hệ thống tiếp nhận (UTC)")
     source_ip: str = Field(description="Địa chỉ IP nguồn gửi bản tin")
     hostname: str = Field(description="Tên thiết bị mạng phát sinh cảnh báo")
-    facility: int = Field(ge=0, le=23, description="Mã phân loại dịch vụ RFC 5424 (0-23)")
-    severity: int = Field(ge=0, le=7, description="Mức độ nghiêm trọng RFC 5424 (0-7)")
+    facility: Optional[int] = Field(ge=0, le=23, description="Mã dịch vụ 0-23; null khi chưa xác định PRI")
+    severity: Optional[int] = Field(ge=0, le=7, description="Mức độ 0-7; null khi chưa xác định")
     severity_label: str = Field(description="Nhãn mức độ nghiêm trọng (CRITICAL, ERROR, WARNING...)")
     vendor: str = Field(description="Hãng sản xuất thiết bị: cisco, huawei, fortinet, linux, unknown")
     program: Optional[str] = Field(default=None, description="Tên tiến trình/tiện ích phát sinh")
@@ -141,7 +141,7 @@ class EventIngestBatchRequest(BaseModel):
 class EventIngestResponse(BaseModel):
     """Mô hình phản hồi ACK sau khi tiếp nhận bản tin cảnh báo thành công.
 
-    - status='persisted' (201 Created): Chỉ trả về sau khi commit DB bền vững; BẮT BUỘC có event_id.
+    - status='persisted' (201 Created): Sau commit DB; BẮT BUỘC đủ event_id và event_timestamp.
     - status='queued' (202 Accepted): Trả về khi đưa vào hàng đợi RAM; BẮT BUỘC có receipt_id.
     """
 
@@ -156,7 +156,7 @@ class EventIngestResponse(BaseModel):
     )
     event_timestamp: Optional[datetime] = Field(
         default=None,
-        description="Thời điểm xảy ra sự kiện theo log (UTC) để đối soát cặp khóa (event_id, event_timestamp)",
+        description="Thời điểm sự kiện (UTC), bắt buộc khi persisted để đủ locator (event_id, event_timestamp)",
     )
     receipt_id: Optional[UUID] = Field(
         default=None,
@@ -183,8 +183,14 @@ class EventIngestResponse(BaseModel):
     def validate_ack_identifiers(self) -> EventIngestResponse:
         if self.status == "persisted" and self.event_id is None:
             raise ValueError("event_id is required when status is 'persisted'")
+        if self.status == "persisted" and self.event_timestamp is None:
+            raise ValueError("event_timestamp is required when status is 'persisted'")
+        if self.status == "persisted" and self.receipt_id is not None:
+            raise ValueError("receipt_id must be null when status is 'persisted'")
         if self.status == "queued" and self.receipt_id is None:
             raise ValueError("receipt_id is required when status is 'queued'")
+        if self.status == "queued" and (self.event_id is not None or self.event_timestamp is not None):
+            raise ValueError("event_id and event_timestamp must be null when status is 'queued'")
         return self
 
 

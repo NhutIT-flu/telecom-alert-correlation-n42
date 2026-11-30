@@ -15,10 +15,26 @@
       "category": "interface_status",
       "message": "Interface GigabitEthernet0/0/1, changed state to down",
       "parse_status": "parsed"
+    },
+    {
+      "id": "f20c52f8-282c-40fb-bdb0-b415c358c8ab",
+      "event_timestamp": "2026-11-16T07:15:29Z",
+      "received_at": "2026-11-16T07:15:30Z",
+      "source_ip": "192.0.2.10",
+      "hostname": "lab-host",
+      "facility": null,
+      "severity": null,
+      "severity_label": "UNKNOWN",
+      "vendor": "linux",
+      "program": "sshd",
+      "mnemonic": null,
+      "category": "unknown",
+      "message": "synthetic login without PRI",
+      "parse_status": "parsed"
     }
   ],
-  "next_cursor": "eyJ0cyI6ICIyMDI2LTExLTE2VDA3OjE1OjMwWiIsICJpZCI6ICJlMGIwZTVkNC00ZjBmLTQ4ODYtYjQ3YS1jNzFjNGM5MmIyM2EifQ==",
+  "next_cursor": "eyJ0cyI6ICIyMDI2LTExLTE2VDA3OjE1OjI5KzAwOjAwIiwgImlkIjogImYyMGM1MmY4LTI4MmMtNDBmYi1iZGIwLWI0MTVjMzU4YzhhYiJ9",
   "has_more": true,
-  "total_matched": 1
+  "total_matched": 3
 }
 

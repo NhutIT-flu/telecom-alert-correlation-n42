@@ -120,6 +120,10 @@ def test_event_ingest_responses() -> None:
     durable_resp = EventIngestResponse.model_validate(durable_data)
     assert durable_resp.status == "persisted"
     assert durable_resp.event_id is not None
+    assert durable_resp.event_timestamp is not None
+    # The ACK carries everything needed to build the detail query.
+    locator = EventLocatorQuery(event_timestamp=durable_resp.event_timestamp)
+    assert locator.event_timestamp == durable_resp.event_timestamp
     assert durable_resp.receipt_id is None
 
     queued_data = json.loads((FIXTURES_DIR / "ingest_response_queued.json").read_text(encoding="utf-8"))
@@ -199,10 +203,15 @@ def test_event_list_response() -> None:
     data = json.loads(fixture_file.read_text(encoding="utf-8"))
 
     resp = EventListResponse.model_validate(data)
-    assert len(resp.items) == 1
+    assert len(resp.items) == 2
+    assert resp.items[1].facility is None
+    assert resp.items[1].severity is None
+    assert resp.items[1].severity_label == "UNKNOWN"
+    assert resp.model_dump(mode="json")["items"][1]["severity"] is None
     assert resp.has_more is True
     assert resp.next_cursor is not None
-    assert resp.total_matched == 1
+    assert resp.total_matched == 3
+    assert decode_cursor(resp.next_cursor) == (resp.items[-1].event_timestamp, resp.items[-1].id)
 
 
 def test_cursor_encode_decode_roundtrip() -> None:
@@ -251,4 +260,82 @@ def test_openapi_schema_and_version_parity() -> None:
     # Kiểm tra ACK required IDs trong OpenAPI schemas
     schemas = spec["components"]["schemas"]
     assert "event_id" in schemas["EventIngestPersistedResponse"]["required"]
+    assert "event_timestamp" in schemas["EventIngestPersistedResponse"]["required"]
+    assert schemas["EventIngestPersistedResponse"]["properties"]["event_timestamp"]["type"] == "string"
     assert "receipt_id" in schemas["EventIngestQueuedResponse"]["required"]
+
+    model_schema = EventView.model_json_schema()
+    for field, upper in (("facility", 23), ("severity", 7)):
+        assert field in schemas["EventView"]["required"]
+        assert field in model_schema["required"]
+        prop = schemas["EventView"]["properties"][field]
+        assert set(prop["type"]) == {"integer", "null"}
+        assert (prop["minimum"], prop["maximum"]) == (0, upper)
+        assert model_schema["properties"][field]["anyOf"] == [
+            {"type": "integer", "minimum": 0, "maximum": upper},
+            {"type": "null"},
+        ]
+
+
+@pytest.mark.parametrize("facility,severity", [(None, None), (None, 3), (16, None), (0, 0), (23, 7)])
+def test_nullable_priority_and_boundaries(facility: int | None, severity: int | None) -> None:
+    """CONTRACT-01: unknown priority stays null, known priority keeps RFC bounds."""
+    data = json.loads((FIXTURES_DIR / "event_view_sample.json").read_text(encoding="utf-8"))
+    label = {None: "UNKNOWN", 0: "EMERGENCY", 3: "ERROR", 7: "DEBUG"}[severity]
+    data.update(facility=facility, severity=severity, severity_label=label)
+    view = EventView.model_validate(data)
+    payload = view.model_dump(mode="json")
+    assert (payload["facility"], payload["severity"]) == (facility, severity)
+
+
+@pytest.mark.parametrize("field,value", [("facility", -1), ("facility", 24), ("severity", -1), ("severity", 8)])
+def test_nullable_priority_rejects_out_of_range(field: str, value: int) -> None:
+    data = json.loads((FIXTURES_DIR / "event_view_sample.json").read_text(encoding="utf-8"))
+    data.update(facility=None, severity=None, severity_label="UNKNOWN")
+    data[field] = value
+    with pytest.raises(ValidationError):
+        EventView.model_validate(data)
+
+
+@pytest.mark.parametrize("field", ["facility", "severity"])
+def test_nullable_priority_keys_are_still_required(field: str) -> None:
+    data = json.loads((FIXTURES_DIR / "event_view_sample.json").read_text(encoding="utf-8"))
+    del data[field]
+    with pytest.raises(ValidationError, match=field):
+        EventView.model_validate(data)
+
+
+@pytest.mark.parametrize("timestamp", [None, "2026-11-16T07:15:30", "invalid"])
+def test_persisted_requires_valid_locator_timestamp(timestamp: str | None) -> None:
+    data = json.loads((FIXTURES_DIR / "ingest_response_durable.json").read_text(encoding="utf-8"))
+    data["event_timestamp"] = timestamp
+    with pytest.raises(ValidationError):
+        EventIngestResponse.model_validate(data)
+
+
+def test_persisted_rejects_omitted_timestamp_and_normalizes_offset() -> None:
+    data = json.loads((FIXTURES_DIR / "ingest_response_durable.json").read_text(encoding="utf-8"))
+    del data["event_timestamp"]
+    with pytest.raises(ValidationError, match="event_timestamp is required"):
+        EventIngestResponse.model_validate(data)
+    data["event_timestamp"] = "2026-11-16T14:15:30+07:00"
+    ack = EventIngestResponse.model_validate(data)
+    assert ack.event_timestamp == datetime(2026, 11, 16, 7, 15, 30, tzinfo=timezone.utc)
+    assert EventLocatorQuery(event_timestamp=ack.event_timestamp).event_timestamp == ack.event_timestamp
+
+
+@pytest.mark.parametrize(
+    "field,value", [("event_id", str(uuid.UUID(int=1))), ("event_timestamp", "2026-11-16T07:15:30Z")]
+)
+def test_queued_rejects_event_locator(field: str, value: str) -> None:
+    data = json.loads((FIXTURES_DIR / "ingest_response_queued.json").read_text(encoding="utf-8"))
+    data[field] = value
+    with pytest.raises(ValidationError, match="must be null"):
+        EventIngestResponse.model_validate(data)
+
+
+def test_persisted_rejects_queue_receipt() -> None:
+    data = json.loads((FIXTURES_DIR / "ingest_response_durable.json").read_text(encoding="utf-8"))
+    data["receipt_id"] = str(uuid.uuid4())
+    with pytest.raises(ValidationError, match="receipt_id must be null"):
+        EventIngestResponse.model_validate(data)

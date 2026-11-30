@@ -1,7 +1,7 @@
 # N42-62 - Đặc tả Thiết kế Hợp đồng API và Sự kiện v1.0.0 (API & Event Contract v1)
 
-- **Phiên bản:** `1.0.0`, Cập nhật ngày 27/11/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
-- **Trạng thái:** UPDATED PER TL REVIEW (Đã chốt ACK theo loại, tham số `from`/`to`, locator `(id, event_timestamp)` và đồng bộ phiên bản OpenAPI `1.0.0`).
+- **Phiên bản:** `1.0.0`, Cập nhật ngày 30/11/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
+- **Trạng thái:** UPDATED PER TL REVIEW — bổ sung nullable PRI và locator bắt buộc trong ACK persisted; chờ TL review lại, chưa ghi nhận sign-off.
 - **Kỹ sư phụ trách:** Phạm Tấn Thành (Backend Engineer 2 - BE2).
 - **Thẻ Jira:** [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62).
 - **Khối công việc:** Epic CHUANHOA (M3, M4).
@@ -45,9 +45,9 @@ Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp gi�
 | `received_at` | `TIMESTAMPTZ` (string ISO-8601) | Có | Thời gian hệ thống tiếp nhận (UTC) |
 | `source_ip` | `string` | Có | IP thiết bị phát sinh cảnh báo |
 | `hostname` | `string` | Có | Tên thiết bị (Router, Switch, Firewall) |
-| `facility` | `int (0..23)` | Có | Mã phân loại dịch vụ RFC 5424 |
-| `severity` | `int (0..7)` | Có | Mức độ nghiêm trọng (0 = Emergency, 7 = Debug) |
-| `severity_label` | `string` | Có | Nhãn mức độ: CRITICAL, ERROR, WARNING, INFO... |
+| `facility` | `int (0..23) hoặc null` | Có key | Thiếu PRI: giữ null, không tự gán facility |
+| `severity` | `int (0..7) hoặc null` | Có key | Mức độ chưa xác định là null; số đã biết vẫn trong miền 0–7 |
+| `severity_label` | `string` | Có | Nhãn mức độ; `UNKNOWN` khi severity là null |
 | `vendor` | `string` | Có | Hãng thiết bị: `cisco`, `huawei`, `fortinet`, `linux` |
 | `program` | `string | null` | Không | Tiến trình phát sinh (ví dụ: `BGP`, `LINK`, `sshd`) |
 | `mnemonic` | `string | null` | Không | Mã định danh cảnh báo của hãng (ví dụ: `UPDOWN`) |
@@ -88,18 +88,19 @@ Hoặc dạng nhận theo lô (Batch Ingest):
   - Việc hiện thực hóa luồng ghi bền vững thuộc các ticket triển khai ([N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14), [N42-31](https://nhutp2945-1793259952237.atlassian.net/browse/N42-31)), nhưng **hợp đồng N42-62 bắt buộc phân tách rõ điều kiện phản hồi**:
 - **`201 Created` (`status: "persisted"` — Durable Commit):**
   - **Điều kiện trả về:** Server **chỉ được phép** trả mã `201` sau khi sự kiện đã được parse và commit giao dịch bền vững xuống TimescaleDB (M4).
-  - **Ràng buộc Schema:** **BẮT BUỘC** có `event_id` (UUID khác `null`) để bên gọi đối soát bản ghi đã lưu; khuyến nghị trả kèm `event_timestamp` để khớp cặp khóa locator N42-16. Schema từ chối nếu `status="persisted"` mà thiếu `event_id`.
+  - **Ràng buộc Schema:** **BẮT BUỘC** đủ `event_id` (UUID khác null) và `event_timestamp` (khác null, ISO-8601 timezone-aware, chuẩn hóa UTC) để gọi `GET /api/v1/events/{event_id}?event_timestamp={ts}`. Thiếu/null một thành phần locator, timestamp sai định dạng hoặc thiếu múi giờ đều bị từ chối. `receipt_id` chỉ được null hoặc bỏ qua.
   - Body:
     ```json
     {
       "status": "persisted",
       "event_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+      "event_timestamp": "2026-11-16T07:15:30Z",
       "received_at": "2026-11-16T07:15:30.123456Z"
     }
     ```
 - **`202 Accepted` (`status: "queued"` — RAM Queue Ingest):**
   - **Điều kiện trả về:** Trả về khi hệ thống tiếp nhận bản tin thô vào hàng đợi bộ nhớ (RAM/Queue) và chờ worker nền bóc tách, ghi DB bất đồng bộ.
-  - **Ràng buộc Schema:** **BẮT BUỘC** có `receipt_id` (UUID khác `null`) làm biên lai theo dõi. Schema từ chối nếu `status="queued"` mà thiếu `receipt_id`.
+  - **Ràng buộc Schema:** **BẮT BUỘC** có `receipt_id` (UUID khác `null`) làm biên lai theo dõi. `event_id`/`event_timestamp` chỉ được null hoặc bỏ qua: ACK RAM chưa cung cấp locator của bản ghi đã lưu. Schema từ chối nếu thiếu receipt_id hoặc trộn locator vào ACK queued.
   - Body:
     ```json
     {
@@ -201,4 +202,35 @@ Nhằm đảm bảo thời gian truy vấn **dưới 2 giây trên tập dữ li
 | **N42-67 (Query API)** | Phạm Tấn Thành (BE2) | Triển khai endpoint `GET /api/v1/events` hỗ trợ cursor pagination. |
 | **N42-34 (Dashboard FE)** | Lê Khắc Huy (FE) | Dựng giao diện bảng danh sách sự kiện và bộ lọc theo đúng DTO `EventView`. |
 | **M8 (Test & CI)** | Ngô Châu Kiệt (QA Lead) | Sử dụng bộ fixture mẫu v1 để thiết lập kịch bản kiểm thử tự động E2E. |
+
+## 7. Review 30/11/2026: nullable PRI và locator trong ACK
+
+Yêu cầu từ Request Changes TL do chủ task cung cấp: `EventView` phải chấp nhận đầu ra hợp lệ thiếu PRI và ACK persisted phải trả đủ locator. Hai ca cục bộ `N42-62-CONTRACT-01/02` được đặc tả trong mục 6 của [Test Case Specification](TEST_CASE_SPECIFICATION.md), truy vết FR-02/AC-01 và FR-07/AC-03 trong [RTM](REQUIREMENTS_TRACEABILITY_MATRIX.md).
+
+- DTO và OpenAPI giữ key `facility`/`severity` bắt buộc nhưng cho phép giá trị null; không tự gán số. Nhãn chưa xác định là `UNKNOWN`. Fixture danh sách có cả event có PRI và event synthetic thiếu PRI; cursor trỏ đến phần tử cuối trang.
+- ACK persisted bắt buộc cả `event_id` và `event_timestamp` khác null, timezone-aware; thiếu timestamp, timestamp naive hoặc sai định dạng đều bị từ chối. Test dựng được `EventLocatorQuery` từ ACK. ACK queued giữ receipt_id, không trả locator bản ghi đã commit; DTO từ chối trộn các loại ACK theo OpenAPI.
+- Không sửa model/parser N42-15, DB hoặc triển khai route trong N42-62. `AlertEvent` nội bộ hiện còn yêu cầu số nguyên; `from_alert_event` tiếp tục phục vụ model hiện tại. DTO nullable chấp nhận dữ liệu response từ store; parser/store cần đồng bộ ở ticket tương ứng. Fixture là synthetic theo trường hợp review, không tuyên bố đã đối chiếu toàn bộ bộ mẫu mentor hoặc đã hoàn tất E2E.
+
+### Kết quả thực thi và nguồn đã chạy
+
+Run ngày **30/11/2026 khoảng 10:19 UTC (17:19 Việt Nam)** trên Windows, Python **3.14.3**, Pydantic **2.14.3**, PyYAML **6.0.3**. SHA nền thực `270ec1e9cee35537e0d50fade21b99104c726e8a` không phải SHA bản sửa: các thay đổi review đang ở working tree chưa commit. Unit test dùng fixture JSON v1.0.0, không kết nối DB/thiết bị hoặc gọi API runtime.
+
+| Lệnh | Actual |
+|---|---|
+| `python -m pytest tests/test_event_contract.py -q -p no:cacheprovider` | `31 passed in 0.23s`, exit 0 |
+| `python -m flake8 app tests tools --count --max-line-length=120 --statistics` | `0`, exit 0 |
+| `python -m black --workers 1 --check --line-length 120 app/schemas/event_contract.py tests/test_event_contract.py` | 2 files would be left unchanged, exit 0 |
+| `python tools/check_sensitive.py .` | 205 tệp, không phát hiện từ khóa nhạy cảm, exit 0 |
+
+Expected-vs-actual: CONTRACT-01 nhận NULL/NULL, một giá trị NULL và biên hợp lệ; từ chối ngoài miền hoặc thiếu key. CONTRACT-02 từ chối thiếu/null/naive/invalid timestamp, nhận timestamp có offset và chuẩn hóa UTC; fixture ACK persisted trả đủ locator, queued vẫn hợp lệ không có locator. Tất cả các assertion trên đã PASS trong run nêu trên; đây là unit/contract test, không chứng minh HTTP 201 được trả sau commit DB thực. QA/TL sign-off chờ review.
+
+SHA-256 nguồn thực thi (không tính tài liệu đang ghi evidence):
+
+| File | SHA-256 |
+|---|---|
+| `app/schemas/event_contract.py` | `f944771c693e6250c2bd5ce7841b692897f7ec018649cffcdd11bfab22dee010` |
+| `tests/test_event_contract.py` | `f0d8b864c31f2c0de8891e18336904ecb4befbf78066cf3166f62b70a77b4b6f` |
+| `docs/openapi-v1.yaml` | `a51a471ff03e451a185641c0a46c684a0e2c56ccb4f9741841c44697c2d7d2da` |
+| `tests/fixtures/contract_v1/event_list_response.json` | `9563405ce59803a49d64e54a23d0b7820f1ac0e6797701f7cab801e658ee5ed2` |
+| `tests/fixtures/contract_v1/ingest_response_durable.json` | `e0862d407f389af3f72499a134768e8ed51108b443e16600be86c3c842e1feaf` |
 

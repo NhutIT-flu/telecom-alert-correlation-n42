@@ -4,7 +4,7 @@ info:
   version: "1.0.0"
   description: |
     Hợp đồng API chính thức v1.0.0 (Ticket N42-62), đồng bộ với lược đồ TimescaleDB N42-16:
-    - ACK bền vững (`201 persisted`) CHỈ trả về sau khi commit TimescaleDB thành công và BẮT BUỘC có `event_id`.
+    - ACK bền vững (`201 persisted`) CHỈ trả sau commit TimescaleDB và BẮT BUỘC đủ `event_id`, `event_timestamp`.
     - ACK hàng đợi RAM (`202 queued`) BẮT BUỘC có `receipt_id`.
     - Bộ lọc danh sách chuẩn hóa dùng cặp tham số `from` và `to` (ISO-8601 timezone-aware, `from <= to`).
     - Định vị một sự kiện duy nhất dùng cặp khóa `(id, event_timestamp)` khớp khóa chính Hypertable N42-16.
@@ -181,6 +181,7 @@ components:
       required:
         - status
         - event_id
+        - event_timestamp
         - received_at
       properties:
         status:
@@ -190,10 +191,9 @@ components:
           type: string
           format: uuid
         event_timestamp:
-          type:
-            - string
-            - "null"
+          type: string
           format: date-time
+          description: Bắt buộc có múi giờ; kết hợp event_id thành locator cho GET chi tiết
         receipt_id:
           type: "null"
         received_at:
@@ -250,15 +250,18 @@ components:
         hostname:
           type: string
         facility:
-          type: integer
+          type: [integer, "null"]
           minimum: 0
           maximum: 23
+          description: null khi chưa xác định PRI; không tự gán giá trị mặc định
         severity:
-          type: integer
+          type: [integer, "null"]
           minimum: 0
           maximum: 7
+          description: null khi chưa xác định mức độ nghiêm trọng
         severity_label:
           type: string
+          description: UNKNOWN khi severity là null
         vendor:
           type: string
         program:
