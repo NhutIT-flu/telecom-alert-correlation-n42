@@ -16,6 +16,7 @@ VendorType = Literal["cisco", "huawei", "fortinet", "linux", "unknown"]
 ParseStatusType = Literal["parsed", "partial", "fallback"]
 NormalizedSeverityType = Literal["CRITICAL", "MAJOR", "WARNING", "INFO", "DEBUG", "UNKNOWN"]
 PortStateType = Literal["UP", "DOWN"]
+SeveritySourceType = Literal["PRI", "VENDOR", "UNKNOWN"]
 TimestampOriginType = Literal["PARSED", "INFERRED", "RECEIVED_FALLBACK"]
 
 
@@ -71,6 +72,10 @@ class AlertEvent(BaseModel):
     severity_conflict: bool = Field(
         default=False,
         description="True nếu mức từ PRI mâu thuẫn với mức gốc của hãng",
+    )
+    severity_source: Optional[SeveritySourceType] = Field(
+        default=None,
+        description="Nguồn xác định mức độ nghiêm trọng chuẩn hóa (PRI, VENDOR, UNKNOWN)",
     )
     vendor: VendorType = Field(description="Hãng thiết bị viễn thông hoặc unknown")
     program: Optional[str] = Field(default=None, description="Tên tiến trình/tag phát sinh cảnh báo")

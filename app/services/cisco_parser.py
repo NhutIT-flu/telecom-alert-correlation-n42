@@ -14,7 +14,13 @@ import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Optional
 
-from app.models.alert_event import AlertEvent, NormalizedSeverityType, PortStateType, TimestampOriginType
+from app.models.alert_event import (
+    AlertEvent,
+    NormalizedSeverityType,
+    PortStateType,
+    SeveritySourceType,
+    TimestampOriginType,
+)
 from app.models.raw_event import RawEvent
 
 # Phiên bản bảng ánh xạ mức độ nghiêm trọng (đồng bộ N42-26)
@@ -136,16 +142,19 @@ RE_IP_DUPADDR = re.compile(
 def map_cisco_severity(
     pri_severity: Optional[int],
     vendor_severity: Optional[int],
-) -> tuple[NormalizedSeverityType, bool]:
+) -> tuple[NormalizedSeverityType, bool, SeveritySourceType]:
     """Ánh xạ mức độ nghiêm trọng từ PRI và mã hãng sang thang chuẩn N42-26.
 
-    Ưu tiên vendor_severity khi cả hai cùng tồn tại, đồng thời gắn cờ conflict nếu lệch nhau.
+    Quy tắc theo N42-26 & N42-15:
+    - Có PRI hợp lệ: dùng mức từ PRI (kể cả khi xung đột mức hãng), giữ mức hãng riêng để truy vết.
+    - Không có PRI: dùng mức hãng (ví dụ Cisco IOS XR không có PRI).
     """
     conflict = pri_severity is not None and vendor_severity is not None and pri_severity != vendor_severity
-    effective = vendor_severity if vendor_severity is not None else pri_severity
-    if effective is None:
-        return "UNKNOWN", conflict
-    return SEVERITY_NUMBER_TO_NORMALIZED.get(effective, "UNKNOWN"), conflict
+    if pri_severity is not None:
+        return SEVERITY_NUMBER_TO_NORMALIZED.get(pri_severity, "UNKNOWN"), conflict, "PRI"
+    if vendor_severity is not None:
+        return SEVERITY_NUMBER_TO_NORMALIZED.get(vendor_severity, "UNKNOWN"), conflict, "VENDOR"
+    return "UNKNOWN", conflict, "UNKNOWN"
 
 
 def _parse_tz_token(tz_str: str) -> Optional[timezone]:
@@ -278,11 +287,8 @@ def _make_cisco_fallback(
     source_ip: str,
     received_at: datetime,
     parse_error: str,
-    *,
-    facility: Optional[int] = 1,
-    severity: Optional[int] = 6,
 ) -> AlertEvent:
-    """Tạo bản ghi chẩn đoán fallback an toàn, giữ nguyên raw_payload."""
+    """Tạo bản ghi chẩn đoán fallback an toàn, không giữ giá trị suy từ PRI và giữ nguyên raw_payload."""
     return AlertEvent(
         received_at=received_at,
         event_timestamp=received_at,
@@ -291,11 +297,12 @@ def _make_cisco_fallback(
         source_ip=source_ip,
         hostname=source_ip,
         card_location=None,
-        facility=facility,
-        severity=severity,
+        facility=None,
+        severity=None,
         vendor_severity=None,
         normalized_severity="UNKNOWN",
         severity_conflict=False,
+        severity_source="UNKNOWN",
         vendor="unknown",
         program=None,
         mnemonic=None,
@@ -375,7 +382,7 @@ def _build_cisco_event(
     code: str,
     msg: str,
 ) -> AlertEvent:
-    normalized_sev, conflict = map_cisco_severity(pri_severity, vendor_severity)
+    normalized_sev, conflict, sev_source = map_cisco_severity(pri_severity, vendor_severity)
     category, interface, state, dup_ip, mac, parse_status, parse_error = _extract_cisco_details(fac, code, msg)
     return AlertEvent(
         received_at=received_at,
@@ -390,6 +397,7 @@ def _build_cisco_event(
         vendor_severity=vendor_severity,
         normalized_severity=normalized_sev,
         severity_conflict=conflict,
+        severity_source=sev_source,
         vendor="cisco",
         program=program,
         mnemonic=mnemonic,
@@ -426,9 +434,7 @@ def _parse_ios_xr(
 
     ts_res = _parse_cisco_timestamp(after_card, received_at, source_timezone)
     if ts_res is None:
-        return _make_cisco_fallback(
-            raw, source_ip, received_at, "invalid_timestamp", facility=facility, severity=pri_severity
-        )
+        return _make_cisco_fallback(raw, source_ip, received_at, "invalid_timestamp")
 
     event_timestamp, timestamp_inferred, timestamp_origin, after_ts = ts_res
 
@@ -440,18 +446,14 @@ def _parse_ios_xr(
     else:
         host_and_msg = RE_IOS_HOST_AND_MSG.match(after_ts)
         if not host_and_msg:
-            return _make_cisco_fallback(
-                raw, source_ip, received_at, "malformed_header", facility=facility, severity=pri_severity
-            )
+            return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
         host_after_ts = host_and_msg.group("host")
         program = ""
         body = host_and_msg.group("body")
 
     body_match = RE_CISCO_BODY.match(body)
     if not body_match:
-        return _make_cisco_fallback(
-            raw, source_ip, received_at, "unsupported_format", facility=facility, severity=pri_severity
-        )
+        return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
 
     fac = body_match.group("fac")
     vsev = int(body_match.group("vsev"))
@@ -660,6 +662,8 @@ class CiscoNormalizer:
 
     def can_parse(self, raw: RawEvent) -> bool:
         """Nhận diện nhanh bản tin Cisco IOS XR hoặc IOS/Nexus từ RawEvent."""
+        if not raw.payload or len(raw.payload) > MAX_CISCO_PAYLOAD_BYTES:
+            return False
         text = raw.payload.decode("utf-8", errors="replace").strip()
         if not text:
             return False

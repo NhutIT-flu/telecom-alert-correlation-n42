@@ -8,17 +8,17 @@
     {
       "file": "cisco_ios_xr.jsonl",
       "count": 210,
-      "sha256": "601330fb27b2fba1fda29034b5f368d72f9a8102030ec721f1227374043287c5"
+      "sha256": "44b92392e18e5a07796e29423b236cbfd2684f140c94e0bdf55aea64b1c61bfe"
     },
     {
       "file": "cisco_ios.jsonl",
       "count": 210,
-      "sha256": "8a1300aeb4978da85d6d826e0a7acf763e8c56f07a348f188d65012aed111f78"
+      "sha256": "06c279b985095087018b5f85c31c3c2c1eab40110982c7650cabfe996810a1aa"
     },
     {
       "file": "cisco_nexus.jsonl",
       "count": 210,
-      "sha256": "1db735a205b9dbf9ff89955c05bfb91c8257c2f3e48b556f3265b309374d9cac"
+      "sha256": "670a5e075cfa61890d9191567b183dea62eb1b8becc05bd064553763d6f79965"
     }
   ]
 }

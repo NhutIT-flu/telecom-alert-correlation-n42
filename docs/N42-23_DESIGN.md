@@ -25,24 +25,26 @@
 
 Để phục vụ `N42-23` và đồng bộ hướng DTO `N42-62` mà không phá vỡ code/test `N42-15`, `app/models/alert_event.py` bổ sung các trường tùy chọn (có giá trị mặc định) và cho phép `facility`/`severity` là `None` khi bản tin nguồn không có `<PRI>`:
 
-| Trường | Kiểu | Ý nghĩa |
-|---|---|---|
-| `interface` | `Optional[str]` | Tên cổng đã trích xuất (`TenGigE0/1/0/4`, `GigabitEthernet0/1`, `Vlan100`, `Ethernet1/1`, ...) |
-| `state` | `Optional[Literal["UP", "DOWN"]]` | Trạng thái vận hành của cổng (`UP` hoặc `DOWN`) |
-| `card_location` | `Optional[str]` | Vị trí card/module phần cứng (`LC/0/1/CPU0`), **không** ghi đè vào `hostname` |
-| `vendor_severity` | `Optional[int]` (`0..7`) | Mức độ gốc trong mã hãng (ví dụ `3` trong `%PKT_INFRA-LINK-3-UPDOWN`) |
-| `normalized_severity` | `Optional[NormalizedSeverityType]` | Mức nghiệp vụ `CRITICAL / MAJOR / WARNING / INFO / DEBUG / UNKNOWN` |
-| `severity_conflict` | `bool` | `True` khi `PRI severity != vendor_severity` |
-| `timestamp_origin` | `Optional[TimestampOriginType]` | `PARSED`, `INFERRED`, hoặc `RECEIVED_FALLBACK` |
-| `duplicate_ip` | `Optional[str]` | IP bị trùng trong mẫu `%IP-4-DUPADDR` (`TC-PAR-003`) |
-| `mac_address` | `Optional[str]` | MAC nguồn xung đột trong mẫu `%IP-4-DUPADDR` (`TC-PAR-003`) |
-| `parse_status` | `Literal["parsed", "partial", "fallback"]` | Thêm `partial` khi nhận diện được Cisco mnemonic trạng thái cổng nhưng thiếu `interface` hoặc `state` |
+| Trường                | Kiểu                                            | Ý nghĩa                                                                                               |
+| --------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `interface`           | `Optional[str]`                                 | Tên cổng đã trích xuất (`TenGigE0/1/0/4`, `GigabitEthernet0/1`, `Vlan100`, `Ethernet1/1`, ...)        |
+| `state`               | `Optional[Literal["UP", "DOWN"]]`               | Trạng thái vận hành của cổng (`UP` hoặc `DOWN`)                                                       |
+| `card_location`       | `Optional[str]`                                 | Vị trí card/module phần cứng (`LC/0/1/CPU0`), **không** ghi đè vào `hostname`                         |
+| `vendor_severity`     | `Optional[int]` (`0..7`)                        | Mức độ gốc trong mã hãng (ví dụ `3` trong `%PKT_INFRA-LINK-3-UPDOWN`)                                 |
+| `normalized_severity` | `Optional[NormalizedSeverityType]`              | Mức nghiệp vụ `CRITICAL / MAJOR / WARNING / INFO / DEBUG / UNKNOWN`                                   |
+| `severity_conflict`   | `bool`                                          | `True` khi `PRI severity != vendor_severity`                                                          |
+| `severity_source`     | `Optional[Literal["PRI", "VENDOR", "UNKNOWN"]]` | Nguồn xác định mức chuẩn hóa (`PRI`, `VENDOR`, hoặc `UNKNOWN`)                                        |
+| `timestamp_origin`    | `Optional[TimestampOriginType]`                 | `PARSED`, `INFERRED`, hoặc `RECEIVED_FALLBACK`                                                        |
+| `duplicate_ip`        | `Optional[str]`                                 | IP bị trùng trong mẫu `%IP-4-DUPADDR` (`TC-PAR-003`)                                                  |
+| `mac_address`         | `Optional[str]`                                 | MAC nguồn xung đột trong mẫu `%IP-4-DUPADDR` (`TC-PAR-003`)                                           |
+| `parse_status`        | `Literal["parsed", "partial", "fallback"]`      | Thêm `partial` khi nhận diện được Cisco mnemonic trạng thái cổng nhưng thiếu `interface` hoặc `state` |
 
 ---
 
 ## 3. Quy tắc bóc tách từng định dạng
 
 ### 3.1 Cisco IOS XR (`%PKT_INFRA-LINK-3-UPDOWN`, `%PKT_INFRA-LINEPROTO-5-UPDOWN`)
+
 - **Mẫu mentor:**
   `LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down`
 - **Quy tắc:**
@@ -54,6 +56,7 @@
   - `interface = "TenGigE0/1/0/4"`, `state = "DOWN"` / `"UP"`, `category = "link_status"`.
 
 ### 3.2 Cisco IOS & Cisco Nexus
+
 - **`%LINK-3-UPDOWN` (`TC-PAR-001`):** `Interface <iface>, changed state to <up|down|administratively down>` (hoặc dạng rút gọn `<iface> <up|down>`) → `interface`, `state` (`"UP"`/`"DOWN"`), `category = "link_status"`.
 - **`%LINEPROTO-5-UPDOWN` (`TC-PAR-002`):** `Line protocol on Interface <iface>, changed state to <up|down>` → `interface`, `state`, `category = "link_status"`.
 - **`%ETHPORT-5-IF_UP` / `%ETHPORT-5-IF_DOWN_*` (Nexus NX-OS):** `Interface <iface> is <up|down>...` → `interface`, `state`, `category = "link_status"`.
@@ -63,18 +66,20 @@
 
 ## 4. Ánh xạ mức độ nghiêm trọng (phiên bản đề xuất `cisco-map-v0.9`, chờ N42-26 chốt v1.0)
 
-| Mức số (`0..7`) | Tên RFC 5424 / Cisco | `normalized_severity` |
-|---|---|---|
-| `0, 1, 2` | Emergency, Alert, Critical | `CRITICAL` |
-| `3` | Error | `MAJOR` |
-| `4` | Warning | `WARNING` |
-| `5, 6` | Notice, Informational | `INFO` |
-| `7` | Debug | `DEBUG` |
+| Mức số (`0..7`) | Tên RFC 5424 / Cisco       | `normalized_severity` |
+| --------------- | -------------------------- | --------------------- |
+| `0, 1, 2`       | Emergency, Alert, Critical | `CRITICAL`            |
+| `3`             | Error                      | `MAJOR`               |
+| `4`             | Warning                    | `WARNING`             |
+| `5, 6`          | Notice, Informational      | `INFO`                |
+| `7`             | Debug                      | `DEBUG`               |
 
 - Khi bản tin có cả `<PRI>` và `vendor_severity`:
-  - Giữ cả hai trường (`severity = PRI % 8`, `vendor_severity = N`).
+  - Giữ cả hai trường (`severity = PRI % 8`, `vendor_severity = N`) và gắn `severity_source = "PRI"`.
   - Nếu `severity != vendor_severity` → đặt `severity_conflict = True`.
-  - Ưu tiên dùng `vendor_severity` để suy `normalized_severity` vì mã hãng phản ánh trực tiếp mức độ của sự kiện trên thiết bị Cisco.
+  - Theo quy tắc `N42-26` & `N42-15`, **cột/nhãn Syslog dùng mức tính từ `<PRI>` hợp lệ**; chỉ dùng `vendor_severity` (`severity_source = "VENDOR"`) khi bản tin không có `<PRI>` (như mẫu mentor IOS XR).
+- Khi bản tin đi vào `fallback`:
+  - Không giữ hoặc tự điền `facility` / `severity` suy từ `<PRI>` (`facility = None`, `severity = None`, `vendor_severity = None`, `normalized_severity = "UNKNOWN"`, `severity_source = "UNKNOWN"`).
 
 ---
 

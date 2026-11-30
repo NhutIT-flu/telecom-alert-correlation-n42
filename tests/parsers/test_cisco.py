@@ -73,6 +73,7 @@ def test_mentor_ios_xr_down_and_up_samples():
     assert ev_down.vendor_severity == 3
     assert ev_down.normalized_severity == "MAJOR"
     assert ev_down.severity_conflict is False
+    assert ev_down.severity_source == "VENDOR"
     assert ev_down.timestamp_inferred is True
     assert ev_down.timestamp_origin == "INFERRED"
     assert ev_down.event_timestamp == datetime(2026, 11, 13, 2, 6, 45, 781000, tzinfo=timezone.utc)
@@ -110,7 +111,8 @@ def test_tc_par_001_cisco_catalyst_link_down():
     assert ev.severity == 5
     assert ev.vendor_severity == 3
     assert ev.severity_conflict is True
-    assert ev.normalized_severity == "MAJOR"
+    assert ev.severity_source == "PRI"
+    assert ev.normalized_severity == "INFO"
     assert ev.event_timestamp == datetime(2026, 11, 6, 8, 20, 0, tzinfo=timezone.utc)
 
 
@@ -179,7 +181,8 @@ def test_edge_cases_year_boundary_timezone_and_pri_conflict():
     assert ev.severity == 5
     assert ev.vendor_severity == 3
     assert ev.severity_conflict is True
-    assert ev.normalized_severity == "MAJOR"
+    assert ev.severity_source == "PRI"
+    assert ev.normalized_severity == "INFO"
 
     # IOS XR có năm + có offset -> timestamp_inferred = False
     raw_full_ts = (
@@ -234,6 +237,12 @@ def test_malformed_logs_and_error_isolation_before_valid_log():
         bad_ev = parse_cisco_syslog(bad_raw, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
         assert bad_ev.parse_status == "fallback"
         assert bad_ev.parse_error == expected_err
+        assert bad_ev.facility is None
+        assert bad_ev.severity is None
+        assert bad_ev.vendor_severity is None
+        assert bad_ev.normalized_severity == "UNKNOWN"
+        assert bad_ev.severity_source == "UNKNOWN"
+        assert bad_ev.severity_conflict is False
         assert bad_ev.raw_payload == bad_raw
 
         # Bản tin hợp lệ ngay sau mẫu lỗi phải xử lý sạch, không bị rò trạng thái lỗi
@@ -242,6 +251,38 @@ def test_malformed_logs_and_error_isolation_before_valid_log():
         assert good_ev.parse_error is None
         assert good_ev.interface == "TenGigE0/1/0/4"
         assert good_ev.state == "DOWN"
+
+
+def test_ios_xr_fallback_with_pri_does_not_infer_pri_fields():
+    """Fallback khi IOS XR có <PRI> nhưng lỗi header/timestamp không được tự điền facility/severity từ PRI."""
+    received = datetime(2026, 11, 13, 2, 10, 0, tzinfo=timezone.utc)
+    bad_xr_cases = [
+        (
+            "<189>LC/0/1/CPU0:Nov 31 09:06:45.781 +07: ifmgr[193]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down",
+            "invalid_timestamp",
+        ),
+        (
+            "<189>LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: unparsed body",
+            "malformed_header",
+        ),
+        (
+            "<189>LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %NOT_CISCO_BODY",
+            "unsupported_format",
+        ),
+    ]
+
+    for raw, exp_err in bad_xr_cases:
+        ev = parse_cisco_syslog(raw, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
+        assert ev.parse_status == "fallback"
+        assert ev.parse_error == exp_err
+        assert ev.facility is None
+        assert ev.severity is None
+        assert ev.vendor_severity is None
+        assert ev.normalized_severity == "UNKNOWN"
+        assert ev.severity_source == "UNKNOWN"
+        assert ev.severity_conflict is False
+        assert ev.raw_payload == raw
 
 
 def test_normalizer_raw_event_and_invalid_utf8_bytes():
@@ -344,6 +385,7 @@ def test_cisco_labeled_corpus_all_fields_match(fixture_file: str):
         assert ev.vendor_severity == exp["vendor_severity"], item["case_id"]
         assert ev.normalized_severity == exp["normalized_severity"], item["case_id"]
         assert ev.severity_conflict == exp["severity_conflict"], item["case_id"]
+        assert ev.severity_source == exp["severity_source"], item["case_id"]
         assert ev.timestamp_inferred == exp["timestamp_inferred"], item["case_id"]
         assert ev.event_timestamp == _parse_iso_z(exp["event_timestamp"]), item["case_id"]
         assert ev.category == exp["category"], item["case_id"]
