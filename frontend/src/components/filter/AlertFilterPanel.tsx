@@ -6,7 +6,6 @@ import {
   Clock,
   Server,
   Layers,
-  Search,
   AlertCircle,
   ChevronDown,
   ChevronUp,
@@ -116,7 +115,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
               Bộ lọc cảnh báo đa chiều
             </h3>
             <p className="text-xs text-slate-400">
-              Lọc theo thời gian UTC, thiết bị, hãng, mức độ RFC 5424 và nội dung
+              Lọc theo thời gian UTC, thiết bị, hãng và mức độ RFC 5424
             </p>
           </div>
         </div>
@@ -247,8 +246,8 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
             </div>
           </div>
 
-          {/* Hàng 2: Thiết bị, Hãng & Từ khóa */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Hàng 2: Thiết bị & Hãng */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {/* Hostname */}
             <div>
               <label
@@ -293,27 +292,6 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
-
-            {/* Query */}
-            <div>
-              <label
-                htmlFor="filter-query"
-                className="block text-xs font-medium text-slate-300 mb-1 flex items-center space-x-1.5"
-              >
-                <Search className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Tìm kiếm nội dung (Query)</span>
-              </label>
-              <input
-                id="filter-query"
-                type="text"
-                placeholder="Từ khóa thông báo, IP, program..."
-                value={criteria.searchQuery || ''}
-                onChange={(e) =>
-                  onChange({ ...criteria, searchQuery: e.target.value })
-                }
-                className="w-full px-3 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 transition"
-              />
             </div>
           </div>
 

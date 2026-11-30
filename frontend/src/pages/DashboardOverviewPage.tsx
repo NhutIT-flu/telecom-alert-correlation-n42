@@ -389,7 +389,7 @@ export const DashboardOverviewPage: React.FC = () => {
                 Không tìm thấy cảnh báo nào khớp với bộ lọc
               </h4>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                Không có sự kiện nào thỏa mãn toàn bộ tiêu chí lọc hiện tại. Vui lòng điều chỉnh khoảng thời gian, mức độ nghiêm trọng hoặc từ khóa tìm kiếm.
+                Không có sự kiện nào thỏa mãn toàn bộ tiêu chí lọc hiện tại. Vui lòng điều chỉnh khoảng thời gian, thiết bị, hãng hoặc mức độ nghiêm trọng.
               </p>
             </div>
             <button

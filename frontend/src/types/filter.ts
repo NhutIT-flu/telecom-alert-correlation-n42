@@ -19,7 +19,6 @@ export interface FilterCriteria {
   hostname?: string;       // Lọc theo tên thiết bị (ví dụ: R1-CORE, SW-DIST)
   vendor?: string;         // Lọc theo Vendor: CISCO | HUAWEI | LINUX | RFC5424 | RFC3164 | ALL
   severity?: number[];     // Lọc theo mảng Severity RFC 5424 (0: Emergency ... 7: Debug)
-  searchQuery?: string;    // Từ khóa tìm kiếm trong thông điệp cảnh báo (message / program)
 }
 
 /**
@@ -39,5 +38,4 @@ export const DEFAULT_FILTER_CRITERIA: FilterCriteria = {
   hostname: '',
   vendor: '',
   severity: [],
-  searchQuery: '',
 };

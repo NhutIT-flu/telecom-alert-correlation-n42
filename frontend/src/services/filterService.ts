@@ -11,28 +11,44 @@ import type { AlertEvent, FilterCriteria, FilterValidationResult, TimePreset } f
 export const filterService = {
   /**
    * Kiểm tra tính hợp lệ của tiêu chí lọc (Validation)
-   * Bắt lỗi thời gian đảo theo tiêu chuẩn AC 2
+   * - Kiểm tra độc lập từng mốc thời gian nếu có nhập (không bỏ qua khi chỉ nhập 1 mốc)
+   * - Bắt lỗi thời gian đảo theo tiêu chuẩn AC 2 (startTime > endTime)
    */
   validateCriteria(criteria: FilterCriteria): FilterValidationResult {
-    const { startTime, endTime } = criteria;
+    const startStr = criteria.startTime?.trim() ?? '';
+    const endStr = criteria.endTime?.trim() ?? '';
 
-    if (startTime && endTime) {
-      const start = new Date(startTime).getTime();
-      const end = new Date(endTime).getTime();
+    let startMs: number | null = null;
+    let endMs: number | null = null;
 
-      if (isNaN(start) || isNaN(end)) {
+    if (startStr !== '') {
+      startMs = new Date(startStr).getTime();
+      if (isNaN(startMs)) {
         return {
           isValid: false,
-          errorMessage: 'Định dạng mốc thời gian không hợp lệ.',
+          errorMessage:
+            'Mốc thời gian bắt đầu không hợp lệ (cần định dạng ISO 8601 UTC, ví dụ: 2026-11-19T00:00:00Z).',
         };
       }
+    }
 
-      if (start > end) {
+    if (endStr !== '') {
+      endMs = new Date(endStr).getTime();
+      if (isNaN(endMs)) {
         return {
           isValid: false,
-          errorMessage: 'Khoảng thời gian không hợp lệ: Thời gian bắt đầu không được lớn hơn thời gian kết thúc (thời gian đảo).',
+          errorMessage:
+            'Mốc thời gian kết thúc không hợp lệ (cần định dạng ISO 8601 UTC, ví dụ: 2026-11-19T23:59:59Z).',
         };
       }
+    }
+
+    if (startMs !== null && endMs !== null && startMs > endMs) {
+      return {
+        isValid: false,
+        errorMessage:
+          'Khoảng thời gian không hợp lệ: Thời gian bắt đầu không được lớn hơn thời gian kết thúc (thời gian đảo).',
+      };
     }
 
     return { isValid: true };
@@ -83,19 +99,6 @@ export const filterService = {
         // 5. Lọc theo Mức độ nghiêm trọng / Severity (TC-UI-002, RFC 5424)
         if (criteria.severity && criteria.severity.length > 0) {
           if (!criteria.severity.includes(evt.severity)) {
-            return false;
-          }
-        }
-
-        // 6. Lọc theo từ khóa tìm kiếm (Full-text trong message, program, source_ip)
-        if (criteria.searchQuery && criteria.searchQuery.trim() !== '') {
-          const keyword = criteria.searchQuery.trim().toLowerCase();
-          const matchMessage = evt.message.toLowerCase().includes(keyword);
-          const matchProgram = evt.program.toLowerCase().includes(keyword);
-          const matchSource = evt.source_ip.toLowerCase().includes(keyword);
-          const matchRaw = evt.raw_payload.toLowerCase().includes(keyword);
-
-          if (!matchMessage && !matchProgram && !matchSource && !matchRaw) {
             return false;
           }
         }

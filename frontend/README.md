@@ -180,8 +180,8 @@ export interface AlertEvent {
 ## Bộ lọc cảnh báo đa tiêu chí & Engine (N42-28)
 
 Triển khai tại `src/components/filter/AlertFilterPanel.tsx` và `src/services/filterService.ts`:
-1. **Lọc đa chiều kết hợp (AC 1):** Hỗ trợ lọc đồng thời theo khoảng thời gian UTC (`startTime` – `endTime`), tên thiết bị (`hostname`), nhà sản xuất (`vendor`), danh sách mức độ (`severity` 0–7 RFC 5424) và từ khóa toàn văn (`searchQuery`).
-2. **Kiểm tra thời gian đảo chiều (AC 2):** Hàm `validateCriteria` phát hiện `startTime > endTime`, hiển thị cảnh báo lỗi inline màu đỏ trên giao diện và vô hiệu hóa nút Áp dụng bộ lọc.
+1. **Lọc đa chiều kết hợp (AC 1):** Hỗ trợ lọc đồng thời theo 4 tiêu chí chuẩn hợp đồng API: Khoảng thời gian UTC (`startTime` – `endTime`), Tên thiết bị (`hostname`), Nhà sản xuất (`vendor`), và Danh sách mức độ (`severity` 0–7 RFC 5424). *(Tìm kiếm từ khóa tự do không bật do hợp đồng query chưa có trường tương ứng).*
+2. **Kiểm tra thời gian hợp lệ & Đảo chiều (AC 2):** Hàm `validateCriteria` kiểm tra độc lập từng mốc thời gian (`startTime` hoặc `endTime`, không bỏ qua khi chỉ nhập 1 mốc sai), đồng thời phát hiện `startTime > endTime`, hiển thị cảnh báo lỗi inline màu đỏ trên giao diện và vô hiệu hóa nút Áp dụng bộ lọc.
 3. **Trạng thái rỗng chuyên biệt (AC 3):** Khi kết quả lọc không có bản ghi nào (`filteredEvents.length === 0`), giao diện hiển thị Empty Filter State kèm nút **Đặt lại bộ lọc (Reset Filter)**.
 4. **Tự động đặt lại phân trang (AC 4):** Mỗi khi điều kiện lọc thay đổi hoặc đặt lại, con trỏ phân trang tự động quay về trang 1 (`setCurrentPage(1)`).
 5. **Cơ chế chống Race Condition (Sprint 2):** Sử dụng `requestIdRef` bảo đảm các phản hồi cũ hoặc thao tác reload nhanh không bao giờ ghi đè lên kết quả của bộ lọc mới nhất.
@@ -205,9 +205,9 @@ Mở trình duyệt tại `http://localhost:5173` và đối chiếu theo ma tr�
 |:---|:---|:---|:---:|
 | **AC 1 / TC-UI-002 (Cisco Sev 0–2)** | Chọn Vendor = `Cisco IOS-XE`, Severity = `0` và `2`, bấm Áp dụng | Bảng trả về đúng **2 sự kiện ID**: `a1b2c3d4-0001-...` (Sev 2) và `a1b2c3d4-0006-...` (Sev 0). | ✅ PASS |
 | **AC 1 / TC-UI-002 (Huawei Sev 3–4)** | Chọn Vendor = `Huawei VRP`, Severity = `3` và `4`, bấm Áp dụng | Bảng trả về đúng **2 sự kiện ID**: `a1b2c3d4-0003-...` (Sev 4) và `a1b2c3d4-0007-...` (Sev 3). | ✅ PASS |
-| **AC 2 (Thời gian đảo chiều)** | Nhập `startTime` lớn hơn `endTime` (ví dụ: `2026-11-20` đến `2026-11-18`) | Xuất hiện khung lỗi màu đỏ inline: *"Khoảng thời gian không hợp lệ: Thời gian bắt đầu không được lớn hơn thời gian kết thúc"*, nút Áp dụng bị disabled. | ✅ PASS |
+| **AC 2 (Validation thời gian)** | Nhập 1 mốc sai định dạng (để trống mốc còn lại) hoặc `startTime > endTime` | Xuất hiện khung lỗi màu đỏ inline thông báo mốc sai hoặc thời gian đảo, nút Áp dụng bị disabled (không bỏ qua khi thiếu 1 mốc). | ✅ PASS |
 | **AC 2 (Kiểm tra biên UTC)** | Nhập mốc thời gian đúng bằng thời điểm của sự kiện (so sánh `>=` và `<=`) | Bản tin tại đúng mốc biên thời gian vẫn được giữ lại trong danh sách kết quả, không bị lệch múi giờ. | ✅ PASS |
-| **AC 3 (Empty Filter State)** | Nhập từ khóa tìm kiếm không tồn tại (ví dụ: `firewall-xyz`) | Hiển thị giao diện Empty Filter State chuyên biệt kèm nút **Đặt lại bộ lọc (Reset Filter)**. Bấm nút Reset ➔ khôi phục 12 sự kiện. | ✅ PASS |
+| **AC 3 (Empty Filter State)** | Nhập Hostname không tồn tại (ví dụ: `R99-UNKNOWN`) hoặc chọn tổ hợp không khớp | Hiển thị giao diện Empty Filter State chuyên biệt kèm nút **Đặt lại bộ lọc (Reset Filter)**. Bấm nút Reset ➔ khôi phục 12 sự kiện. | ✅ PASS |
 | **AC 4 / TC-UI-003 (Reset cursor)** | Chuyển sang Trang 2 hoặc Trang 3, thay đổi Vendor rồi bấm Áp dụng | Danh sách được lọc và phân trang tự động **quay trở về Trang 1**. | ✅ PASS |
 | **TC-UI-006 (A11y)** | Dùng phím `Tab` duyệt qua các ô nhập, phím `Space`/`Enter` để chọn chip Severity và mở xem `raw_payload` | Tiêu điểm focus rõ ràng theo palette NOC, mở rộng dòng chi tiết mượt mà, hỗ trợ screen-reader với đầy đủ nhãn ARIA. | ✅ PASS |
 | **Sprint 2 (Chống Race Condition)** | Bấm chuyển đổi nhanh giữa các chế độ fixture và nút Tải lại liên tục | Không xảy ra hiện tượng dữ liệu cũ ghi đè dữ liệu mới, kết quả hiển thị khớp 100% với lựa chọn cuối cùng. | ✅ PASS |
