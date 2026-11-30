@@ -6,9 +6,7 @@ import {
   CheckCircle2,
   RefreshCw,
   Radio,
-  ChevronDown,
   ChevronRight,
-  Terminal,
   AlertTriangle,
   FolderOpen,
   Keyboard,
@@ -20,7 +18,7 @@ import type { AlertEvent, FilterCriteria } from '../types';
 import { SEVERITY_COLOR_GROUP, DEFAULT_FILTER_CRITERIA } from '../types';
 import { fixtureAdapter, filterService } from '../services';
 import type { FixtureMode } from '../services';
-import { SeverityBadge } from '../components/common';
+import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 
 const PAGE_SIZE = 5;
@@ -29,7 +27,7 @@ export const DashboardOverviewPage: React.FC = () => {
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
   const [fixtureMode, setFixtureMode] = useState<FixtureMode>('success');
 
   // Trạng thái bộ lọc đa tiêu chí (N42-28)
@@ -119,10 +117,10 @@ export const DashboardOverviewPage: React.FC = () => {
   }, [filteredEvents, currentPage]);
 
   // Xử lý phím tắt mở rộng dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
-  const handleKeyDown = (e: React.KeyboardEvent, id: string) => {
+  const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      setExpandedId((prev) => (prev === id ? null : id));
+      setSelectedEventForDrawer(eventItem);
     }
   };
 
@@ -313,135 +311,133 @@ export const DashboardOverviewPage: React.FC = () => {
         totalCount={events.length}
       />
 
-      {/* Bảng sự kiện (Event Explorer) & Các trạng thái UX theo AC 2, AC 3, AC 4 & TC-UI-006 */}
-      <div className="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden shadow-xl">
-        <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center space-x-2">
-            <h3 className="font-semibold text-white text-sm">Bảng sự kiện tiếp nhận (Event Explorer)</h3>
-            <span className="text-[11px] text-slate-400 flex items-center font-normal">
-              <Keyboard className="w-3.5 h-3.5 mr-1 text-cyan-400" /> Hỗ trợ phím Tab + Enter/Space
-            </span>
+      {/* Khung nội dung Split View: Bảng sự kiện (trái) + Cột chi tiết (phải, như Jira) */}
+      <div className="flex flex-col lg:flex-row items-start gap-4">
+        {/* Bảng sự kiện (Event Explorer) */}
+        <div className="flex-1 w-full min-w-0 rounded-xl bg-slate-900 border border-slate-800 overflow-hidden shadow-xl">
+          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center space-x-2">
+              <h3 className="font-semibold text-white text-sm">Bảng sự kiện tiếp nhận (Event Explorer)</h3>
+              <span className="text-[11px] text-slate-400 flex items-center font-normal">
+                <Keyboard className="w-3.5 h-3.5 mr-1 text-cyan-400" /> Hỗ trợ phím Tab + Enter/Space
+              </span>
+            </div>
+            <div className="flex items-center space-x-3 text-xs text-slate-400 font-mono">
+              <span>
+                Trang <b className="text-white">{currentPage}</b> / {totalPages}
+              </span>
+              <span className="text-slate-600">|</span>
+              <span>
+                Hiển thị <b className="text-cyan-400">{paginatedEvents.length}</b> trên {filteredEvents.length} sự kiện
+              </span>
+            </div>
           </div>
-          <div className="flex items-center space-x-3 text-xs text-slate-400 font-mono">
-            <span>
-              Trang <b className="text-white">{currentPage}</b> / {totalPages}
-            </span>
-            <span className="text-slate-600">|</span>
-            <span>
-              Hiển thị <b className="text-cyan-400">{paginatedEvents.length}</b> trên {filteredEvents.length} sự kiện
-            </span>
-          </div>
-        </div>
 
-        {/* 1. TRẠNG THÁI ĐANG TẢI (LOADING SKELETON) */}
-        {loading ? (
-          <div className="p-6 space-y-3 animate-pulse" role="status" aria-label="Đang nạp dữ liệu cảnh báo">
-            {[1, 2, 3, 4, 5].map((i) => (
-              <div key={i} className="h-10 bg-slate-800/60 rounded-lg w-full" />
-            ))}
-            <p className="text-center text-xs text-slate-500 pt-2">Đang nạp dữ liệu cảnh báo...</p>
-          </div>
-        ) : error ? (
-          /* 2. TRẠNG THÁI LỖI (ERROR STATE CÓ NÚT RETRY) */
-          <div role="alert" className="p-12 text-center space-y-4">
-            <div className="w-12 h-12 bg-red-500/10 text-red-400 rounded-full flex items-center justify-center mx-auto border border-red-500/20">
-              <AlertTriangle className="w-6 h-6" />
+          {/* 1. TRẠNG THÁI ĐANG TẢI (LOADING SKELETON) */}
+          {loading ? (
+            <div className="p-6 space-y-3 animate-pulse" role="status" aria-label="Đang nạp dữ liệu cảnh báo">
+              {[1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="h-10 bg-slate-800/60 rounded-lg w-full" />
+              ))}
+              <p className="text-center text-xs text-slate-500 pt-2">Đang nạp dữ liệu cảnh báo...</p>
             </div>
-            <div>
-              <h4 className="text-white font-semibold text-sm">Không thể nạp dữ liệu sự kiện</h4>
-              <p className="text-xs text-red-400/90 mt-1 max-w-md mx-auto">{error}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleReload()}
-              className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30 text-xs font-medium transition"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Thử lại kết nối (Retry)</span>
-            </button>
-          </div>
-        ) : events.length === 0 ? (
-          /* 3. TRẠNG THÁI RỖNG DO DỮ LIỆU FIXTURE RỖNG (EMPTY FIXTURE STATE) */
-          <div role="status" className="p-12 text-center space-y-3">
-            <div className="w-12 h-12 bg-slate-800 text-slate-500 rounded-full flex items-center justify-center mx-auto">
-              <FolderOpen className="w-6 h-6" />
-            </div>
-            <h4 className="text-white font-semibold text-sm">Không có sự kiện cảnh báo nào</h4>
-            <p className="text-xs text-slate-400 max-w-sm mx-auto">
-              Tệp dữ liệu fixture hiện tại đang rỗng hoặc không có bản ghi phù hợp.
-            </p>
-            <button
-              type="button"
-              onClick={() => handleModeChange('success')}
-              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition"
-            >
-              <span>Nạp lại Fixture v1.0</span>
-            </button>
-          </div>
-        ) : filteredEvents.length === 0 ? (
-          /* 4. TRẠNG THÁI RỖNG CHUYÊN BIỆT DO BỘ LỌC (EMPTY FILTER STATE - AC 3) */
-          <div role="status" aria-live="polite" className="p-12 text-center space-y-4">
-            <div className="w-12 h-12 bg-cyan-950/40 text-cyan-400 rounded-full flex items-center justify-center mx-auto border border-cyan-500/30">
-              <SearchX className="w-6 h-6" />
-            </div>
-            <div>
-              <h4 className="text-white font-semibold text-sm">
-                Không tìm thấy cảnh báo nào khớp với bộ lọc
-              </h4>
-              <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                Không có sự kiện nào thỏa mãn toàn bộ tiêu chí lọc hiện tại. Vui lòng điều chỉnh khoảng thời gian, thiết bị, hãng hoặc mức độ nghiêm trọng.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleResetFilter}
-              className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition shadow-md"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Đặt lại bộ lọc (Reset Filter)</span>
-            </button>
-          </div>
-        ) : (
-          /* 5. BẢNG DỮ LIỆU ĐẦY ĐỦ VÀ DETAIL PANEL */
-          <>
-            <div className="overflow-x-auto">
-              <table
-                className="w-full text-left text-sm text-slate-300"
-                aria-label="Danh sách sự kiện cảnh báo"
+          ) : error ? (
+            /* 2. TRẠNG THÁI LỖI (ERROR STATE CÓ NÚT RETRY) */
+            <div role="alert" className="p-12 text-center space-y-4">
+              <div className="w-12 h-12 bg-red-500/10 text-red-400 rounded-full flex items-center justify-center mx-auto border border-red-500/20">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h4 className="text-white font-semibold text-sm">Không thể nạp dữ liệu sự kiện</h4>
+                <p className="text-xs text-red-400/90 mt-1 max-w-md mx-auto">{error}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleReload()}
+                className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30 text-xs font-medium transition"
               >
-                <thead className="bg-slate-800/60 text-slate-400 text-xs uppercase font-mono tracking-wider">
-                  <tr>
-                    <th scope="col" className="py-3 px-3 w-8"></th>
-                    <th scope="col" className="py-3 px-4">Thời gian (ICT / UTC+7)</th>
-                    <th scope="col" className="py-3 px-4">Mức độ</th>
-                    <th scope="col" className="py-3 px-4">Thiết bị (Hostname)</th>
-                    <th scope="col" className="py-3 px-4">Vendor</th>
-                    <th scope="col" className="py-3 px-4">IP Nguồn (Lab 10.10.x)</th>
-                    <th scope="col" className="py-3 px-4">Tiến trình</th>
-                    <th scope="col" className="py-3 px-4">Thông điệp chuẩn hóa</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 font-sans">
-                  {paginatedEvents.map((evt) => {
-                    const isExpanded = expandedId === evt.id;
-                    return (
-                      <React.Fragment key={evt.id}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Thử lại kết nối (Retry)</span>
+              </button>
+            </div>
+          ) : events.length === 0 ? (
+            /* 3. TRẠNG THÁI RỖNG DO DỮ LIỆU FIXTURE RỖNG (EMPTY FIXTURE STATE) */
+            <div role="status" className="p-12 text-center space-y-3">
+              <div className="w-12 h-12 bg-slate-800 text-slate-500 rounded-full flex items-center justify-center mx-auto">
+                <FolderOpen className="w-6 h-6" />
+              </div>
+              <h4 className="text-white font-semibold text-sm">Không có sự kiện cảnh báo nào</h4>
+              <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                Tệp dữ liệu fixture hiện tại đang rỗng hoặc không có bản ghi phù hợp.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleModeChange('success')}
+                className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition"
+              >
+                <span>Nạp lại Fixture v1.0</span>
+              </button>
+            </div>
+          ) : filteredEvents.length === 0 ? (
+            /* 4. TRẠNG THÁI RỖNG CHUYÊN BIỆT DO BỘ LỌC (EMPTY FILTER STATE - AC 3) */
+            <div role="status" aria-live="polite" className="p-12 text-center space-y-4">
+              <div className="w-12 h-12 bg-cyan-950/40 text-cyan-400 rounded-full flex items-center justify-center mx-auto border border-cyan-500/30">
+                <SearchX className="w-6 h-6" />
+              </div>
+              <div>
+                <h4 className="text-white font-semibold text-sm">
+                  Không tìm thấy cảnh báo nào khớp với bộ lọc
+                </h4>
+                <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+                  Không có sự kiện nào thỏa mãn toàn bộ tiêu chí lọc hiện tại. Vui lòng điều chỉnh khoảng thời gian, thiết bị, hãng hoặc mức độ nghiêm trọng.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetFilter}
+                className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition shadow-md"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Đặt lại bộ lọc (Reset Filter)</span>
+              </button>
+            </div>
+          ) : (
+            /* 5. BẢNG DỮ LIỆU ĐẦY ĐỦ VÀ PHÂN TRANG */
+            <>
+              <div className="overflow-x-auto">
+                <table
+                  className="w-full text-left text-sm text-slate-300"
+                  aria-label="Danh sách sự kiện cảnh báo"
+                >
+                  <thead className="bg-slate-800/60 text-slate-400 text-xs uppercase font-mono tracking-wider">
+                    <tr>
+                      <th scope="col" className="py-3 px-3 w-8"></th>
+                      <th scope="col" className="py-3 px-4">Thời gian (ICT / UTC+7)</th>
+                      <th scope="col" className="py-3 px-4">Mức độ</th>
+                      <th scope="col" className="py-3 px-4">Thiết bị (Hostname)</th>
+                      <th scope="col" className="py-3 px-4">Vendor</th>
+                      <th scope="col" className="py-3 px-4">IP Nguồn (Lab 10.10.x)</th>
+                      <th scope="col" className="py-3 px-4">Tiến trình</th>
+                      <th scope="col" className="py-3 px-4">Thông điệp chuẩn hóa</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 font-sans">
+                    {paginatedEvents.map((evt) => {
+                      const isSelected = selectedEventForDrawer?.id === evt.id;
+                      return (
                         <tr
+                          key={evt.id}
                           tabIndex={0}
                           role="button"
-                          aria-expanded={isExpanded}
-                          onClick={() => setExpandedId(isExpanded ? null : evt.id)}
-                          onKeyDown={(e) => handleKeyDown(e, evt.id)}
-                          className={`cursor-pointer transition hover:bg-slate-800/50 focus:outline-none focus:ring-1 focus:ring-cyan-500 ${
-                            isExpanded ? 'bg-slate-800/40' : ''
+                          aria-label={`Xem chi tiết cảnh báo từ ${evt.hostname}`}
+                          onClick={() => setSelectedEventForDrawer(evt)}
+                          onKeyDown={(e) => handleKeyDown(e, evt)}
+                          className={`cursor-pointer transition hover:bg-slate-800/60 focus:outline-none focus:ring-1 focus:ring-cyan-500 ${
+                            isSelected ? 'bg-cyan-950/30 border-l-2 border-cyan-400' : ''
                           }`}
                         >
                           <td className="py-3 px-3 text-slate-500">
-                            {isExpanded ? (
-                              <ChevronDown className="w-4 h-4 text-cyan-400" />
-                            ) : (
-                              <ChevronRight className="w-4 h-4" />
-                            )}
+                            <ChevronRight className={`w-4 h-4 transition ${isSelected ? 'text-cyan-400 translate-x-0.5' : ''}`} />
                           </td>
                           <td className="py-3 px-4 font-mono text-xs text-slate-400 whitespace-nowrap">
                             {new Date(evt.event_timestamp).toLocaleTimeString('vi-VN', {
@@ -467,110 +463,78 @@ export const DashboardOverviewPage: React.FC = () => {
                             {evt.message}
                           </td>
                         </tr>
-
-                        {/* Detail Panel tách Normalized Fields từ Raw Payload */}
-                        {isExpanded && (
-                          <tr className="bg-slate-950/70 border-b border-slate-800">
-                            <td colSpan={8} className="p-4 pl-12 space-y-3">
-                              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-slate-900/90 p-3 rounded-lg border border-slate-800">
-                                <div>
-                                  <span className="text-slate-500 block">Event UUID:</span>
-                                  <span className="font-mono text-slate-300 select-all">{evt.id}</span>
-                                </div>
-                                <div>
-                                  <span className="text-slate-500 block">Received At (UTC):</span>
-                                  <span className="font-mono text-slate-300">
-                                    {new Date(evt.received_at).toISOString()}
-                                  </span>
-                                </div>
-                                <div>
-                                  <span className="text-slate-500 block">Facility:</span>
-                                  <span className="font-mono text-cyan-400">{evt.facility}</span>
-                                </div>
-                                <div>
-                                  <span className="text-slate-500 block">Phân loại (Category):</span>
-                                  <span className="font-mono text-emerald-400">{evt.category}</span>
-                                </div>
-                              </div>
-
-                              {/* Raw Payload nguyên bản */}
-                              <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                                <div className="flex items-center space-x-2 text-xs font-semibold text-slate-400 mb-1.5">
-                                  <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-                                  <span>Bản tin thô tiếp nhận (Raw Syslog Payload):</span>
-                                </div>
-                                <pre className="font-mono text-xs text-emerald-300/90 bg-black/40 p-2.5 rounded border border-slate-800/80 overflow-x-auto select-all">
-                                  {evt.raw_payload}
-                                </pre>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {/* THANH ĐIỀU KHIỂN PHÂN TRANG (TC-UI-003 & AC 4) */}
-            <nav
-              aria-label="Phân trang danh sách sự kiện"
-              className="p-4 border-t border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div className="text-slate-400">
-                Hiển thị bản ghi từ{' '}
-                <b className="text-white font-mono">
-                  {(currentPage - 1) * PAGE_SIZE + 1}
-                </b>{' '}
-                đến{' '}
-                <b className="text-white font-mono">
-                  {Math.min(currentPage * PAGE_SIZE, filteredEvents.length)}
-                </b>{' '}
-                trong tổng số <b className="text-cyan-400 font-mono">{filteredEvents.length}</b> bản ghi
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
 
-              <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  disabled={currentPage <= 1}
-                  aria-label="Về trang trước"
-                  onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
-                  className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-                    currentPage <= 1
-                      ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
-                      : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
-                  }`}
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Trang trước</span>
-                </button>
-
-                <div
-                  aria-current="page"
-                  className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 font-mono text-xs"
-                >
-                  Trang {currentPage} / {totalPages}
+              {/* THANH ĐIỀU KHIỂN PHÂN TRANG (TC-UI-003 & AC 4) */}
+              <nav
+                aria-label="Phân trang danh sách sự kiện"
+                className="p-4 border-t border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="text-slate-400">
+                  Hiển thị bản ghi từ{' '}
+                  <b className="text-white font-mono">
+                    {(currentPage - 1) * PAGE_SIZE + 1}
+                  </b>{' '}
+                  đến{' '}
+                  <b className="text-white font-mono">
+                    {Math.min(currentPage * PAGE_SIZE, filteredEvents.length)}
+                  </b>{' '}
+                  trong tổng số <b className="text-cyan-400 font-mono">{filteredEvents.length}</b> bản ghi
                 </div>
 
-                <button
-                  type="button"
-                  disabled={currentPage >= totalPages}
-                  aria-label="Sang trang sau"
-                  onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-                  className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-                    currentPage >= totalPages
-                      ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
-                      : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
-                  }`}
-                >
-                  <span>Trang sau</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </nav>
-          </>
-        )}
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    aria-label="Về trang trước"
+                    onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+                    className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                      currentPage <= 1
+                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
+                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                    }`}
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Trang trước</span>
+                  </button>
+
+                  <div
+                    aria-current="page"
+                    className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 font-mono text-xs"
+                  >
+                    Trang {currentPage} / {totalPages}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    aria-label="Sang trang sau"
+                    onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+                    className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                      currentPage >= totalPages
+                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
+                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                    }`}
+                  >
+                    <span>Trang sau</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </nav>
+            </>
+          )}
+        </div>
+
+        {/* Cửa sổ chi tiết dạng Cột kế bên (Side Split Pane như Jira) */}
+        <AlertDetailDrawer
+          event={selectedEventForDrawer}
+          isOpen={Boolean(selectedEventForDrawer)}
+          onClose={() => setSelectedEventForDrawer(null)}
+        />
       </div>
     </div>
   );
