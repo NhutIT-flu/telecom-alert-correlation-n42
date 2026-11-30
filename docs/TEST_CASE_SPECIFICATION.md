@@ -470,7 +470,7 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Kỹ thuật:** BVA ($Threshold - 1 = 4$)
 - **Dữ liệu kiểm thử:** Bơm 4 sự kiện flap trên `sw-01`, `Gi0/1` tại các mốc $t = 0s, 10s, 20s, 30s$. Chờ tiếp 40 giây (tổng 70s).
 - **Kết quả mong đợi:**
-  - **Tuyệt đối không tạo Incident nào** trong bảng `incidents`.
+  - **Tuyệt đối không tạo cảnh báo gom nhóm nào** trong bảng `alerts` (tên cũ `incidents`).
   - 4 event vẫn lưu bình thường trong bảng `events`.
 
 #### TC-COR-003: Kiểm tra vượt quá cửa sổ thời gian - Giây thứ 61 (BVA-06 Just Above)
@@ -805,6 +805,27 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
+#### Bổ sung review N42-16 ngày 30/11/2026: lỗi DDL và khôi phục
+
+- **ID cục bộ:** N42-16-DDL-RECOVERY-01; FR-06 / AC-07. Không renumber TC-DB nguồn.
+- **Owner:** BE2 thực thi; QA Lead review coverage, TL nghiệm thu. Ca bổ sung theo Request Changes do người dùng cung cấp.
+- **Điều kiện:** Docker lab cô lập, image PostgreSQL 16 + TimescaleDB pinned; không dùng container/volume n42-db.
+- **Input:** bản sao init-db.sql chèn unique index `(id)` thiếu `event_timestamp`, trước lệnh tạo alerts.
+- **Bước:** áp bản lỗi với ON_ERROR_STOP; xác minh schema dở dang; áp lại DDL gốc; đối chiếu schema/constraints/locator; áp lại lần hai và so public schema dump; dọn container riêng.
+- **Expected:** lần lỗi exit 3, events tồn tại nhưng alerts/alert_events chưa có; recovery exit 0, có ba bảng/tám index tường minh/PK đúng, không policy; schema không đổi khi áp lại; duplicate/check/null bị từ chối; cùng id trả hai dòng, đủ locator trả một, sai timestamp trả zero.
+- **Rename 30/11:** kiểm chứng nâng cấp từ ba tên cũ trên dữ liệu lab: cùng OID/số dòng, hypertable/FK/CASCADE giữ nguyên, chạy lại no-op, mixed names bị từ chối. Không đổi UUID/locator.
+- **Evidence:** [runbook và input/expected/actual](evidence/N42-16/recovery-20261130/README.md), transcript, version/hash/SHA nền trong result.json; test `tests/test_database_recovery.py`.
+- **Execution:** run 30/11 PASS theo evidence liên kết; QA/TL sign-off chờ review. Không đồng nghĩa TC-INT-003 hoặc backup/restore toàn hệ thống đã đạt.
+
+#### Bổ sung toàn vẹn N42-16 ngày 30/11/2026
+
+- **Truy vết:** FR-06 / AC-07 → `N42-16-DB-INTEGRITY-01/02`; bổ sung phạm vi TC-DB-002/003/004, không thay mã TC-DB nguồn. BE2 thực thi; QA review coverage, TL sign-off.
+- **Dependency:** schema `events`/`alerts`/`alert_events`, locator `(id, event_timestamp)`, Docker TimescaleDB lab; yêu cầu từ Request Changes TL do chủ task cung cấp. Test DB bằng SQL, chưa phải kiểm thử parser/store nullable xuyên module.
+- **N42-16-DB-INTEGRITY-01 input:** `Nov 30 10:00:00 lab-host sshd[42]: synthetic login`, source `192.0.2.10`, facility/severity NULL. **Expected:** ghi thành công, đọc lại NULL/NULL và raw_payload nguyên trạng; cho phép một giá trị chưa biết, giữ biên 0/23 và 0/7. Giá trị -1/24 của facility hoặc -1/8 của severity bị từ chối CHECK (23514), kể cả khi trường còn lại NULL; các trường bắt buộc vẫn bị kiểm tra NOT NULL.
+- **N42-16-DB-INTEGRITY-02 input:** hai events cùng ID khác timestamp, một alert, hai liên kết đúng; thêm liên kết ID không có và ID đúng nhưng timestamp sai. **Expected:** hai liên kết đúng được lưu; liên kết sai bị từ chối FK (23503). Xóa/cập nhật bản tin đang được liên kết bị chặn; xóa alert cascade liên kết và giữ events.
+- **Upgrade/negative:** dựng schema cũ thật về constraint (facility/severity NOT NULL, chưa FK bản tin), thêm một orphan lab. Migration phải thất bại, rollback schema và giữ cả ba liên kết. Loại duy nhất orphan do test tiêm, áp lại thành công; FK validated, OID/dữ liệu giữ nguyên, chạy lại schema không đổi. Lặp các assertion trên DB đã nâng cấp.
+- **Evidence:** cùng [runbook/result/transcript](evidence/N42-16/recovery-20261130/README.md); static/SQLite tại `tests/test_database_schema.py`, TimescaleDB tại `tests/test_database_recovery.py` và runner. Kết quả thực ghi trong runbook; QA/TL sign-off chờ review.
+
 #### TC-DB-001: Ràng buộc Unique trên `event_id` (Primary Key Integrity)
 - **Mã Jira:** `N42-15`, `N42-16`, `N42-30` | **Ưu tiên:** P1 (CRITICAL)
 - **Các bước thực hiện:**
@@ -834,7 +855,7 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Mã Jira:** `N42-33`, `N42-55` | **Ưu tiên:** P3 (MEDIUM)
 - **Các bước thực hiện:**
   1. Tạo 1 Incident có 5 evidence event link.
-  2. Xóa Incident đó khỏi bảng `incidents`.
+  2. Xóa cảnh báo gom nhóm đó khỏi bảng `alerts` (tên cũ `incidents`).
 - **Kết quả mong đợi:**
   - Các bản ghi trong bảng `incident_evidence` bị xóa theo (ON DELETE CASCADE).
   - 5 event gốc trong bảng `events` vẫn tồn tại (không bị xóa theo).
