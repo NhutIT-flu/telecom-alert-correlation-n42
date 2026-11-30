@@ -84,7 +84,10 @@ class AlertEvent(BaseModel):
             raise ValueError("Value must be a datetime object")
         if v.tzinfo is None or v.tzinfo.utcoffset(v) is None:
             raise ValueError("Datetime must be timezone-aware")
-        return v.astimezone(timezone.utc)
+        try:
+            return v.astimezone(timezone.utc)
+        except OverflowError as e:
+            raise ValueError("Datetime overflows UTC range") from e
 
     @field_validator("source_ip", mode="before")
     @classmethod

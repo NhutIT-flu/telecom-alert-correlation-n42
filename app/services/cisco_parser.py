@@ -186,6 +186,24 @@ def _frac_to_microseconds(frac: Optional[str]) -> int:
     return int(frac.ljust(6, "0"))
 
 
+def _build_utc_datetime(
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    microsecond: int,
+    tz: tzinfo,
+) -> Optional[datetime]:
+    """Khởi tạo datetime và quy đổi UTC an toàn; trả None khi sai ngày giờ hoặc tràn miền UTC."""
+    try:
+        dt = datetime(year, month, day, hour, minute, second, microsecond, tzinfo=tz)
+        return dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
 def _infer_year_timestamp(
     month_num: int,
     day: int,
@@ -197,15 +215,16 @@ def _infer_year_timestamp(
     received_at: datetime,
 ) -> Optional[datetime]:
     """Suy diễn năm gần received_at nhất trong múi giờ nguồn và quy về UTC."""
-    rec_in_tz = received_at.astimezone(tz)
+    try:
+        rec_in_tz = received_at.astimezone(tz)
+    except (ValueError, OverflowError):
+        return None
     candidates: list[tuple[timedelta, datetime]] = []
     for y in (rec_in_tz.year - 1, rec_in_tz.year, rec_in_tz.year + 1):
-        try:
-            cand_dt = datetime(y, month_num, day, hour, minute, second, microsecond, tzinfo=tz)
-            cand_utc = cand_dt.astimezone(timezone.utc)
-            candidates.append((abs(cand_utc - received_at), cand_utc))
-        except ValueError:
+        cand_utc = _build_utc_datetime(y, month_num, day, hour, minute, second, microsecond, tz)
+        if cand_utc is None:
             continue
+        candidates.append((abs(cand_utc - received_at), cand_utc))
     if not candidates:
         return None
     candidates.sort(key=lambda item: (item[0], item[1]))
@@ -239,11 +258,10 @@ def _parse_cisco_timestamp(
             tz = source_timezone
             inferred = True
             origin = "INFERRED"
-        try:
-            dt = datetime(year, month, day, hour, minute, second, microsecond, tzinfo=tz)
-        except ValueError:
+        utc_dt = _build_utc_datetime(year, month, day, hour, minute, second, microsecond, tz)
+        if utc_dt is None:
             return None
-        return dt.astimezone(timezone.utc), inferred, origin, iso_match.group("rest")
+        return utc_dt, inferred, origin, iso_match.group("rest")
 
     sys_match = RE_SYSLOG_TS.match(ts_text)
     if not sys_match:
@@ -275,11 +293,9 @@ def _parse_cisco_timestamp(
         tz_missing = True
 
     if year_str is not None:
-        try:
-            dt = datetime(int(year_str), month_num, day, hour, minute, second, microsecond, tzinfo=tz)
-        except ValueError:
+        utc_dt = _build_utc_datetime(int(year_str), month_num, day, hour, minute, second, microsecond, tz)
+        if utc_dt is None:
             return None
-        utc_dt = dt.astimezone(timezone.utc)
         inferred = tz_missing
         origin = "INFERRED" if inferred else "PARSED"
         return utc_dt, inferred, origin, sys_match.group("rest")
@@ -591,7 +607,10 @@ def parse_cisco_syslog(
             raise TypeError("received_at must be a datetime object")
         if received_at.tzinfo is None or received_at.tzinfo.utcoffset(received_at) is None:
             raise ValueError("received_at must be timezone-aware")
-        received_at = received_at.astimezone(timezone.utc)
+        try:
+            received_at = received_at.astimezone(timezone.utc)
+        except OverflowError as exc:
+            raise ValueError("received_at overflows UTC datetime range") from exc
 
     if source_timezone is None:
         source_timezone = timezone.utc

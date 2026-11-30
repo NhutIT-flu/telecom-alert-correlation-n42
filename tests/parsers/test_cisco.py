@@ -324,6 +324,94 @@ def test_normalizer_raw_event_and_invalid_utf8_bytes():
     assert ev_bad.parse_error == "invalid_encoding"
 
 
+def test_normalizer_utc_overflow_and_error_to_valid_ios_xr_isolation():
+    """Timestamp tràn miền UTC (năm 0001 / 9999) không làm sập can_parse()/parse(),
+
+    và luồng lỗi -> bản tin IOS XR hợp lệ qua cùng một CiscoNormalizer phải cô lập sạch lỗi.
+    """
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    received = datetime(2026, 11, 13, 2, 10, 0, tzinfo=timezone.utc)
+
+    error_payloads = [
+        # Tràn cận dưới UTC (0001-01-01 00:00 +07 -> năm 0000 UTC)
+        (
+            b"LC/0/1/CPU0:Jan 01 0001 00:00:00.000 +07: ifmgr[193]: "
+            b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down",
+            "invalid_timestamp",
+        ),
+        (
+            b"<133>0001-01-01T00:00:00+07:00 sw-core-uth %LINK-3-UPDOWN: "
+            b"Interface GigabitEthernet0/1, changed state to down",
+            "invalid_timestamp",
+        ),
+        # Tràn cận trên UTC (9999-12-31 23:00 -05 -> năm 10000 UTC)
+        (
+            b"LC/0/1/CPU0:Dec 31 9999 23:00:00.000 -05: ifmgr[193]: "
+            b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Up",
+            "invalid_timestamp",
+        ),
+        (
+            b"<133>9999-12-31T23:00:00-05:00 sw-core-uth %LINK-3-UPDOWN: "
+            b"Interface GigabitEthernet0/1, changed state to up",
+            "invalid_timestamp",
+        ),
+        # Các ca lỗi khác đi qua cùng CiscoNormalizer
+        (b"\xff\xfe\xfd", "invalid_encoding"),
+        (b"", "empty_input"),
+        (b"<199>LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : bad", "invalid_pri"),
+    ]
+
+    valid_xr_down = RawEvent(
+        payload=(
+            b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+            b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+        ),
+        source_ip="192.0.2.10",
+        received_at=received,
+        channel="udp",
+    )
+    valid_xr_up = RawEvent(
+        payload=(
+            b"LC/0/1/CPU0:Nov 13 09:06:45.832 +07: ifmgr[193]: "
+            b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Up"
+        ),
+        source_ip="192.0.2.10",
+        received_at=received,
+        channel="udp",
+    )
+
+    for bad_payload, exp_err in error_payloads:
+        bad_raw = RawEvent(
+            payload=bad_payload,
+            source_ip="192.0.2.10",
+            received_at=received,
+            channel="udp",
+        )
+        assert normalizer.can_parse(bad_raw) is False
+        ev_bad = normalizer.parse(bad_raw)
+        assert ev_bad.parse_status == "fallback"
+        assert ev_bad.parse_error == exp_err
+        assert ev_bad.facility is None
+        assert ev_bad.severity is None
+
+        # Ngay sau mẫu lỗi: bản tin IOS XR hợp lệ vẫn chạy thông qua cùng normalizer
+        assert normalizer.can_parse(valid_xr_down) is True
+        ev_ok = normalizer.parse(valid_xr_down)
+        assert ev_ok.parse_status == "parsed"
+        assert ev_ok.parse_error is None
+        assert ev_ok.hostname == "192.0.2.10"
+        assert ev_ok.card_location == "LC/0/1/CPU0"
+        assert ev_ok.interface == "TenGigE0/1/0/4"
+        assert ev_ok.state == "DOWN"
+        assert ev_ok.event_timestamp == datetime(2026, 11, 13, 2, 6, 45, 781000, tzinfo=timezone.utc)
+
+        assert normalizer.can_parse(valid_xr_up) is True
+        ev_up = normalizer.parse(valid_xr_up)
+        assert ev_up.parse_status == "parsed"
+        assert ev_up.state == "UP"
+        assert ev_up.event_timestamp == datetime(2026, 11, 13, 2, 6, 45, 832000, tzinfo=timezone.utc)
+
+
 @pytest.mark.parametrize(
     "non_cisco_payload",
     [
