@@ -315,6 +315,87 @@ def test_normalizer_raw_event_and_invalid_utf8_bytes():
     assert ev_bad.parse_error == "invalid_encoding"
 
 
+@pytest.mark.parametrize(
+    "non_cisco_payload",
+    [
+        # Mẫu Juniper mentor (có %DAEMON-4-SNMP_TRAP_LINK_DOWN / %DAEMON-5-SNMP_TRAP_LINK_UP)
+        (
+            b"Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: "
+            b"ifIndex 1646, ifAdminStatus up(1), ifOperStatus down(2), ifName ge-3/2/4"
+        ),
+        (
+            b"Nov 10 04:40:54.213 2026 MX2010_RE0 mib2d[11256]: %DAEMON-5-SNMP_TRAP_LINK_UP: "
+            b"ifIndex 568, ifAdminStatus up(1), ifOperStatus up(1), ifName ge-2/2/5"
+        ),
+        # Juniper có thêm PRI hoặc thiếu hostname hoặc không có mib2d
+        (
+            b"<132>Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: "
+            b"ifIndex 1646, ifAdminStatus up(1), ifOperStatus down(2), ifName ge-3/2/4"
+        ),
+        (
+            b"<132>Nov 4 23:55:38.522 2026 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: "
+            b"ifIndex 1646, ifAdminStatus up(1), ifOperStatus down(2), ifName ge-3/2/4"
+        ),
+        b"<132>Nov 4 23:55:38.522 2026 MX2010_RE0 %DAEMON-4-SNMP_TRAP_LINK_DOWN: ifName ge-3/2/4",
+        # Juniper TC-PAR-007
+        (
+            b"<133>Nov 06 15:25:00 mx960-pe-01 rpd[1234]: BGP_PEER_DOWN: "
+            b"peer 10.10.0.2 (AS 65002) state changed from Established to Idle"
+        ),
+        # Huawei / Fortinet / Linux
+        b"<131>Nov 06 15:22:00 ne40e-bras-01 %%01DEVM/2/POWER_SUPPLY_FAILED: Power supply module 2 failed",
+        b'date=2026-11-06 time=15:20:00 devname="fg-01" action="deny"',
+        b"<34>Nov  3 22:00:00 host-01 sshd[123]: Login failed",
+        # Chuỗi chứa %FAKE-4-MSG: ở giữa nội dung không phải header Cisco
+        b"<34>Nov  3 22:00:00 host-01 sshd[123]: received text %LINK-3-UPDOWN: ignored",
+    ],
+)
+def test_can_parse_rejects_juniper_and_non_cisco_logs(non_cisco_payload: bytes):
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    received = datetime(2026, 11, 13, 2, 10, 0, tzinfo=timezone.utc)
+    raw_ev = RawEvent(
+        payload=non_cisco_payload,
+        source_ip="192.0.2.20",
+        received_at=received,
+        channel="udp",
+    )
+    assert normalizer.can_parse(raw_ev) is False
+
+    # Gọi trực tiếp parse_cisco_syslog trên mẫu ngoài profile Cisco phải rơi vào fallback an toàn
+    ev = parse_cisco_syslog(
+        non_cisco_payload.decode("utf-8"),
+        "192.0.2.20",
+        received_at=received,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev.parse_status == "fallback"
+    assert ev.vendor == "unknown"
+
+
+@pytest.mark.parametrize(
+    "fixture_file",
+    [
+        "cisco_ios_xr.jsonl",
+        "cisco_ios.jsonl",
+        "cisco_nexus.jsonl",
+    ],
+)
+def test_can_parse_accepts_all_cisco_corpus_samples(fixture_file: str):
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    fpath = FIXTURES_DIR / fixture_file
+    for line in fpath.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        raw_ev = RawEvent(
+            payload=item["raw"].encode("utf-8"),
+            source_ip=item["source_ip"],
+            received_at=_parse_iso_z(item["received_at"]),
+            channel="udp",
+        )
+        assert normalizer.can_parse(raw_ev) is True, item["case_id"]
+
+
 def test_redos_resistance_long_adversarial_line():
     # Payload dài gần trần, không tạo catastrophic backtracking
     adversarial = "LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: " + ("A" * 1800)

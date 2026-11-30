@@ -60,8 +60,16 @@ SEVERITY_NUMBER_TO_NORMALIZED: dict[int, NormalizedSeverityType] = {
 RE_PRI_PREFIX = re.compile(r"^<(?P<pri_str>[^>]*)>(?P<rest>.*)$", re.DOTALL)
 RE_VALID_PRI = re.compile(r"^(?:0|[1-9]\d{0,2})$")
 
-# Regex nhận diện định dạng ngoài phạm vi Cisco (ví dụ Fortinet KV)
+# Regex nhận diện định dạng ngoài phạm vi Cisco (ví dụ Fortinet KV hoặc chữ ký Juniper Junos)
 RE_FORTINET_KV = re.compile(r"^date=\d{4}-\d{2}-\d{2}\s+time=\d{2}:\d{2}:\d{2}\b")
+RE_JUNIPER_MARKER = re.compile(
+    r"(?:\b(?:mib2d|rpd|chassisd|dcd|l2ald|ppmd|mgd)\[\d+\]:"
+    r"|\bifAdminStatus\b|\bifOperStatus\b|\bSNMP_TRAP_LINK_(?:DOWN|UP)\b|\bBGP_PEER_DOWN\b)",
+    re.IGNORECASE,
+)
+NON_CISCO_SYSLOG_FACILITIES = frozenset(
+    {"DAEMON", "KERN", "USER", "AUTH", "AUTHPRIV", "CRON", "LPR", "MAIL", "NEWS", "UUCP"}
+)
 
 # Regex Cisco IOS XR header: [hostname] <LC|RP|SP|RSP|DRP>/r/s/CPUx:<timestamp> <rest>
 RE_IOS_XR_CARD = re.compile(
@@ -456,6 +464,8 @@ def _parse_ios_xr(
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
 
     fac = body_match.group("fac")
+    if fac.upper() in NON_CISCO_SYSLOG_FACILITIES or RE_JUNIPER_MARKER.search(body):
+        return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
     vsev = int(body_match.group("vsev"))
     code = body_match.group("code")
     mnemonic = body_match.group("mnemonic")
@@ -517,12 +527,15 @@ def _parse_ios_nexus(
             return _make_cisco_fallback(raw, source_ip, received_at, "missing_pri")
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
 
-    body_match = RE_CISCO_BODY.match(host_and_msg.group("body"))
+    body = host_and_msg.group("body")
+    body_match = RE_CISCO_BODY.match(body)
     if not body_match:
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
 
     hostname = host_and_msg.group("host") or source_ip
     fac = body_match.group("fac")
+    if fac.upper() in NON_CISCO_SYSLOG_FACILITIES or RE_JUNIPER_MARKER.search(body):
+        return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
     vsev = int(body_match.group("vsev"))
     code = body_match.group("code")
     mnemonic = body_match.group("mnemonic")
@@ -661,21 +674,70 @@ class CiscoNormalizer:
         self.source_timezone = source_timezone or timezone.utc
 
     def can_parse(self, raw: RawEvent) -> bool:
-        """Nhận diện nhanh bản tin Cisco IOS XR hoặc IOS/Nexus từ RawEvent."""
+        """Nhận diện chặt chẽ bản tin Cisco IOS XR hoặc IOS/Nexus từ RawEvent.
+
+        Loại trừ các định dạng ngoài phạm vi như Juniper Junos (%DAEMON-*, mib2d[], ifOperStatus),
+        Huawei VRP, Fortinet KV và Linux syslog.
+        """
         if not raw.payload or len(raw.payload) > MAX_CISCO_PAYLOAD_BYTES:
             return False
-        text = raw.payload.decode("utf-8", errors="replace").strip()
-        if not text:
+        try:
+            text = raw.payload.decode("utf-8")
+        except UnicodeDecodeError:
             return False
-        after_pri = text
-        if text.startswith("<"):
-            m = RE_PRI_PREFIX.match(text)
-            if not m:
+
+        if text.endswith("\r\n"):
+            work_raw = text[:-2]
+        elif text.endswith("\n"):
+            work_raw = text[:-1]
+        else:
+            work_raw = text
+
+        if not work_raw or "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
+            return False
+        if any(ord(ch) < 32 for ch in work_raw):
+            return False
+        if RE_FORTINET_KV.match(work_raw) or RE_JUNIPER_MARKER.search(work_raw):
+            return False
+
+        after_pri = work_raw
+        if work_raw.startswith("<"):
+            pri_match = RE_PRI_PREFIX.match(work_raw)
+            if not pri_match:
                 return False
-            after_pri = m.group("rest")
-        if RE_IOS_XR_CARD.match(after_pri) and "%" in after_pri:
-            return True
-        return bool(re.search(r"%[A-Za-z0-9_-]+-[0-7]-[A-Za-z0-9_-]+\s*:", after_pri))
+            pri_str = pri_match.group("pri_str")
+            if not RE_VALID_PRI.match(pri_str) or int(pri_str) > 191:
+                return False
+            after_pri = pri_match.group("rest")
+
+        # Nhánh 1: Cisco IOS XR (phải khớp card location + timestamp hợp lệ + chữ ký %FACILITY-N-MNEMONIC)
+        xr_match = RE_IOS_XR_CARD.match(after_pri)
+        if xr_match:
+            after_card = xr_match.group("after_card").lstrip()
+            ts_res = _parse_cisco_timestamp(after_card, raw.received_at, self.source_timezone)
+            if ts_res is None:
+                return False
+            after_ts = ts_res[3]
+            proc_match = RE_IOS_XR_PROC.match(after_ts)
+            body_source = proc_match.group("body") if proc_match else None
+            if body_source is None:
+                host_and_msg = RE_IOS_HOST_AND_MSG.match(after_ts)
+                body_source = host_and_msg.group("body") if host_and_msg else None
+            if not body_source:
+                return False
+            body_match = RE_CISCO_BODY.match(body_source)
+            return bool(body_match and body_match.group("fac").upper() not in NON_CISCO_SYSLOG_FACILITIES)
+
+        # Nhánh 2: Cisco IOS / Nexus (phải khớp timestamp hợp lệ + [host ]%FACILITY-N-MNEMONIC)
+        ts_res = _parse_cisco_timestamp(after_pri, raw.received_at, self.source_timezone)
+        if ts_res is None:
+            return False
+        after_ts = ts_res[3]
+        host_and_msg = RE_IOS_HOST_AND_MSG.match(after_ts)
+        if not host_and_msg:
+            return False
+        body_match = RE_CISCO_BODY.match(host_and_msg.group("body"))
+        return bool(body_match and body_match.group("fac").upper() not in NON_CISCO_SYSLOG_FACILITIES)
 
     def parse(self, raw: RawEvent) -> AlertEvent:
         """Giải mã RawEvent an toàn; không ném exception khi payload có byte lỗi."""
