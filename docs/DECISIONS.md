@@ -17,6 +17,10 @@
 
 ## Mẫu thêm dòng mới
 
+### Xác nhận đổi tên bảng N42-16 ngày 30/11/2026
+
+Chủ task BE2 xác nhận trong phiên làm việc rằng phần đổi tên bảng do BE3 đề xuất đã được chốt và yêu cầu thực hiện: `alert_events` (sự kiện) -> `events`, `incidents` -> `alerts`, `incident_events` -> `alert_events` (bảng nối). Phạm vi lần sửa này chỉ đổi tên ba bảng; giữ model `AlertEvent`, UUID, locator `(id,event_timestamp)`, hypertable, tên cột/index/constraint và quan hệ hiện có. Không suy xác nhận cho toàn bộ schema 8 bảng/ID BIGINT/raw-first trong tài liệu BE3. Script chuyển đổi được kiểm chứng trên lab riêng; chưa áp DB dùng chung. Chi tiết: [N42-16_DESIGN.md](N42-16_DESIGN.md), `docker/rename-n42-16-tables.sql`. Nguồn xác nhận là chủ task, không tự ghi thêm chữ ký TL hoặc trạng thái Jira/PR.
+
 | # | Ngày | Hoàn cảnh | Các phương án xét | Quyết định | Người quyết |
 |---|------|-----------|-------------------|-----------|-------------|
 |   |      |           |                   |           |             |
