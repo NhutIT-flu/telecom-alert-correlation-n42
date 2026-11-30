@@ -24,8 +24,9 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp_inferred BOOLEAN DEFAULT TRUE,
     source_ip VARCHAR(45) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
-    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
-    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    -- Missing PRI is valid input: preserve unknown values as NULL, without inventing a priority.
+    facility SMALLINT CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT CHECK (severity >= 0 AND severity <= 7),
     vendor VARCHAR(30) NOT NULL,
     program VARCHAR(100),
     mnemonic VARCHAR(100),
@@ -100,7 +101,9 @@ CREATE TABLE IF NOT EXISTS alert_events (
     event_timestamp TIMESTAMPTZ NOT NULL,
     relation_type VARCHAR(50) DEFAULT 'correlated',
     matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp),
+    CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+        REFERENCES events (id, event_timestamp) ON DELETE RESTRICT
 );
 
 -- ============================================================

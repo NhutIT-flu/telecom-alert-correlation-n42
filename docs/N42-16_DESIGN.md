@@ -13,7 +13,7 @@
 ## 1. Phạm vi kỹ thuật
 
 Thiết kế kiến trúc cơ sở dữ liệu chuỗi thời gian (Time-Series Database) cho Hệ thống thu thập và phân tích cảnh báo mạng viễn thông N4.2:
-1. Định nghĩa lược đồ bảng dữ liệu sự kiện chuẩn hóa `events` tương thích 100% với model Pydantic v2 `AlertEvent` (đã hoàn thành ở N42-15).
+1. Định nghĩa lược đồ bảng dữ liệu sự kiện chuẩn hóa `events` có các trường của model Pydantic v2 `AlertEvent`; khác biệt nullable theo review được ghi ở mục 5.4, không suy ra parser đã hỗ trợ hợp đồng mới.
 2. Thiết lập Hypertable TimescaleDB với khóa phân vùng thời gian `event_timestamp` và chu kỳ phân đoạn chunk 1 ngày (`INTERVAL '1 day'`) theo Quyết định D-02.
 3. Thiết kế hệ thống chỉ mục B-tree đa chiều tối ưu hóa cho các truy vấn thời gian thực và tổng hợp thống kê.
 4. Thiết kế lược đồ bảng sự cố gốc `alerts` và bảng quan hệ liên kết `alert_events` phục vụ Module tương quan M6.
@@ -37,8 +37,8 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 | `timestamp_inferred` | `BOOLEAN` | `DEFAULT TRUE` | Đánh dấu thời gian có được suy diễn (RFC 3164) hay không |
 | `source_ip` | `VARCHAR(45)` | `NOT NULL` | Địa chỉ IP nguồn (hỗ trợ cả IPv4 và IPv6) |
 | `hostname` | `VARCHAR(255)` | `NOT NULL` | Tên thiết bị mạng phát sinh cảnh báo |
-| `facility` | `SMALLINT` | `CHECK (0..23)` | Phân loại dịch vụ theo chuẩn RFC 5424 |
-| `severity` | `SMALLINT` | `CHECK (0..7)` | Mức độ nghiêm trọng theo chuẩn RFC 5424 (0=Emergency..7=Debug) |
+| `facility` | `SMALLINT` | `NULL`, `CHECK (0..23)` | Thiếu PRI: giữ NULL, không tự gán mã dịch vụ |
+| `severity` | `SMALLINT` | `NULL`, `CHECK (0..7)` | Chưa xác định: giữ NULL; giá trị đã biết trong miền 0–7 |
 | `vendor` | `VARCHAR(30)` | `NOT NULL` | Hãng thiết bị (cisco, huawei, fortinet, linux, unknown) |
 | `program` | `VARCHAR(100)` | `NULL` | Tên tiến trình/tiện ích phát sinh log |
 | `mnemonic` | `VARCHAR(100)` | `NULL` | Mã định danh cảnh báo của hãng |
@@ -76,6 +76,7 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
   - `alert_id UUID NOT NULL`
   - `event_timestamp TIMESTAMPTZ NOT NULL`
   - Khóa chính composite: `PRIMARY KEY (incident_id, alert_id, event_timestamp)`.
+  - `FOREIGN KEY (alert_id, event_timestamp) REFERENCES events (id, event_timestamp) ON DELETE RESTRICT`: liên kết phải trỏ đúng bản tin, không chỉ đúng ID; không cho xóa bản tin đang làm bằng chứng. Cập nhật locator bị chặn theo mặc định `ON UPDATE NO ACTION`.
 
 ---
 
@@ -145,17 +146,17 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 
 ## 5. Kết quả Kiểm thử & Nghiệm thu (TC-DB-001..005)
 
-Toàn bộ các tiêu chí kiểm thử đã được tự động hóa tại [`tests/test_database_schema.py`](../tests/test_database_schema.py) (12 tests pass 100%):
+Các kiểm tra tại [`tests/test_database_schema.py`](../tests/test_database_schema.py) hiện có 18 ca static/SQLite; bổ sung một ca opt-in TimescaleDB thực trong `tests/test_database_recovery.py` (19 passed khi bật cờ Docker, xem evidence):
 
 1. **TC-DB-001 (Primary Key Integrity):** Xác thực khóa chính composite `(id, event_timestamp)` ngăn chặn trùng lặp dữ liệu theo đúng yêu cầu phân vùng của TimescaleDB Hypertable.
-2. **TC-DB-002 (NOT NULL Constraints):** Xác thực bắt buộc đối với các trường trọng yếu (`event_timestamp`, `received_at`, `source_ip`, `hostname`, `facility`, `severity`, `vendor`, `message`, `raw_payload`).
+2. **TC-DB-002 (NOT NULL Constraints):** Xác thực bắt buộc đối với các trường trọng yếu (`event_timestamp`, `received_at`, `source_ip`, `hostname`, `vendor`, `message`, `raw_payload`). `facility`/`severity` được phép NULL khi chưa xác định.
 3. **TC-DB-003 (CHECK Constraints & Index Query Plan):** Kiểm chứng giá trị biên của `facility` (0–23), `severity` (0–7), `alerts.status` ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED'); EXPLAIN QUERY PLAN chứng minh query engine sử dụng B-tree index `idx_alerts_host_ts`.
 4. **TC-DB-004 (Referential Integrity & Cascade):** Kiểm chứng xóa Incident sẽ kích hoạt `ON DELETE CASCADE` dọn dẹp quan hệ trong `alert_events` mà vẫn bảo toàn 100% các bản ghi sự kiện gốc trong `events`.
 5. **TC-DB-005 (Record Locator & EXPLAIN Query Plan):** Kiểm chứng toàn diện chiến lược định vị bản ghi:
    - Kiểm chứng ca **cùng `id`, khác `event_timestamp`** (`T1`, `T2`): DB cho phép cả 2 bản ghi tồn tại; truy vấn đơn `id` trả về 2 bản ghi; truy vấn theo cặp khóa chuẩn `(id, event_timestamp)` trả về chính xác 1 bản ghi duy nhất.
    - `EXPLAIN QUERY PLAN` chứng minh truy vấn dùng index `pk_alert_events`, không dùng `SCAN TABLE`.
 6. **Không kích hoạt Retention/Compression tại Bootstrap:** Khẳng định 100% không có lệnh `add_retention_policy` hoặc `add_compression_policy` nào chạy chủ động trong DDL khởi tạo.
-7. **Model Parity:** Kiểm chứng 100% khớp trường giữa Pydantic model `AlertEvent` và cấu trúc DDL PostgreSQL.
+7. **Model Parity:** Kiểm chứng sự hiện diện tên trường của `AlertEvent` trong DDL; không kiểm chứng kiểu/nullable xuyên module (xem mục 5.4).
 8. **Bảo mật & Chất lượng mã nguồn:** Quét `tools/check_sensitive.py` không rò rỉ credential hay IP thật; Flake8 & Black đạt chuẩn PEP 8.
 
 ### 5.2. Bằng chứng lịch sử trước đổi tên bảng (run 27/11/2026)
@@ -196,7 +197,7 @@ Toàn bộ các tiêu chí kiểm thử đã được tự động hóa tại [`
 
 Ca bổ sung N42-16-DDL-RECOVERY-01 dùng container riêng, tiêm unique index thiếu partition key trước khi tạo alerts, xác nhận partial schema rồi tái áp dụng DDL gốc. Kiểm tra schema, constraints, locator và lần áp thứ hai không làm đổi schema.
 
-Xem [quy trình và evidence thực](evidence/N42-16/recovery-20261130/README.md), [runner](../tools/verify_n42_16_recovery.py) và [test opt-in](../tests/test_database_recovery.py). Run 30/11/2026 PASS trên PostgreSQL 16.15 / TimescaleDB 2.31.0; test tổng 13 passed khi bật cờ Docker. SHA nền và hash working-tree được ghi rõ; không thay bằng SHA commit chưa tồn tại. Không sử dụng n42-db hoặc volume lab dùng chung.
+Xem [quy trình và evidence thực](evidence/N42-16/recovery-20261130/README.md), [runner](../tools/verify_n42_16_recovery.py) và [test opt-in](../tests/test_database_recovery.py). Run 30/11/2026 PASS trên PostgreSQL 16.15 / TimescaleDB 2.31.0; test tổng 19 passed khi bật cờ Docker, gồm bổ sung mục 5.4. SHA nền và hash working-tree được ghi rõ; không thay bằng SHA commit chưa tồn tại. Không sử dụng n42-db hoặc volume lab dùng chung.
 
 ## 6. Đổi tên bảng ngày 30/11/2026
 
@@ -206,5 +207,24 @@ Theo xác nhận của chủ task: `alert_events` (sự kiện) -> `events`; `in
 - Tên index/constraint và cột bảng nối `incident_id`/`alert_id` giữ nguyên để giới hạn phạm vi. Trong bảng nối mới, `incident_id` tham chiếu `alerts.id`; `alert_id` vẫn là ID sự kiện. Đổi tên cột là thay đổi riêng.
 - DB mới dùng `docker/init-db.sql`. Với DB tên cũ: dừng writer liên quan, backup rồi áp `docker/rename-n42-16-tables.sql` bằng psql với `ON_ERROR_STOP=1`. Không dùng bootstrap để nâng cấp volume cũ; restart Compose không tự chạy lại init scripts.
 - Script đổi tên trong một transaction, giải phóng tên bảng sự kiện cũ trước khi tái dùng cho bảng nối. Schema đã đổi tên là no-op; schema trộn/thiếu tên bị từ chối để kiểm tra. Không DROP bảng hoặc xóa volume.
+
+### 5.4. Sửa toàn vẹn dữ liệu theo Request Changes tiếp theo (30/11/2026)
+
+- Theo review TL do chủ task cung cấp: log hợp lệ thiếu PRI vẫn phải lưu được; bảng nối không được chứa locator bản tin không tồn tại. `events.facility` và `events.severity` cho phép NULL, giữ CHECK miền giá trị và raw_payload nguyên trạng; `alerts.severity` vẫn bắt buộc.
+- Bootstrap mới có FK `fk_alert_events_event` theo cả `(alert_id, event_timestamp)` đến `events(id, event_timestamp)`. Xóa alert vẫn CASCADE liên kết; xóa/cập nhật bản tin đang được tham chiếu bị chặn, không tự xóa bằng chứng.
+- DB đã tồn tại: dừng writer, sao lưu, chạy script rename nếu còn tên cũ, sau đó chạy `psql -X -v ON_ERROR_STOP=1 -f docker/fix-n42-16-integrity.sql`. Chạy lại init-db.sql không nâng cấp constraint hiện hữu.
+- Migration trong transaction; nếu dữ liệu cũ có liên kết mồ côi, thêm FK thất bại (23503) và rollback cả thay đổi nullable. Không tự xóa hoặc sửa dữ liệu đó. Kiểm tra bằng truy vấn dưới đây và xử lý từng bản ghi theo quyết định owner, rồi chạy lại migration.
+
+```sql
+SELECT ae.* FROM public.alert_events ae
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.events e
+    WHERE e.id = ae.alert_id AND e.event_timestamp = ae.event_timestamp
+);
+```
+
+Hai ca cục bộ `N42-16-DB-INTEGRITY-01/02` và evidence nằm ở mục 6.10 của Test Case Specification và [runbook](evidence/N42-16/recovery-20261130/README.md). Kiểm tra trên cả bootstrap mới và fixture schema cũ có NOT NULL, chưa có FK bản tin; gồm lỗi migration/rollback, khôi phục và chạy lại không đổi schema.
+
+Phạm vi N42-16 là khả năng lưu của DB. Model/parser N42-15 hiện vẫn yêu cầu hai số nguyên; bài kiểm tra này ghi SQL trực tiếp, không tuyên bố parser đã hỗ trợ DTO nullable hay đã kiểm thử luồng ingest → parser → store. Việc đồng bộ contract nullable của parser/store cần owner chốt trong ticket tương ứng.
 - Test lab mở rộng giữ nguyên OID/số dòng qua rename, kiểm tra hypertable/FK/CASCADE, lần chạy lại và bootstrap sau rename không đổi schema; mixed names bị từ chối mà dữ liệu còn nguyên.
 - Mục 5.2 giữ nguyên tên/EXPLAIN lịch sử. Evidence hiện hành mục 5.3 được chạy lại theo tên mới, có hash và SHA nền thực. Chưa áp script lên DB dùng chung.

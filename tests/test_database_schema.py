@@ -48,8 +48,8 @@ def memory_db() -> sqlite3.Connection:
             timestamp_inferred INTEGER DEFAULT 1,
             source_ip TEXT NOT NULL,
             hostname TEXT NOT NULL,
-            facility INTEGER NOT NULL CHECK (facility >= 0 AND facility <= 23),
-            severity INTEGER NOT NULL CHECK (severity >= 0 AND severity <= 7),
+            facility INTEGER CHECK (facility >= 0 AND facility <= 23),
+            severity INTEGER CHECK (severity >= 0 AND severity <= 7),
             vendor TEXT NOT NULL,
             program TEXT,
             mnemonic TEXT,
@@ -93,7 +93,9 @@ def memory_db() -> sqlite3.Connection:
             event_timestamp TEXT NOT NULL,
             relation_type TEXT DEFAULT 'correlated',
             matched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+            CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp),
+            CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+                REFERENCES events (id, event_timestamp) ON DELETE RESTRICT
         );
         """)
 
@@ -448,6 +450,51 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
     # 5. Xác nhận events gốc vẫn còn nguyên
     cur = memory_db.execute("SELECT COUNT(*) FROM events WHERE hostname = 'r-agg-02';")
     assert cur.fetchone()[0] == 5, "Sự kiện cảnh báo gốc trong events bị mất sau khi xóa incident"
+
+
+@pytest.mark.parametrize("facility,severity", [(None, None), (None, 3), (16, None), (0, 0), (23, 7)])
+def test_missing_pri_storage(memory_db: sqlite3.Connection, facility: int | None, severity: int | None) -> None:
+    """N42-16-DB-INTEGRITY-01: retain absent priority and valid boundary values."""
+    raw = "Nov 30 10:00:00 lab-host sshd[42]: synthetic login"
+    memory_db.execute(
+        """INSERT INTO events
+        (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+        VALUES ('event','2026-11-30T10:00:00Z','2026-11-30T10:00:01Z',
+                '192.0.2.10','lab-host',?,?,'linux','synthetic login',?);""",
+        (facility, severity, raw),
+    )
+    assert memory_db.execute("SELECT facility,severity,raw_payload FROM events").fetchone() == (facility, severity, raw)
+
+
+def test_event_link_requires_exact_locator(memory_db: sqlite3.Connection) -> None:
+    """N42-16-DB-INTEGRITY-02: reject orphan links and protect referenced evidence."""
+    memory_db.execute("""INSERT INTO alerts
+        (id,incident_name,rule_key,hostname,root_cause_type,severity,first_seen,last_seen)
+        VALUES ('alert','synthetic','lab_rule','lab-host','LINK_FLAP',3,'T1','T2');""")
+    for timestamp in ("T1", "T2"):
+        memory_db.execute(
+            """INSERT INTO events
+            (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+            VALUES ('event',?,?,'192.0.2.10','lab-host',16,3,'linux','synthetic','synthetic');""",
+            (timestamp, timestamp),
+        )
+    for event_id, timestamp in (("absent", "T1"), ("event", "wrong-time")):
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            memory_db.execute(
+                "INSERT INTO alert_events VALUES ('alert',?,?, 'correlated',CURRENT_TIMESTAMP)", (event_id, timestamp)
+            )
+    for timestamp in ("T1", "T2"):
+        memory_db.execute(
+            "INSERT INTO alert_events (incident_id,alert_id,event_timestamp) VALUES ('alert','event',?)", (timestamp,)
+        )
+    assert memory_db.execute("SELECT count(*) FROM alert_events").fetchone()[0] == 2
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        memory_db.execute("DELETE FROM events WHERE id='event' AND event_timestamp='T1'")
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        memory_db.execute("UPDATE events SET event_timestamp='T3' WHERE event_timestamp='T1'")
+    memory_db.execute("DELETE FROM alerts WHERE id='alert'")
+    assert memory_db.execute("SELECT count(*) FROM alert_events").fetchone()[0] == 0
+    assert memory_db.execute("SELECT count(*) FROM events").fetchone()[0] == 2
 
 
 def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> None:

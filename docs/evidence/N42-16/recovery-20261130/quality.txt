@@ -1,11 +1,44 @@
+COMMAND C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe -m pytest tests/test_database_schema.py tests/test_database_recovery.py -v -p no:cacheprovider
+============================= test session starts =============================
+platform win32 -- Python 3.14.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe
+rootdir: C:\Project\DATN-VNPT Net1\telecom-alert-correlation-n42
+configfile: pytest.ini
+plugins: anyio-4.16.0, asyncio-1.4.1.post1
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 19 items
+
+tests/test_database_schema.py::test_ddl_file_exists_and_readable PASSED  [  5%]
+tests/test_database_schema.py::test_timescaledb_extension_and_sonarqube PASSED [ 10%]
+tests/test_database_schema.py::test_events_table_definition PASSED       [ 15%]
+tests/test_database_schema.py::test_hypertable_creation_call PASSED      [ 21%]
+tests/test_database_schema.py::test_index_definitions_exist PASSED       [ 26%]
+tests/test_database_schema.py::test_proposed_compression_and_retention_policy PASSED [ 31%]
+tests/test_database_schema.py::test_model_parity_with_ddl PASSED         [ 36%]
+tests/test_database_schema.py::test_tc_db_001_primary_key_uniqueness PASSED [ 42%]
+tests/test_database_schema.py::test_tc_db_002_not_null_constraints PASSED [ 47%]
+tests/test_database_schema.py::test_tc_db_003_check_constraints_and_indexes PASSED [ 52%]
+tests/test_database_schema.py::test_tc_db_004_cascade_referential_integrity PASSED [ 57%]
+tests/test_database_schema.py::test_missing_pri_storage[None-None] PASSED [ 63%]
+tests/test_database_schema.py::test_missing_pri_storage[None-3] PASSED   [ 68%]
+tests/test_database_schema.py::test_missing_pri_storage[16-None] PASSED  [ 73%]
+tests/test_database_schema.py::test_missing_pri_storage[0-0] PASSED      [ 78%]
+tests/test_database_schema.py::test_missing_pri_storage[23-7] PASSED     [ 84%]
+tests/test_database_schema.py::test_event_link_requires_exact_locator PASSED [ 89%]
+tests/test_database_schema.py::test_tc_db_005_record_locator_and_explain PASSED [ 94%]
+tests/test_database_recovery.py::test_partial_ddl_failure_and_recovery PASSED [100%]
+
+============================= 19 passed in 13.56s =============================
+
+exit_code=0
+
 COMMAND C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe -m flake8 app tests tools --count --max-line-length=120 --statistics
 0
 
 exit_code=0
 
-COMMAND C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe -m black --workers 1 --check --line-length 120 tools/verify_n42_16_recovery.py tests/test_database_recovery.py tests/test_database_schema.py
+COMMAND C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe -m black --workers 1 --check --line-length 120 tests/test_database_schema.py tools/verify_n42_16_recovery.py
 All done! ✨ 🍰 ✨
-3 files would be left unchanged.
+2 files would be left unchanged.
 
 exit_code=0
 
@@ -15,7 +48,7 @@ N42 SECURITY SCANNER — RÀ SOÁT TỪ KHÓA NHẠY CẢM
 Quét thư mục: C:\Project\DATN-VNPT Net1\telecom-alert-correlation-n42
 ============================================================
 ------------------------------------------------------------
-Hoàn tất quét 193 tệp tin.
+Hoàn tất quét 194 tệp tin.
 [✔] AN TOÀN: Không phát hiện từ khóa nhạy cảm hay thông tin rò rỉ.
 
 exit_code=0

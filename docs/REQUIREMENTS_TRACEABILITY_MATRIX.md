@@ -121,7 +121,7 @@ Local FR-06/AC-07 → TC-DB-001–005: DDL TimescaleDB (`docker/init-db.sql`) d�
 
 Bộ kiểm thử tự động `tests/test_database_schema.py` (12 checks) xác thực 100% đạt chuẩn:
 - **TC-DB-001**: Khóa chính composite `(id, event_timestamp)` và ràng buộc Unique.
-- **TC-DB-002**: Ràng buộc `NOT NULL` trên toàn bộ các trường bắt buộc (`event_timestamp`, `source_ip`, `hostname`, `severity`, `facility`, `vendor`, `message`, `raw_payload`).
+- **TC-DB-002**: Ràng buộc `NOT NULL` trên các trường bắt buộc (`event_timestamp`, `received_at`, `source_ip`, `hostname`, `vendor`, `message`, `raw_payload`); `facility`/`severity` nullable theo review 30/11 để lưu log thiếu PRI.
 - **TC-DB-003**: Ràng buộc `CHECK` giá trị miền (`facility` 0–23, `severity` 0–7, `status` sự cố) và kiểm chứng Query Plan tận dụng B-tree index.
 - **TC-DB-004**: Tính toàn vẹn tham chiếu khóa ngoại và cơ chế `ON DELETE CASCADE` tự động thu dọn liên kết sự cố mà vẫn bảo toàn cảnh báo gốc.
 - **TC-DB-005**: Kiểm chứng chiến lược định vị bản ghi `(id, event_timestamp)` thống nhất với N42-62, bao gồm ca **cùng `id`, khác `event_timestamp`** và `EXPLAIN (ANALYZE, BUFFERS)` thực tế trên TimescaleDB lab sạch (`PostgreSQL 16.15`, `timescaledb 2.31.0`, `Index Scan using "1_pk_alert_events" on _hyper_1_1_chunk`, `0.018 ms`).
@@ -138,6 +138,11 @@ Gây lỗi unique index thiếu `event_timestamp` sau khi đã tạo hypertable/
 Run 30/11/2026: PASS, PostgreSQL 16.15 / TimescaleDB 2.31.0; bộ test gồm 12 ca SQLite/static và một ca TimescaleDB thực đạt 13/13.
 [Evidence và phạm vi khôi phục](evidence/N42-16/recovery-20261130/README.md) có SHA nền thực, hash DDL/runner và transcript.
 Đây là khôi phục bootstrap bằng tái áp dụng script trên lab sạch/dở dang, không chứng minh backup/restore production hay hoàn thành toàn TC-INT-003.
+
+### Toàn vẹn dữ liệu N42-16 theo review tiếp theo, 30/11/2026
+
+FR-06/AC-07 → `N42-16-DB-INTEGRITY-01/02` (bổ sung TC-DB-002/003/004): lưu log thiếu PRI với facility/severity NULL và raw_payload nguyên trạng; miền số giữ nguyên. FK `(alert_id, event_timestamp)` đến `events(id, event_timestamp)` từ chối liên kết mồ côi, sai timestamp và bảo vệ bản tin đang làm bằng chứng; cascade từ alerts vẫn giữ.
+`docker/fix-n42-16-integrity.sql` nâng cấp DB sau rename trong transaction, không tự xóa orphan. Runner kiểm chứng cả bootstrap mới, nâng cấp schema cũ, lỗi FK/rollback và idempotence; [evidence thực](evidence/N42-16/recovery-20261130/README.md) có version, SHA nền và hash script. QA/TL sign-off chờ review. Model/parser nullable xuyên module chưa nằm trong kết quả kiểm thử SQL này.
 
 ### Đổi tên bảng N42-16 ngày 30/11/2026
 

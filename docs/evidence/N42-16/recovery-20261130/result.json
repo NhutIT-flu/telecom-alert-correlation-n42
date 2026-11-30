@@ -1,14 +1,15 @@
 {
-  "started_at": "2026-11-30T09:31:19.490987+00:00",
-  "base_commit": "447fe94d95339bef2e7c69f387057ea7c55f3fe1",
-  "working_tree": " M docker/init-db.sql\n M docs/DECISIONS.md\n M docs/N42-16_DESIGN.md\n M docs/REQUIREMENTS_TRACEABILITY_MATRIX.md\n M docs/TEST_CASE_SPECIFICATION.md\n M tests/test_database_schema.py\n M tools/verify_n42_16_recovery.py\n?? docker/rename-n42-16-tables.sql\n",
+  "started_at": "2026-11-30T09:53:12.660983+00:00",
+  "base_commit": "51660d4119f735eb06d8953c8446247bdd6517aa",
+  "working_tree": " M docker/init-db.sql\n M tests/test_database_schema.py\n M tools/verify_n42_16_recovery.py\n?? docker/fix-n42-16-integrity.sql\n",
   "image": "timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731",
-  "container": "n42-16-recovery-089d285f0eb1",
+  "container": "n42-16-recovery-410b00fa6611",
   "case": "N42-16-DDL-RECOVERY-01",
   "result": "PASS",
-  "docker/init-db.sql_sha256": "d855b13aeb34a9dba5bb7815c1831dd572d035138702acbb8ffc7882db33b4a4",
+  "docker/init-db.sql_sha256": "31ae07ee759cc5b7883d718855b0c8535c205fb7f39188eaa23e6841556276bc",
   "docker/rename-n42-16-tables.sql_sha256": "c1fd743a25e64cb4072a55d8502584654cf4f72ff92da8c73ffef1760e6497e5",
-  "tools/verify_n42_16_recovery.py_sha256": "6d3fa15b6521e6cbb31ec37630003bcf8f34079448b959e8f9aaa9cdde18fb00",
+  "docker/fix-n42-16-integrity.sql_sha256": "d86fb46756be3b3f1c4c6e9bf39bdfc2ca1e8205384a4c7abbd2a8a6499e28c7",
+  "tools/verify_n42_16_recovery.py_sha256": "06a1c819432931ca7edf585d607c1f94bd48352f2a7c1431ec0f0e4207078ff5",
   "database_versions": "PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit\n2.31.0",
   "checks": [
     "partial_failure",
@@ -24,7 +25,13 @@
     "rename_idempotent",
     "mixed_names_rejected",
     "cascade_preserved",
-    "bootstrap_after_rename"
+    "bootstrap_after_rename",
+    "missing_pri_null_and_raw_preserved_fresh_and_upgrade",
+    "nullable_priority_boundaries_and_checks",
+    "orphan_and_wrong_timestamp_rejected_fresh_and_upgrade",
+    "referenced_event_delete_update_rejected",
+    "integrity_upgrade_orphan_failure_atomic_rollback",
+    "integrity_upgrade_validated_fk_and_idempotence"
   ],
-  "finished_at": "2026-11-30T09:31:33.593352+00:00"
+  "finished_at": "2026-11-30T09:53:27.499300+00:00"
 }

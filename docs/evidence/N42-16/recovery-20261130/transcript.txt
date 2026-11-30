@@ -1,10 +1,10 @@
-$ docker run -d --name n42-16-recovery-089d285f0eb1 --network none --label n42.ticket=N42-16-recovery --tmpfs /var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=n42_recovery timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
+$ docker run -d --name n42-16-recovery-410b00fa6611 --network none --label n42.ticket=N42-16-recovery --tmpfs /var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=n42_recovery timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
 
-59e31168b8893a468abebe45c03db06bd9c2525289ff1d1069ebbd530a696ee7
+dec1ca4d80add46d4d1b9d0b4210766d6574868d0ca9a94f0844cef3bb824ca8
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- ============================================================
 -- N4.2 - TELECOM ALERT CORRELATION SYSTEM
 -- Module M3/M4: TimescaleDB Schema Initialization
@@ -31,8 +31,9 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp_inferred BOOLEAN DEFAULT TRUE,
     source_ip VARCHAR(45) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
-    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
-    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    -- Missing PRI is valid input: preserve unknown values as NULL, without inventing a priority.
+    facility SMALLINT CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT CHECK (severity >= 0 AND severity <= 7),
     vendor VARCHAR(30) NOT NULL,
     program VARCHAR(100),
     mnemonic VARCHAR(100),
@@ -108,7 +109,9 @@ CREATE TABLE IF NOT EXISTS alert_events (
     event_timestamp TIMESTAMPTZ NOT NULL,
     relation_type VARCHAR(50) DEFAULT 'correlated',
     matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp),
+    CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+        REFERENCES events (id, event_timestamp) ON DELETE RESTRICT
 );
 
 -- ============================================================
@@ -206,13 +209,13 @@ LOCATION:  ts_indexing_verify_columns, indexing.c:100
 
 exit_code=3
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 SELECT to_regclass('public.events') IS NOT NULL, to_regclass('public.alerts') IS NULL, to_regclass('public.alert_events') IS NULL;
 t|t|t
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- ============================================================
 -- N4.2 - TELECOM ALERT CORRELATION SYSTEM
 -- Module M3/M4: TimescaleDB Schema Initialization
@@ -239,8 +242,9 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp_inferred BOOLEAN DEFAULT TRUE,
     source_ip VARCHAR(45) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
-    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
-    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    -- Missing PRI is valid input: preserve unknown values as NULL, without inventing a priority.
+    facility SMALLINT CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT CHECK (severity >= 0 AND severity <= 7),
     vendor VARCHAR(30) NOT NULL,
     program VARCHAR(100),
     mnemonic VARCHAR(100),
@@ -315,7 +319,9 @@ CREATE TABLE IF NOT EXISTS alert_events (
     event_timestamp TIMESTAMPTZ NOT NULL,
     relation_type VARCHAR(50) DEFAULT 'correlated',
     matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp),
+    CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+        REFERENCES events (id, event_timestamp) ON DELETE RESTRICT
 );
 
 -- ============================================================
@@ -407,14 +413,14 @@ LOCATION:  index_create, index.c:884
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 SELECT version(); SELECT extversion FROM pg_extension WHERE extname='timescaledb';
 PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
 2.31.0
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 SELECT count(*) FROM information_schema.tables
  WHERE table_schema='public' AND table_name IN ('events','alerts','alert_events');
@@ -438,13 +444,13 @@ t
 
 exit_code=0
 
-$ docker exec n42-16-recovery-089d285f0eb1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
 
 --
 -- PostgreSQL database dump
 --
 
-\restrict cRrcp1VH8V6YRLQ3yXqfjzxMmaMwh0humSiTgucPweVQdORBT704HX5st6kaIjr
+\restrict 4Sm46jXMNoASEViLI1s1cH9M24JpXw9QMWzSIpUaZgipw6Xfe6PCwcLEqhdcr3D
 
 -- Dumped from database version 16.15
 -- Dumped by pg_dump version 16.15
@@ -549,8 +555,8 @@ CREATE TABLE public.events (
     timestamp_inferred boolean DEFAULT true,
     source_ip character varying(45) NOT NULL,
     hostname character varying(255) NOT NULL,
-    facility smallint NOT NULL,
-    severity smallint NOT NULL,
+    facility smallint,
+    severity smallint,
     vendor character varying(30) NOT NULL,
     program character varying(100),
     mnemonic character varying(100),
@@ -675,15 +681,23 @@ ALTER TABLE ONLY public.alert_events
 
 
 --
+-- Name: alert_events fk_alert_events_event; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp) REFERENCES public.events(id, event_timestamp) ON DELETE RESTRICT;
+
+
+--
 -- PostgreSQL database dump complete
 --
 
-\unrestrict cRrcp1VH8V6YRLQ3yXqfjzxMmaMwh0humSiTgucPweVQdORBT704HX5st6kaIjr
+\unrestrict 4Sm46jXMNoASEViLI1s1cH9M24JpXw9QMWzSIpUaZgipw6Xfe6PCwcLEqhdcr3D
 
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- ============================================================
 -- N4.2 - TELECOM ALERT CORRELATION SYSTEM
 -- Module M3/M4: TimescaleDB Schema Initialization
@@ -710,8 +724,9 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp_inferred BOOLEAN DEFAULT TRUE,
     source_ip VARCHAR(45) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
-    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
-    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    -- Missing PRI is valid input: preserve unknown values as NULL, without inventing a priority.
+    facility SMALLINT CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT CHECK (severity >= 0 AND severity <= 7),
     vendor VARCHAR(30) NOT NULL,
     program VARCHAR(100),
     mnemonic VARCHAR(100),
@@ -786,7 +801,9 @@ CREATE TABLE IF NOT EXISTS alert_events (
     event_timestamp TIMESTAMPTZ NOT NULL,
     relation_type VARCHAR(50) DEFAULT 'correlated',
     matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp),
+    CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+        REFERENCES events (id, event_timestamp) ON DELETE RESTRICT
 );
 
 -- ============================================================
@@ -890,13 +907,13 @@ LOCATION:  index_create, index.c:884
 
 exit_code=0
 
-$ docker exec n42-16-recovery-089d285f0eb1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
 
 --
 -- PostgreSQL database dump
 --
 
-\restrict CfNdUX2TaVKV3NP1OXPR3WYNHlrQsu47VOmZdbaZ4RGJcODOXDCiIspzKmZVqUy
+\restrict f9tu4bNirESWfxed3sSCD6gUYtbnRRIHWKs86Rn86wZ7LDlufoQ4NgDv2zLZ3gM
 
 -- Dumped from database version 16.15
 -- Dumped by pg_dump version 16.15
@@ -1001,8 +1018,8 @@ CREATE TABLE public.events (
     timestamp_inferred boolean DEFAULT true,
     source_ip character varying(45) NOT NULL,
     hostname character varying(255) NOT NULL,
-    facility smallint NOT NULL,
-    severity smallint NOT NULL,
+    facility smallint,
+    severity smallint,
     vendor character varying(30) NOT NULL,
     program character varying(100),
     mnemonic character varying(100),
@@ -1127,15 +1144,23 @@ ALTER TABLE ONLY public.alert_events
 
 
 --
+-- Name: alert_events fk_alert_events_event; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp) REFERENCES public.events(id, event_timestamp) ON DELETE RESTRICT;
+
+
+--
 -- PostgreSQL database dump complete
 --
 
-\unrestrict CfNdUX2TaVKV3NP1OXPR3WYNHlrQsu47VOmZdbaZ4RGJcODOXDCiIspzKmZVqUy
+\unrestrict f9tu4bNirESWfxed3sSCD6gUYtbnRRIHWKs86Rn86wZ7LDlufoQ4NgDv2zLZ3gM
 
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 INSERT INTO events
  (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
@@ -1146,7 +1171,7 @@ INSERT 0 1
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 INSERT INTO events
  (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
@@ -1162,7 +1187,7 @@ LOCATION:  _bt_check_unique, nbtinsert.c:666
 
 exit_code=3
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 INSERT INTO events
  (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
@@ -1178,7 +1203,7 @@ LOCATION:  ExecConstraints, execMain.c:2109
 
 exit_code=3
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 INSERT INTO events
  (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
@@ -1194,7 +1219,7 @@ LOCATION:  ExecConstraints, execMain.c:2057
 
 exit_code=3
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 INSERT INTO events
  (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
@@ -1205,7 +1230,7 @@ INSERT 0 1
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 SELECT count(*) FROM events WHERE id='11111111-1111-4111-8111-111111111111';
 SELECT count(*) FROM events WHERE id='11111111-1111-4111-8111-111111111111'
@@ -1218,18 +1243,18 @@ EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM events
 2
 1
 0
-Index Scan using _hyper_1_1_chunk_idx_alerts_ts_host_sev on _hyper_1_1_chunk  (cost=0.14..2.36 rows=1 width=1571) (actual time=0.013..0.014 rows=1 loops=1)
+Index Scan using _hyper_1_1_chunk_idx_alerts_ts_host_sev on _hyper_1_1_chunk  (cost=0.14..2.36 rows=1 width=1571) (actual time=0.008..0.009 rows=1 loops=1)
   Index Cond: (event_timestamp = '2026-11-29 01:00:00+00'::timestamp with time zone)
   Filter: (id = '11111111-1111-4111-8111-111111111111'::uuid)
   Buffers: shared hit=2
 Planning:
   Buffers: shared hit=36
-Planning Time: 0.619 ms
-Execution Time: 0.033 ms
+Planning Time: 0.382 ms
+Execution Time: 0.019 ms
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 INSERT INTO alerts (id,incident_name,rule_key,hostname,root_cause_type,severity,first_seen,last_seen)
 VALUES ('22222222-2222-4222-8222-222222222222','lab alert','lab_rule','lab-router','LINK_FLAP',4,
@@ -1242,15 +1267,203 @@ INSERT 0 2
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+SELECT '33333333-3333-4333-8333-333333333333','2026-11-30T10:00:00Z','2026-11-30T10:00:01Z',
+ '192.0.2.10','lab-host',f,s,'linux','synthetic login',
+ 'Nov 30 10:00:00 lab-host sshd[42]: synthetic login'
+FROM (VALUES (NULL::smallint,NULL::smallint)) AS pri(f,s);
+SELECT facility IS NULL,severity IS NULL,raw_payload =
+ 'Nov 30 10:00:00 lab-host sshd[42]: synthetic login' FROM events
+ WHERE id='33333333-3333-4333-8333-333333333333';
+ROLLBACK;
+
+BEGIN
+INSERT 0 1
+t|t|t
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,3,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,NULL,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',0,0,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',23,7,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',-1,NULL,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, -1, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_facility_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',24,NULL,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 24, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_facility_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,-1,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, -1, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_severity_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,8,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_severity_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+VALUES ('22222222-2222-4222-8222-222222222222',
+        '11111111-1111-4111-8111-111111111111','2026-12-01T01:00:00Z');
+ERROR:  23503: insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+DETAIL:  Key (alert_id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-12-01 01:00:00+00) is not present in table "events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  fk_alert_events_event
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+VALUES ('22222222-2222-4222-8222-222222222222',
+        '44444444-4444-4444-8444-444444444444','2026-11-29T01:00:00Z');
+ERROR:  23503: insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+DETAIL:  Key (alert_id, event_timestamp)=(44444444-4444-4444-8444-444444444444, 2026-11-29 01:00:00+00) is not present in table "events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  fk_alert_events_event
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+DELETE FROM events WHERE event_timestamp='2026-11-29T01:00:00Z';
+ERROR:  23503: update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  alert_events_id_event_timestamp_fkey
+LOCATION:  ri_ReportViolation, ri_triggers.c:2621
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+UPDATE events SET id='44444444-4444-4444-8444-444444444444' WHERE event_timestamp='2026-11-29T01:00:00Z';
+ERROR:  23503: update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  alert_events_id_event_timestamp_fkey
+LOCATION:  ri_ReportViolation, ri_triggers.c:2621
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 SELECT 'events'::regclass::oid, 'alerts'::regclass::oid, 'alert_events'::regclass::oid;
 18610|18628|18644
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 BEGIN;
+ALTER TABLE alert_events DROP CONSTRAINT fk_alert_events_event;
+ALTER TABLE events ALTER COLUMN facility SET NOT NULL;
+ALTER TABLE events ALTER COLUMN severity SET NOT NULL;
 ALTER TABLE alert_events RENAME TO incident_events;
 ALTER TABLE alerts RENAME TO incidents;
 ALTER TABLE events RENAME TO alert_events;
@@ -1260,11 +1473,14 @@ BEGIN
 ALTER TABLE
 ALTER TABLE
 ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
 COMMIT
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- N42-16: rename only; preserve columns, UUIDs, hypertable, indexes and data.
 -- Run explicitly with psql -X -v ON_ERROR_STOP=1 -f this-file.sql.
 -- init-db.sql is for a fresh database, not an upgrade of an existing volume.
@@ -1299,13 +1515,13 @@ COMMIT
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 SELECT 'events'::regclass::oid, 'alerts'::regclass::oid, 'alert_events'::regclass::oid;
 18610|18628|18644
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 SELECT count(*) FROM events;
 SELECT count(*) FROM alerts;
@@ -1324,13 +1540,13 @@ alerts|c
 
 exit_code=0
 
-$ docker exec n42-16-recovery-089d285f0eb1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
 
 --
 -- PostgreSQL database dump
 --
 
-\restrict 0mcGlqZcdYugnli62b4fGoAv9hQydYolCkxtqDrYUFkMxp7p7PnqV6pJHvqdIjC
+\restrict 22l6hbeCKMUiN5NDrfTwqr5HPCTBQuXaW1oSy1VGo2bZ7VIqQOFOm2b4iki89Sm
 
 -- Dumped from database version 16.15
 -- Dumped by pg_dump version 16.15
@@ -1564,12 +1780,12 @@ ALTER TABLE ONLY public.alert_events
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 0mcGlqZcdYugnli62b4fGoAv9hQydYolCkxtqDrYUFkMxp7p7PnqV6pJHvqdIjC
+\unrestrict 22l6hbeCKMUiN5NDrfTwqr5HPCTBQuXaW1oSy1VGo2bZ7VIqQOFOm2b4iki89Sm
 
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- N42-16: rename only; preserve columns, UUIDs, hypertable, indexes and data.
 -- Run explicitly with psql -X -v ON_ERROR_STOP=1 -f this-file.sql.
 -- init-db.sql is for a fresh database, not an upgrade of an existing volume.
@@ -1606,13 +1822,13 @@ LOCATION:  exec_stmt_raise, pl_exec.c:3897
 
 exit_code=0
 
-$ docker exec n42-16-recovery-089d285f0eb1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
 
 --
 -- PostgreSQL database dump
 --
 
-\restrict FmKPKayuZZInTNvOdjh0nJsBRbsYGTk5XLwuyjymI1L7wP77Y881sxNbJRlIbmz
+\restrict 2BS8nbHvwwRD2KZOF95NV2iCwcLRoqnXpmhPFcUlf1UsqQiWV2nb1pfejecxmeO
 
 -- Dumped from database version 16.15
 -- Dumped by pg_dump version 16.15
@@ -1846,18 +2062,1084 @@ ALTER TABLE ONLY public.alert_events
 -- PostgreSQL database dump complete
 --
 
-\unrestrict FmKPKayuZZInTNvOdjh0nJsBRbsYGTk5XLwuyjymI1L7wP77Y881sxNbJRlIbmz
+\unrestrict 2BS8nbHvwwRD2KZOF95NV2iCwcLRoqnXpmhPFcUlf1UsqQiWV2nb1pfejecxmeO
 
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+VALUES ('22222222-2222-4222-8222-222222222222',
+        '11111111-1111-4111-8111-111111111111','2026-12-01T01:00:00Z');
+INSERT 0 1
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+-- N42-16: upgrade an existing schema AFTER rename-n42-16-tables.sql.
+-- Stop writers and take a backup; run with psql -X -v ON_ERROR_STOP=1 -f this-file.sql.
+-- Existing orphan links cause failure and rollback; never delete evidence automatically.
+BEGIN;
+ALTER TABLE public.events ALTER COLUMN facility DROP NOT NULL;
+ALTER TABLE public.events ALTER COLUMN severity DROP NOT NULL;
+DO $integrity$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.alert_events'::regclass
+          AND conname = 'fk_alert_events_event'
+    ) THEN
+        ALTER TABLE public.alert_events
+            ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+            REFERENCES public.events (id, event_timestamp) ON DELETE RESTRICT;
+    END IF;
+END
+$integrity$;
+COMMIT;
+
+BEGIN
+ALTER TABLE
+ALTER TABLE
+ERROR:  23503: insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+DETAIL:  Key (alert_id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-12-01 01:00:00+00) is not present in table "events".
+CONTEXT:  SQL statement "ALTER TABLE public.alert_events
+            ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+            REFERENCES public.events (id, event_timestamp) ON DELETE RESTRICT"
+PL/pgSQL function inline_code_block line 8 at SQL statement
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  fk_alert_events_event
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+
+exit_code=3
+
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+
+--
+-- PostgreSQL database dump
+--
+
+\restrict aCdq6lbJRfTNmoZgSJt1z3XoXscZFohk79vq5bXWRhiybB2CfuhJ4SDGVGPGkgJ
+
+-- Dumped from database version 16.15
+-- Dumped by pg_dump version 16.15
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA public;
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS 'standard public schema';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events (
+    id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    timestamp_inferred boolean DEFAULT true,
+    source_ip character varying(45) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    facility smallint NOT NULL,
+    severity smallint NOT NULL,
+    vendor character varying(30) NOT NULL,
+    program character varying(100),
+    mnemonic character varying(100),
+    category character varying(50) DEFAULT 'unknown'::character varying,
+    message text NOT NULL,
+    raw_payload text NOT NULL,
+    parse_status character varying(20) DEFAULT 'parsed'::character varying,
+    parse_error character varying(50),
+    schema_version character varying(10) DEFAULT '1.0'::character varying,
+    CONSTRAINT events_facility_check CHECK (((facility >= 0) AND (facility <= 23))),
+    CONSTRAINT events_severity_check CHECK (((severity >= 0) AND (severity <= 7)))
+);
+
+
+--
+-- Name: TABLE events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+
+
+--
+-- Name: COLUMN events.event_timestamp; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+
+
+--
+-- Name: alert_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_events (
+    incident_id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    relation_type character varying(50) DEFAULT 'correlated'::character varying,
+    matched_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+
+--
+-- Name: TABLE alert_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alert_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+--
+-- Name: alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alerts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    incident_name character varying(255) NOT NULL,
+    rule_key character varying(100) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    root_cause_type character varying(100) NOT NULL,
+    root_cause_alert_id uuid,
+    severity smallint NOT NULL,
+    status character varying(30) DEFAULT 'OPEN'::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    event_count integer DEFAULT 1 NOT NULL,
+    summary text,
+    evidence jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT alerts_event_count_check CHECK ((event_count >= 1)),
+    CONSTRAINT alerts_severity_check CHECK (((severity >= 0) AND (severity <= 7))),
+    CONSTRAINT alerts_status_check CHECK (((status)::text = ANY ((ARRAY['OPEN'::character varying, 'INVESTIGATING'::character varying, 'RESOLVED'::character varying, 'CLOSED'::character varying])::text[])))
+);
+
+
+--
+-- Name: TABLE alerts; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alerts IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+
+
+--
+-- Name: COLUMN alerts.root_cause_type; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.alerts.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+
+
+--
+-- Name: alerts alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events pk_alert_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp);
+
+
+--
+-- Name: alert_events pk_incident_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp);
+
+
+--
+-- Name: events_event_timestamp_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_event_timestamp_idx ON public.events USING btree (event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_host_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_host_ts ON public.events USING btree (hostname, event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_ts_host_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_host_sev ON public.events USING btree (event_timestamp DESC, hostname, severity);
+
+
+--
+-- Name: idx_alerts_ts_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_sev ON public.events USING btree (event_timestamp DESC, severity);
+
+
+--
+-- Name: idx_alerts_vendor_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_vendor_ts ON public.events USING btree (vendor, event_timestamp DESC);
+
+
+--
+-- Name: idx_incident_events_alert; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incident_events_alert ON public.alert_events USING btree (alert_id, event_timestamp);
+
+
+--
+-- Name: idx_incidents_host_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_host_last_seen ON public.alerts USING btree (hostname, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_severity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_severity ON public.alerts USING btree (severity, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_status_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_status_last_seen ON public.alerts USING btree (status, last_seen DESC);
+
+
+--
+-- Name: alert_events alert_events_incident_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT alert_events_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.alerts(id) ON DELETE CASCADE;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict aCdq6lbJRfTNmoZgSJt1z3XoXscZFohk79vq5bXWRhiybB2CfuhJ4SDGVGPGkgJ
+
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+SELECT count(*) FROM alert_events;
+3
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+DELETE FROM alert_events WHERE event_timestamp='2026-12-01T01:00:00Z';
+DELETE 1
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+-- N42-16: upgrade an existing schema AFTER rename-n42-16-tables.sql.
+-- Stop writers and take a backup; run with psql -X -v ON_ERROR_STOP=1 -f this-file.sql.
+-- Existing orphan links cause failure and rollback; never delete evidence automatically.
+BEGIN;
+ALTER TABLE public.events ALTER COLUMN facility DROP NOT NULL;
+ALTER TABLE public.events ALTER COLUMN severity DROP NOT NULL;
+DO $integrity$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.alert_events'::regclass
+          AND conname = 'fk_alert_events_event'
+    ) THEN
+        ALTER TABLE public.alert_events
+            ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+            REFERENCES public.events (id, event_timestamp) ON DELETE RESTRICT;
+    END IF;
+END
+$integrity$;
+COMMIT;
+
+BEGIN
+ALTER TABLE
+ALTER TABLE
+DO
+COMMIT
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+SELECT pg_get_constraintdef(oid),convalidated FROM pg_constraint WHERE conrelid='alert_events'::regclass AND conname='fk_alert_events_event';
+FOREIGN KEY (alert_id, event_timestamp) REFERENCES events(id, event_timestamp) ON DELETE RESTRICT|t
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+SELECT '33333333-3333-4333-8333-333333333333','2026-11-30T10:00:00Z','2026-11-30T10:00:01Z',
+ '192.0.2.10','lab-host',f,s,'linux','synthetic login',
+ 'Nov 30 10:00:00 lab-host sshd[42]: synthetic login'
+FROM (VALUES (NULL::smallint,NULL::smallint)) AS pri(f,s);
+SELECT facility IS NULL,severity IS NULL,raw_payload =
+ 'Nov 30 10:00:00 lab-host sshd[42]: synthetic login' FROM events
+ WHERE id='33333333-3333-4333-8333-333333333333';
+ROLLBACK;
+
+BEGIN
+INSERT 0 1
+t|t|t
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,3,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,NULL,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',0,0,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+BEGIN;
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('33333333-3333-4333-8333-333333333333', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',23,7,'cisco','T1','synthetic');
+ROLLBACK;
+BEGIN
+INSERT 0 1
+ROLLBACK
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',-1,NULL,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, -1, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_facility_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',24,NULL,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 24, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_facility_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,-1,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, -1, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_severity_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,8,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  events_severity_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+VALUES ('22222222-2222-4222-8222-222222222222',
+        '11111111-1111-4111-8111-111111111111','2026-12-01T01:00:00Z');
+ERROR:  23503: insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+DETAIL:  Key (alert_id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-12-01 01:00:00+00) is not present in table "events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  fk_alert_events_event
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+VALUES ('22222222-2222-4222-8222-222222222222',
+        '44444444-4444-4444-8444-444444444444','2026-11-29T01:00:00Z');
+ERROR:  23503: insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+DETAIL:  Key (alert_id, event_timestamp)=(44444444-4444-4444-8444-444444444444, 2026-11-29 01:00:00+00) is not present in table "events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  fk_alert_events_event
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+DELETE FROM events WHERE event_timestamp='2026-11-29T01:00:00Z';
+ERROR:  23503: update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  alert_events_id_event_timestamp_fkey
+LOCATION:  ri_ReportViolation, ri_triggers.c:2621
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+UPDATE events SET id='44444444-4444-4444-8444-444444444444' WHERE event_timestamp='2026-11-29T01:00:00Z';
+ERROR:  23503: update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+SCHEMA NAME:  public
+TABLE NAME:  alert_events
+CONSTRAINT NAME:  alert_events_id_event_timestamp_fkey
+LOCATION:  ri_ReportViolation, ri_triggers.c:2621
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+SELECT 'events'::regclass::oid, 'alerts'::regclass::oid, 'alert_events'::regclass::oid;
+18610|18628|18644
+
+exit_code=0
+
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+
+--
+-- PostgreSQL database dump
+--
+
+\restrict Enn44ClECN0kYBoMiC9HgbME2keyQXKhiBHF3DEVeuSGhlT7T0ecJdXM705diBF
+
+-- Dumped from database version 16.15
+-- Dumped by pg_dump version 16.15
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA public;
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS 'standard public schema';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events (
+    id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    timestamp_inferred boolean DEFAULT true,
+    source_ip character varying(45) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    facility smallint,
+    severity smallint,
+    vendor character varying(30) NOT NULL,
+    program character varying(100),
+    mnemonic character varying(100),
+    category character varying(50) DEFAULT 'unknown'::character varying,
+    message text NOT NULL,
+    raw_payload text NOT NULL,
+    parse_status character varying(20) DEFAULT 'parsed'::character varying,
+    parse_error character varying(50),
+    schema_version character varying(10) DEFAULT '1.0'::character varying,
+    CONSTRAINT events_facility_check CHECK (((facility >= 0) AND (facility <= 23))),
+    CONSTRAINT events_severity_check CHECK (((severity >= 0) AND (severity <= 7)))
+);
+
+
+--
+-- Name: TABLE events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+
+
+--
+-- Name: COLUMN events.event_timestamp; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+
+
+--
+-- Name: alert_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_events (
+    incident_id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    relation_type character varying(50) DEFAULT 'correlated'::character varying,
+    matched_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+
+--
+-- Name: TABLE alert_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alert_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+--
+-- Name: alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alerts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    incident_name character varying(255) NOT NULL,
+    rule_key character varying(100) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    root_cause_type character varying(100) NOT NULL,
+    root_cause_alert_id uuid,
+    severity smallint NOT NULL,
+    status character varying(30) DEFAULT 'OPEN'::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    event_count integer DEFAULT 1 NOT NULL,
+    summary text,
+    evidence jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT alerts_event_count_check CHECK ((event_count >= 1)),
+    CONSTRAINT alerts_severity_check CHECK (((severity >= 0) AND (severity <= 7))),
+    CONSTRAINT alerts_status_check CHECK (((status)::text = ANY ((ARRAY['OPEN'::character varying, 'INVESTIGATING'::character varying, 'RESOLVED'::character varying, 'CLOSED'::character varying])::text[])))
+);
+
+
+--
+-- Name: TABLE alerts; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alerts IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+
+
+--
+-- Name: COLUMN alerts.root_cause_type; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.alerts.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+
+
+--
+-- Name: alerts alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events pk_alert_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp);
+
+
+--
+-- Name: alert_events pk_incident_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp);
+
+
+--
+-- Name: events_event_timestamp_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_event_timestamp_idx ON public.events USING btree (event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_host_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_host_ts ON public.events USING btree (hostname, event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_ts_host_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_host_sev ON public.events USING btree (event_timestamp DESC, hostname, severity);
+
+
+--
+-- Name: idx_alerts_ts_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_sev ON public.events USING btree (event_timestamp DESC, severity);
+
+
+--
+-- Name: idx_alerts_vendor_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_vendor_ts ON public.events USING btree (vendor, event_timestamp DESC);
+
+
+--
+-- Name: idx_incident_events_alert; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incident_events_alert ON public.alert_events USING btree (alert_id, event_timestamp);
+
+
+--
+-- Name: idx_incidents_host_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_host_last_seen ON public.alerts USING btree (hostname, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_severity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_severity ON public.alerts USING btree (severity, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_status_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_status_last_seen ON public.alerts USING btree (status, last_seen DESC);
+
+
+--
+-- Name: alert_events alert_events_incident_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT alert_events_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.alerts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: alert_events fk_alert_events_event; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp) REFERENCES public.events(id, event_timestamp) ON DELETE RESTRICT;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict Enn44ClECN0kYBoMiC9HgbME2keyQXKhiBHF3DEVeuSGhlT7T0ecJdXM705diBF
+
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+-- N42-16: upgrade an existing schema AFTER rename-n42-16-tables.sql.
+-- Stop writers and take a backup; run with psql -X -v ON_ERROR_STOP=1 -f this-file.sql.
+-- Existing orphan links cause failure and rollback; never delete evidence automatically.
+BEGIN;
+ALTER TABLE public.events ALTER COLUMN facility DROP NOT NULL;
+ALTER TABLE public.events ALTER COLUMN severity DROP NOT NULL;
+DO $integrity$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.alert_events'::regclass
+          AND conname = 'fk_alert_events_event'
+    ) THEN
+        ALTER TABLE public.alert_events
+            ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+            REFERENCES public.events (id, event_timestamp) ON DELETE RESTRICT;
+    END IF;
+END
+$integrity$;
+COMMIT;
+
+BEGIN
+ALTER TABLE
+ALTER TABLE
+DO
+COMMIT
+
+exit_code=0
+
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+
+--
+-- PostgreSQL database dump
+--
+
+\restrict HNCQV0aCdId94ICjDcifFAfm1hURSk0f08VBBxWmHlzz6RgnbSufonEj1v85IY6
+
+-- Dumped from database version 16.15
+-- Dumped by pg_dump version 16.15
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA public;
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS 'standard public schema';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events (
+    id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    timestamp_inferred boolean DEFAULT true,
+    source_ip character varying(45) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    facility smallint,
+    severity smallint,
+    vendor character varying(30) NOT NULL,
+    program character varying(100),
+    mnemonic character varying(100),
+    category character varying(50) DEFAULT 'unknown'::character varying,
+    message text NOT NULL,
+    raw_payload text NOT NULL,
+    parse_status character varying(20) DEFAULT 'parsed'::character varying,
+    parse_error character varying(50),
+    schema_version character varying(10) DEFAULT '1.0'::character varying,
+    CONSTRAINT events_facility_check CHECK (((facility >= 0) AND (facility <= 23))),
+    CONSTRAINT events_severity_check CHECK (((severity >= 0) AND (severity <= 7)))
+);
+
+
+--
+-- Name: TABLE events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+
+
+--
+-- Name: COLUMN events.event_timestamp; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+
+
+--
+-- Name: alert_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_events (
+    incident_id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    relation_type character varying(50) DEFAULT 'correlated'::character varying,
+    matched_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+
+--
+-- Name: TABLE alert_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alert_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+--
+-- Name: alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alerts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    incident_name character varying(255) NOT NULL,
+    rule_key character varying(100) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    root_cause_type character varying(100) NOT NULL,
+    root_cause_alert_id uuid,
+    severity smallint NOT NULL,
+    status character varying(30) DEFAULT 'OPEN'::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    event_count integer DEFAULT 1 NOT NULL,
+    summary text,
+    evidence jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT alerts_event_count_check CHECK ((event_count >= 1)),
+    CONSTRAINT alerts_severity_check CHECK (((severity >= 0) AND (severity <= 7))),
+    CONSTRAINT alerts_status_check CHECK (((status)::text = ANY ((ARRAY['OPEN'::character varying, 'INVESTIGATING'::character varying, 'RESOLVED'::character varying, 'CLOSED'::character varying])::text[])))
+);
+
+
+--
+-- Name: TABLE alerts; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alerts IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+
+
+--
+-- Name: COLUMN alerts.root_cause_type; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.alerts.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+
+
+--
+-- Name: alerts alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alerts
+    ADD CONSTRAINT alerts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events pk_alert_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp);
+
+
+--
+-- Name: alert_events pk_incident_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp);
+
+
+--
+-- Name: events_event_timestamp_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_event_timestamp_idx ON public.events USING btree (event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_host_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_host_ts ON public.events USING btree (hostname, event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_ts_host_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_host_sev ON public.events USING btree (event_timestamp DESC, hostname, severity);
+
+
+--
+-- Name: idx_alerts_ts_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_sev ON public.events USING btree (event_timestamp DESC, severity);
+
+
+--
+-- Name: idx_alerts_vendor_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_vendor_ts ON public.events USING btree (vendor, event_timestamp DESC);
+
+
+--
+-- Name: idx_incident_events_alert; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incident_events_alert ON public.alert_events USING btree (alert_id, event_timestamp);
+
+
+--
+-- Name: idx_incidents_host_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_host_last_seen ON public.alerts USING btree (hostname, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_severity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_severity ON public.alerts USING btree (severity, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_status_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_status_last_seen ON public.alerts USING btree (status, last_seen DESC);
+
+
+--
+-- Name: alert_events alert_events_incident_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT alert_events_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.alerts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: alert_events fk_alert_events_event; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp) REFERENCES public.events(id, event_timestamp) ON DELETE RESTRICT;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict HNCQV0aCdId94ICjDcifFAfm1hURSk0f08VBBxWmHlzz6RgnbSufonEj1v85IY6
+
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 ALTER TABLE alert_events RENAME TO n42_join_hold;
 ALTER TABLE
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- N42-16: rename only; preserve columns, UUIDs, hypertable, indexes and data.
 -- Run explicitly with psql -X -v ON_ERROR_STOP=1 -f this-file.sql.
 -- init-db.sql is for a fresh database, not an upgrade of an existing volume.
@@ -1893,19 +3175,19 @@ LOCATION:  exec_stmt_raise, pl_exec.c:3897
 
 exit_code=3
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 SELECT count(*) FROM n42_join_hold;
 2
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 ALTER TABLE n42_join_hold RENAME TO alert_events;
 ALTER TABLE
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 
 BEGIN;
 DELETE FROM alerts;
@@ -1921,7 +3203,7 @@ ROLLBACK
 
 exit_code=0
 
-$ docker exec -i n42-16-recovery-089d285f0eb1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+$ docker exec -i n42-16-recovery-410b00fa6611 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
 -- ============================================================
 -- N4.2 - TELECOM ALERT CORRELATION SYSTEM
 -- Module M3/M4: TimescaleDB Schema Initialization
@@ -1948,8 +3230,9 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp_inferred BOOLEAN DEFAULT TRUE,
     source_ip VARCHAR(45) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
-    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
-    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    -- Missing PRI is valid input: preserve unknown values as NULL, without inventing a priority.
+    facility SMALLINT CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT CHECK (severity >= 0 AND severity <= 7),
     vendor VARCHAR(30) NOT NULL,
     program VARCHAR(100),
     mnemonic VARCHAR(100),
@@ -2024,7 +3307,9 @@ CREATE TABLE IF NOT EXISTS alert_events (
     event_timestamp TIMESTAMPTZ NOT NULL,
     relation_type VARCHAR(50) DEFAULT 'correlated',
     matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp),
+    CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+        REFERENCES events (id, event_timestamp) ON DELETE RESTRICT
 );
 
 -- ============================================================
@@ -2128,13 +3413,13 @@ LOCATION:  index_create, index.c:884
 
 exit_code=0
 
-$ docker exec n42-16-recovery-089d285f0eb1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+$ docker exec n42-16-recovery-410b00fa6611 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
 
 --
 -- PostgreSQL database dump
 --
 
-\restrict V1zFugbhf4o6htTrjQ9Sz6Wl9zjmWq91PoX4MGOpKqRFrkmXPX4D1k7WR6i7XyL
+\restrict ZCAQajtzDohzaGawdREqOIHgXVoLRxkKRIYB6ndO1w0S2txC1ni6cf6N3atvpiG
 
 -- Dumped from database version 16.15
 -- Dumped by pg_dump version 16.15
@@ -2179,8 +3464,8 @@ CREATE TABLE public.events (
     timestamp_inferred boolean DEFAULT true,
     source_ip character varying(45) NOT NULL,
     hostname character varying(255) NOT NULL,
-    facility smallint NOT NULL,
-    severity smallint NOT NULL,
+    facility smallint,
+    severity smallint,
     vendor character varying(30) NOT NULL,
     program character varying(100),
     mnemonic character varying(100),
@@ -2365,15 +3650,23 @@ ALTER TABLE ONLY public.alert_events
 
 
 --
+-- Name: alert_events fk_alert_events_event; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp) REFERENCES public.events(id, event_timestamp) ON DELETE RESTRICT;
+
+
+--
 -- PostgreSQL database dump complete
 --
 
-\unrestrict V1zFugbhf4o6htTrjQ9Sz6Wl9zjmWq91PoX4MGOpKqRFrkmXPX4D1k7WR6i7XyL
+\unrestrict ZCAQajtzDohzaGawdREqOIHgXVoLRxkKRIYB6ndO1w0S2txC1ni6cf6N3atvpiG
 
 
 exit_code=0
 
-$ docker logs n42-16-recovery-089d285f0eb1
+$ docker logs n42-16-recovery-410b00fa6611
 
 The files belonging to this database system will be owned by user "postgres".
 This user must also own the server process.
@@ -2400,11 +3693,11 @@ Success. You can now start the database server using:
 
     pg_ctl -D /var/lib/postgresql/data -l logfile start
 
-waiting for server to start....2026-11-30 09:31:20.524 UTC [49] LOG:  starting PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
-2026-11-30 09:31:20.536 UTC [49] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
-2026-11-30 09:31:20.537 UTC [52] LOG:  database system was shut down at 2026-11-30 09:31:20 UTC
-2026-11-30 09:31:20.540 UTC [49] LOG:  database system is ready to accept connections
-2026-11-30 09:31:20.540 UTC [55] LOG:  TimescaleDB background worker launcher connected to shared catalogs
+waiting for server to start....2026-11-30 09:53:13.956 UTC [49] LOG:  starting PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-30 09:53:13.966 UTC [49] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-30 09:53:13.967 UTC [52] LOG:  database system was shut down at 2026-11-30 09:53:13 UTC
+2026-11-30 09:53:13.969 UTC [49] LOG:  database system is ready to accept connections
+2026-11-30 09:53:13.970 UTC [55] LOG:  TimescaleDB background worker launcher connected to shared catalogs
  done
 server started
 CREATE DATABASE
@@ -2413,7 +3706,7 @@ CREATE DATABASE
 /usr/local/bin/docker-entrypoint.sh: sourcing /docker-entrypoint-initdb.d/000_install_timescaledb.sh
 CREATE EXTENSION
 CREATE EXTENSION
-2026-11-30 09:31:20.965 UTC [73] ERROR:  background worker "TimescaleDB Background Worker Scheduler for database 1" trying to connect to template database, exiting
+2026-11-30 09:53:14.425 UTC [79] ERROR:  background worker "TimescaleDB Background Worker Scheduler for database 1" trying to connect to template database, exiting
 CREATE EXTENSION
 
 /usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/001_timescaledb_tune.sh
@@ -2436,42 +3729,24 @@ autovacuum_naptime = 10
 default_toast_compression = lz4
 jit = off
 effective_io_concurrency = 256
-timescaledb.last_tuned = '2026-11-30T09:31:21Z'
+timescaledb.last_tuned = '2026-11-30T09:53:14Z'
 timescaledb.last_tuned_version = '0.19.0'
 
-waiting for server to shut down....2026-11-30 09:31:21.160 UTC [49] LOG:  received fast shutdown request
-2026-11-30 09:31:21.160 UTC [49] LOG:  aborting any active transactions
-2026-11-30 09:31:21.160 UTC [55] FATAL:  terminating background worker "TimescaleDB Background Worker Launcher" due to administrator command
-2026-11-30 09:31:21.160 UTC [67] FATAL:  terminating background worker "TimescaleDB Background Worker Scheduler" due to administrator command
-2026-11-30 09:31:21.160 UTC [82] FATAL:  terminating background worker "TimescaleDB Background Worker Scheduler" due to administrator command
-2026-11-30 09:31:21.162 UTC [94] FATAL:  terminating background worker "Job History Log Retention Policy [3]" due to administrator command
-2026-11-30 09:31:21.162 UTC [94] CONTEXT:  SQL statement "WITH enumerated AS (
-	    SELECT id,
-	           row_number() OVER (
-	               PARTITION BY j.job_id, j.succeeded
-	               ORDER BY j.execution_start DESC
-	           ) AS rn,
-	           j.succeeded
-	      FROM _timescaledb_internal.bgw_job_stat_history j
-	  )
-	  DELETE FROM _timescaledb_internal.bgw_job_stat_history
-	  WHERE id IN (
-	    SELECT e.id FROM enumerated e
-	    WHERE (e.succeeded AND e.rn > (config->>'max_successes_per_job')::int)
-	       OR (NOT e.succeeded AND e.rn > (config->>'max_failures_per_job')::int)
-	  )"
-	PL/pgSQL function _timescaledb_functions.policy_job_stat_history_retention(integer,jsonb) line 8 at SQL statement
-2026-11-30 09:31:21.162 UTC [49] LOG:  background worker "logical replication launcher" (PID 56) exited with exit code 1
-2026-11-30 09:31:21.163 UTC [49] LOG:  background worker "TimescaleDB Background Worker Launcher" (PID 55) exited with exit code 1
-2026-11-30 09:31:21.163 UTC [49] LOG:  background worker "TimescaleDB Background Worker Scheduler" (PID 82) exited with exit code 1
-2026-11-30 09:31:21.163 UTC [49] LOG:  background worker "TimescaleDB Background Worker Scheduler" (PID 67) exited with exit code 1
-2026-11-30 09:31:21.164 UTC [49] LOG:  background worker "Job History Log Retention Policy [3]" (PID 94) exited with exit code 1
-....2026-11-30 09:31:25.807 UTC [71] FATAL:  terminating background worker "Telemetry Reporter [1]" due to administrator command
-2026-11-30 09:31:25.809 UTC [49] LOG:  background worker "Telemetry Reporter [1]" (PID 71) exited with exit code 1
-2026-11-30 09:31:26.165 UTC [50] LOG:  shutting down
-2026-11-30 09:31:26.165 UTC [50] LOG:  checkpoint starting: shutdown immediate
-.2026-11-30 09:31:26.174 UTC [50] LOG:  checkpoint complete: wrote 1759 buffers (10.7%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.008 s, sync=0.001 s, total=0.009 s; sync files=758, longest=0.001 s, average=0.000 s; distance=9863 kB, estimate=9863 kB; lsn=0/1E944F8, redo lsn=0/1E944F8
-2026-11-30 09:31:26.179 UTC [49] LOG:  database system is shut down
+waiting for server to shut down....2026-11-30 09:53:14.578 UTC [49] LOG:  received fast shutdown request
+2026-11-30 09:53:14.579 UTC [49] LOG:  aborting any active transactions
+2026-11-30 09:53:14.579 UTC [55] FATAL:  terminating background worker "TimescaleDB Background Worker Launcher" due to administrator command
+2026-11-30 09:53:14.579 UTC [73] FATAL:  terminating background worker "TimescaleDB Background Worker Scheduler" due to administrator command
+2026-11-30 09:53:14.579 UTC [82] FATAL:  terminating background worker "TimescaleDB Background Worker Scheduler" due to administrator command
+2026-11-30 09:53:14.580 UTC [49] LOG:  background worker "logical replication launcher" (PID 56) exited with exit code 1
+2026-11-30 09:53:14.581 UTC [49] LOG:  background worker "TimescaleDB Background Worker Launcher" (PID 55) exited with exit code 1
+2026-11-30 09:53:14.581 UTC [49] LOG:  background worker "TimescaleDB Background Worker Scheduler" (PID 73) exited with exit code 1
+2026-11-30 09:53:14.581 UTC [49] LOG:  background worker "TimescaleDB Background Worker Scheduler" (PID 82) exited with exit code 1
+....2026-11-30 09:53:19.289 UTC [77] FATAL:  terminating background worker "Telemetry Reporter [1]" due to administrator command
+2026-11-30 09:53:19.290 UTC [49] LOG:  background worker "Telemetry Reporter [1]" (PID 77) exited with exit code 1
+2026-11-30 09:53:19.575 UTC [50] LOG:  shutting down
+2026-11-30 09:53:19.575 UTC [50] LOG:  checkpoint starting: shutdown immediate
+2026-11-30 09:53:19.584 UTC [50] LOG:  checkpoint complete: wrote 1759 buffers (10.7%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.008 s, sync=0.001 s, total=0.009 s; sync files=758, longest=0.001 s, average=0.000 s; distance=9864 kB, estimate=9864 kB; lsn=0/1E945D0, redo lsn=0/1E945D0
+.2026-11-30 09:53:19.588 UTC [49] LOG:  database system is shut down
  done
 server stopped
 
@@ -2491,67 +3766,166 @@ WARNING: POSTGRES_HOST_AUTH_METHOD has been set to "trust". This will allow
          "docker run".
 ********************************************************************************
 sh: locale: not found
-2026-11-30 09:31:20.217 UTC [43] WARNING:  no usable system locales were found
+2026-11-30 09:53:13.597 UTC [43] WARNING:  no usable system locales were found
 initdb: warning: enabling "trust" authentication for local connections
 initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
 [37;1mUsing postgresql.conf at this path:
 [0m/var/lib/postgresql/data/postgresql.conf
 
 [37;1mWriting backup to:
-[0m/tmp/timescaledb_tune.backup202611300931
+[0m/tmp/timescaledb_tune.backup202611300953
 
 [37;1mRecommendations based on 7.62 GB of available memory and 16 CPUs for PostgreSQL 16
 [0m[37;1mSaving changes to: /var/lib/postgresql/data/postgresql.conf
 [0m[37;1mRestart PostgreSQL to apply the modified configuration
-[0m2026-11-30 09:31:26.316 UTC [1] LOG:  starting PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
-2026-11-30 09:31:26.317 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
-2026-11-30 09:31:26.317 UTC [1] LOG:  listening on IPv6 address "::", port 5432
-2026-11-30 09:31:26.328 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
-2026-11-30 09:31:26.329 UTC [123] LOG:  database system was shut down at 2026-11-30 09:31:26 UTC
-2026-11-30 09:31:26.339 UTC [1] LOG:  database system is ready to accept connections
-2026-11-30 09:31:26.341 UTC [126] LOG:  TimescaleDB background worker launcher connected to shared catalogs
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "source_ip" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "hostname" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "vendor" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "program" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "mnemonic" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "category" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "parse_status" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "parse_error" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.843 UTC [143] WARNING:  column type "character varying" used for "schema_version" does not follow best practices
-2026-11-30 09:31:26.843 UTC [143] HINT:  Use datatype TEXT instead.
-2026-11-30 09:31:26.853 UTC [143] ERROR:  cannot create a unique index without the column "event_timestamp" (used in partitioning)
-2026-11-30 09:31:26.853 UTC [143] HINT:  If you're creating a hypertable on a table with a primary key, ensure the partitioning column is part of the primary or composite key.
-2026-11-30 09:31:26.853 UTC [143] STATEMENT:  CREATE UNIQUE INDEX n42_fault_unique_id ON events (id);
-2026-11-30 09:31:29.803 UTC [208] ERROR:  duplicate key value violates unique constraint "1_pk_alert_events"
-2026-11-30 09:31:29.803 UTC [208] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) already exists.
-2026-11-30 09:31:29.803 UTC [208] STATEMENT:  INSERT INTO events
+[0m2026-11-30 09:53:19.736 UTC [1] LOG:  starting PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-30 09:53:19.736 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-30 09:53:19.736 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-30 09:53:19.744 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-30 09:53:19.745 UTC [129] LOG:  database system was shut down at 2026-11-30 09:53:19 UTC
+2026-11-30 09:53:19.763 UTC [1] LOG:  database system is ready to accept connections
+2026-11-30 09:53:19.764 UTC [132] LOG:  TimescaleDB background worker launcher connected to shared catalogs
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "source_ip" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "hostname" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "vendor" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "program" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "mnemonic" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "category" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "parse_status" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "parse_error" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.796 UTC [149] WARNING:  column type "character varying" used for "schema_version" does not follow best practices
+2026-11-30 09:53:20.796 UTC [149] HINT:  Use datatype TEXT instead.
+2026-11-30 09:53:20.802 UTC [149] ERROR:  cannot create a unique index without the column "event_timestamp" (used in partitioning)
+2026-11-30 09:53:20.802 UTC [149] HINT:  If you're creating a hypertable on a table with a primary key, ensure the partitioning column is part of the primary or composite key.
+2026-11-30 09:53:20.802 UTC [149] STATEMENT:  CREATE UNIQUE INDEX n42_fault_unique_id ON events (id);
+2026-11-30 09:53:21.718 UTC [212] ERROR:  duplicate key value violates unique constraint "1_pk_alert_events"
+2026-11-30 09:53:21.718 UTC [212] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) already exists.
+2026-11-30 09:53:21.718 UTC [212] STATEMENT:  INSERT INTO events
 	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
 	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
 	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,3,'cisco','T1','synthetic');
-2026-11-30 09:31:30.015 UTC [215] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
-2026-11-30 09:31:30.015 UTC [215] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 16, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
-2026-11-30 09:31:30.015 UTC [215] STATEMENT:  INSERT INTO events
+2026-11-30 09:53:21.797 UTC [219] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+2026-11-30 09:53:21.797 UTC [219] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 16, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:21.797 UTC [219] STATEMENT:  INSERT INTO events
 	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
 	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
 	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,8,'cisco','T1','synthetic');
-2026-11-30 09:31:30.197 UTC [222] ERROR:  null value in column "source_ip" of relation "_hyper_1_1_chunk" violates not-null constraint
-2026-11-30 09:31:30.197 UTC [222] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, null, lab-router, 16, 3, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
-2026-11-30 09:31:30.197 UTC [222] STATEMENT:  INSERT INTO events
+2026-11-30 09:53:21.877 UTC [226] ERROR:  null value in column "source_ip" of relation "_hyper_1_1_chunk" violates not-null constraint
+2026-11-30 09:53:21.877 UTC [226] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, null, lab-router, 16, 3, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:21.877 UTC [226] STATEMENT:  INSERT INTO events
 	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
 	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
 	 '2026-11-29T01:00:01Z',NULL,'lab-router',16,3,'cisco','T1','synthetic');
-2026-11-30 09:31:32.310 UTC [313] ERROR:  Unexpected or mixed N42-16 table names; inspect schema before renaming
-2026-11-30 09:31:32.310 UTC [313] CONTEXT:  PL/pgSQL function inline_code_block line 19 at RAISE
-2026-11-30 09:31:32.310 UTC [313] STATEMENT:  DO $rename$
+2026-11-30 09:53:22.721 UTC [289] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+2026-11-30 09:53:22.721 UTC [289] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, -1, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:22.721 UTC [289] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',-1,NULL,'cisco','T1','synthetic');
+2026-11-30 09:53:22.819 UTC [296] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+2026-11-30 09:53:22.819 UTC [296] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 24, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:22.819 UTC [296] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',24,NULL,'cisco','T1','synthetic');
+2026-11-30 09:53:22.923 UTC [303] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+2026-11-30 09:53:22.923 UTC [303] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, -1, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:22.923 UTC [303] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,-1,'cisco','T1','synthetic');
+2026-11-30 09:53:23.025 UTC [310] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+2026-11-30 09:53:23.025 UTC [310] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:23.025 UTC [310] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,8,'cisco','T1','synthetic');
+2026-11-30 09:53:23.121 UTC [318] ERROR:  insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+2026-11-30 09:53:23.121 UTC [318] DETAIL:  Key (alert_id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-12-01 01:00:00+00) is not present in table "events".
+2026-11-30 09:53:23.121 UTC [318] STATEMENT:  INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+	VALUES ('22222222-2222-4222-8222-222222222222',
+	        '11111111-1111-4111-8111-111111111111','2026-12-01T01:00:00Z');
+2026-11-30 09:53:23.229 UTC [325] ERROR:  insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+2026-11-30 09:53:23.229 UTC [325] DETAIL:  Key (alert_id, event_timestamp)=(44444444-4444-4444-8444-444444444444, 2026-11-29 01:00:00+00) is not present in table "events".
+2026-11-30 09:53:23.229 UTC [325] STATEMENT:  INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+	VALUES ('22222222-2222-4222-8222-222222222222',
+	        '44444444-4444-4444-8444-444444444444','2026-11-29T01:00:00Z');
+2026-11-30 09:53:23.325 UTC [332] ERROR:  update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+2026-11-30 09:53:23.325 UTC [332] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+2026-11-30 09:53:23.325 UTC [332] STATEMENT:  DELETE FROM events WHERE event_timestamp='2026-11-29T01:00:00Z';
+2026-11-30 09:53:23.444 UTC [339] ERROR:  update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+2026-11-30 09:53:23.444 UTC [339] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+2026-11-30 09:53:23.444 UTC [339] STATEMENT:  UPDATE events SET id='44444444-4444-4444-8444-444444444444' WHERE event_timestamp='2026-11-29T01:00:00Z';
+2026-11-30 09:53:24.511 UTC [408] ERROR:  insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+2026-11-30 09:53:24.511 UTC [408] DETAIL:  Key (alert_id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-12-01 01:00:00+00) is not present in table "events".
+2026-11-30 09:53:24.511 UTC [408] CONTEXT:  SQL statement "ALTER TABLE public.alert_events
+	            ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+	            REFERENCES public.events (id, event_timestamp) ON DELETE RESTRICT"
+	PL/pgSQL function inline_code_block line 8 at SQL statement
+2026-11-30 09:53:24.511 UTC [408] STATEMENT:  DO $integrity$
+	BEGIN
+	    IF NOT EXISTS (
+	        SELECT 1 FROM pg_constraint
+	        WHERE conrelid = 'public.alert_events'::regclass
+	          AND conname = 'fk_alert_events_event'
+	    ) THEN
+	        ALTER TABLE public.alert_events
+	            ADD CONSTRAINT fk_alert_events_event FOREIGN KEY (alert_id, event_timestamp)
+	            REFERENCES public.events (id, event_timestamp) ON DELETE RESTRICT;
+	    END IF;
+	END
+	$integrity$;
+2026-11-30 09:53:25.515 UTC [485] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+2026-11-30 09:53:25.515 UTC [485] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, -1, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:25.515 UTC [485] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',-1,NULL,'cisco','T1','synthetic');
+2026-11-30 09:53:25.596 UTC [492] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_facility_check"
+2026-11-30 09:53:25.596 UTC [492] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 24, null, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:25.596 UTC [492] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',24,NULL,'cisco','T1','synthetic');
+2026-11-30 09:53:25.678 UTC [499] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+2026-11-30 09:53:25.678 UTC [499] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, -1, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:25.678 UTC [499] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,-1,'cisco','T1','synthetic');
+2026-11-30 09:53:25.758 UTC [506] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "events_severity_check"
+2026-11-30 09:53:25.758 UTC [506] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, null, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 09:53:25.758 UTC [506] STATEMENT:  INSERT INTO events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',NULL,8,'cisco','T1','synthetic');
+2026-11-30 09:53:25.838 UTC [513] ERROR:  insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+2026-11-30 09:53:25.838 UTC [513] DETAIL:  Key (alert_id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-12-01 01:00:00+00) is not present in table "events".
+2026-11-30 09:53:25.838 UTC [513] STATEMENT:  INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+	VALUES ('22222222-2222-4222-8222-222222222222',
+	        '11111111-1111-4111-8111-111111111111','2026-12-01T01:00:00Z');
+2026-11-30 09:53:25.924 UTC [520] ERROR:  insert or update on table "alert_events" violates foreign key constraint "fk_alert_events_event"
+2026-11-30 09:53:25.924 UTC [520] DETAIL:  Key (alert_id, event_timestamp)=(44444444-4444-4444-8444-444444444444, 2026-11-29 01:00:00+00) is not present in table "events".
+2026-11-30 09:53:25.924 UTC [520] STATEMENT:  INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+	VALUES ('22222222-2222-4222-8222-222222222222',
+	        '44444444-4444-4444-8444-444444444444','2026-11-29T01:00:00Z');
+2026-11-30 09:53:26.011 UTC [526] ERROR:  update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+2026-11-30 09:53:26.011 UTC [526] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+2026-11-30 09:53:26.011 UTC [526] STATEMENT:  DELETE FROM events WHERE event_timestamp='2026-11-29T01:00:00Z';
+2026-11-30 09:53:26.100 UTC [533] ERROR:  update or delete on table "_hyper_1_1_chunk" violates foreign key constraint "alert_events_id_event_timestamp_fkey" on table "alert_events"
+2026-11-30 09:53:26.100 UTC [533] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) is still referenced from table "alert_events".
+2026-11-30 09:53:26.100 UTC [533] STATEMENT:  UPDATE events SET id='44444444-4444-4444-8444-444444444444' WHERE event_timestamp='2026-11-29T01:00:00Z';
+2026-11-30 09:53:26.734 UTC [580] ERROR:  Unexpected or mixed N42-16 table names; inspect schema before renaming
+2026-11-30 09:53:26.734 UTC [580] CONTEXT:  PL/pgSQL function inline_code_block line 19 at RAISE
+2026-11-30 09:53:26.734 UTC [580] STATEMENT:  DO $rename$
 	BEGIN
 	    IF to_regclass('public.events') IS NULL
 	       AND to_regclass('public.alerts') IS NULL
@@ -2576,8 +3950,8 @@ initdb: hint: You can change this by editing pg_hba.conf or using the option -A,
 
 exit_code=0
 
-$ docker rm -f -v n42-16-recovery-089d285f0eb1
+$ docker rm -f -v n42-16-recovery-410b00fa6611
 
-n42-16-recovery-089d285f0eb1
+n42-16-recovery-410b00fa6611
 
 exit_code=0
