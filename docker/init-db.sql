@@ -156,3 +156,8 @@ COMMENT ON TABLE alert_events IS 'Bảng liên kết các cảnh báo thành ph�
 --
 -- 8.3. Đề xuất lập lịch chính sách lưu trữ (Data Retention Policy - Đề xuất 30 ngày Lab / 90 ngày Prod):
 -- SELECT add_retention_policy('events', INTERVAL '30 days', if_not_exists => TRUE);
+
+-- Fresh lab databases also receive versioned schema migrations. Existing
+-- volumes require explicit migration execution; entrypoint scripts run once.
+\i /opt/n42/migrations/20261130_n42_33_incident_evidence.sql
+\i /opt/n42/migrations/20261130_n42_storage_contract.sql
