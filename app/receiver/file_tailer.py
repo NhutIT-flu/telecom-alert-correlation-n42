@@ -134,6 +134,7 @@ class FileTailer:
         self._last_mtime_ns: int = 0
         self._line_buffer: bytes = b""
         self._skipping_oversized_line: bool = False
+        self._has_opened_once: bool = False
         self._is_running: bool = False
         self._file_id: Optional[Tuple[int, int]] = None
         self._task: Optional[asyncio.Task] = None
@@ -181,7 +182,14 @@ class FileTailer:
             self._file_id = self._get_file_id(stat_res)
             self._last_mtime_ns = int(stat_res.st_mtime_ns)
 
-            should_seek_end = seek_to_end if seek_to_end is not None else not self.config.from_beginning
+            if seek_to_end is not None:
+                should_seek_end = seek_to_end
+            elif self._has_opened_once:
+                # Mở lại sau rotation luôn đọc từ đầu tệp mới để không bỏ sót dòng mới sinh
+                should_seek_end = False
+            else:
+                should_seek_end = not self.config.from_beginning
+
             if should_seek_end:
                 f.seek(0, os.SEEK_END)
             else:
@@ -189,6 +197,7 @@ class FileTailer:
 
             self._last_offset = f.tell()
             self._file = f
+            self._has_opened_once = True
             logger.info("FileTailer opened file %s at offset %d", target_path, self._last_offset)
             return True
         except (OSError, PermissionError) as err:
@@ -203,52 +212,69 @@ class FileTailer:
         self._file = None
         self._last_offset = 0
         self._file_id = None
+        self._has_opened_once = False
         self._reset_stream_state()
 
-    def _drain_old_handle_before_switch(self) -> Tuple[List[RawEvent], bool]:
-        """Đọc vét phần còn lại của tệp cũ trước khi chuyển sang tệp mới sau rotation.
+    def _read_within_budget(self, bytes_budget: int) -> Tuple[List[RawEvent], int, bool, bool]:
+        """Đọc dữ liệu từ handle hiện tại trong giới hạn bytes_budget.
 
-        Trả về (danh sách events vét được, đã đọc tới EOF hay chưa).
+        Trả về: (events, remaining_budget, reached_eof, paused_by_backpressure).
         """
-        drained: List[RawEvent] = []
-        if self._file is None or self._file.closed:
-            return drained, True
+        events: List[RawEvent] = []
+        reached_eof = False
+        paused = False
 
-        while True:
+        while bytes_budget > 0:
             if self.config.overflow_policy == "backpressure" and self._is_queue_full():
                 self.metrics.backpressure_pauses += 1
-                return drained, False
-
-            chunk_events, reached_eof, paused = self._read_bounded_chunk(self.config.read_chunk_size)
-            drained.extend(chunk_events)
-            if paused:
-                return drained, False
-            if reached_eof:
+                paused = True
                 break
 
-        # Nếu tệp cũ đã rotate và kết thúc bằng dòng chưa có \n, xử lý nốt nếu còn chỗ
+            to_read = min(self.config.read_chunk_size, bytes_budget)
+            before_offset = self._last_offset
+            chunk_events, chunk_eof, chunk_paused = self._read_bounded_chunk(to_read)
+            events.extend(chunk_events)
+            bytes_budget -= max(0, self._last_offset - before_offset)
+
+            if chunk_paused:
+                paused = True
+                break
+            if chunk_eof:
+                reached_eof = True
+                break
+
+        return events, bytes_budget, reached_eof, paused
+
+    def _drain_old_handle_before_switch(self, bytes_budget: int) -> Tuple[List[RawEvent], bool, int]:
+        """Đọc vét phần còn lại của tệp cũ trong giới hạn bytes_budget trước khi đổi tệp.
+
+        Trả về: (danh sách events vét được, đã đọc tới EOF hay chưa, ngân sách byte còn lại).
+        """
+        if self._file is None or self._file.closed:
+            return [], True, bytes_budget
+
+        drained, remaining_budget, reached_eof, paused = self._read_within_budget(bytes_budget)
+        if paused or not reached_eof:
+            return drained, False, remaining_budget
+
+        # Không phát dòng dở dang (chưa kết thúc bằng \n) khi tệp cũ xoay đi;
+        # xóa sạch buffer để tránh ghép nhầm sang dòng đầu tiên của tệp mới.
         if self._line_buffer:
-            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
-                self.metrics.backpressure_pauses += 1
-                return drained, False
-
-            clean_tail = self._line_buffer.rstrip(b"\r")
+            logger.warning(
+                "Discarded incomplete trailing line (%d bytes) on rotated file",
+                len(self._line_buffer),
+            )
+            self.metrics.dropped_lines += 1
             self._reset_stream_state()
-            if clean_tail:
-                ev = self._emit_line(clean_tail, datetime.now(timezone.utc))
-                if ev is not None:
-                    drained.append(ev)
 
-        return drained, True
+        return drained, True, remaining_budget
 
-    def check_log_rotation(self) -> Tuple[bool, List[RawEvent]]:
+    def check_log_rotation(self, bytes_budget: Optional[int] = None) -> Tuple[bool, List[RawEvent], int]:
         """Phát hiện và xử lý xoay tệp (ưu tiên kiểm tra đổi inode trước truncate)."""
+        budget = self.config.max_bytes_per_poll if bytes_budget is None else bytes_budget
         target_path = Path(self.config.file_path)
-        if self._file is None:
-            return False, []
-
-        if not target_path.exists():
-            return False, []
+        if self._file is None or not target_path.exists():
+            return False, [], budget
 
         try:
             curr_stat = os.stat(target_path)
@@ -260,10 +286,10 @@ class FileTailer:
             # để tránh trường hợp tệp mới ngắn hơn _last_offset bị nhận nhầm thành truncate trên handle cũ.
             if self._file_id is not None and curr_id is not None and curr_id != self._file_id:
                 logger.info("Log rotation detected (file replaced with new identity)")
-                drained_events, fully_drained = self._drain_old_handle_before_switch()
+                drained_events, fully_drained, remaining_budget = self._drain_old_handle_before_switch(budget)
                 if not fully_drained:
-                    # Vẫn giữ handle cũ nếu queue đầy giữa chừng để không bỏ sót dòng cuối tệp cũ
-                    return False, drained_events
+                    # Giữ nguyên handle cũ nếu chạm giới hạn byte hoặc queue đầy để tiếp tục vét ở lượt sau
+                    return False, drained_events, remaining_budget
 
                 self.metrics.rotations_detected += 1
                 self._file.close()
@@ -272,7 +298,7 @@ class FileTailer:
                 self._file_id = None
                 self._reset_stream_state()
                 self.open_file(seek_to_end=False)
-                return True, drained_events
+                return True, drained_events, remaining_budget
 
             # Ưu tiên 2: Cùng inode nhưng tệp bị thu nhỏ kích thước hoặc ghi đè (copytruncate)
             if curr_size < self._last_offset or (
@@ -288,12 +314,12 @@ class FileTailer:
                 self._last_offset = 0
                 self._last_mtime_ns = curr_mtime
                 self._reset_stream_state()
-                return True, []
+                return True, [], budget
 
         except (OSError, PermissionError) as err:
             logger.debug("Stat failed during rotation check: %s", err)
 
-        return False, []
+        return False, [], budget
 
     def _emit_line(self, clean_line: bytes, received_at: datetime) -> Optional[RawEvent]:
         """Kiểm tra độ dài, áp dụng queue policy và tạo RawEvent khi được chấp nhận."""
@@ -447,31 +473,20 @@ class FileTailer:
             return []
 
         events: List[RawEvent] = []
+        bytes_budget = self.config.max_bytes_per_poll
+
         if self._file is not None:
-            _, drained_events = self.check_log_rotation()
+            _, drained_events, bytes_budget = self.check_log_rotation(bytes_budget)
             events.extend(drained_events)
-            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+            if bytes_budget <= 0 or (self.config.overflow_policy == "backpressure" and self._is_queue_full()):
                 return events
 
         if self._file is None:
             if not self.open_file():
                 return events
 
-        bytes_budget = self.config.max_bytes_per_poll
-        while bytes_budget > 0:
-            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
-                self.metrics.backpressure_pauses += 1
-                break
-
-            to_read = min(self.config.read_chunk_size, bytes_budget)
-            before_offset = self._last_offset
-            chunk_events, reached_eof, paused = self._read_bounded_chunk(to_read)
-            events.extend(chunk_events)
-            bytes_budget -= max(0, self._last_offset - before_offset)
-
-            if paused or reached_eof:
-                break
-
+        new_events, _, _, _ = self._read_within_budget(bytes_budget)
+        events.extend(new_events)
         return events
 
     async def start(self) -> None:

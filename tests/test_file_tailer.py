@@ -197,6 +197,109 @@ class TestFileTailerStep1To6:
 
         tailer.close()
 
+    def test_step3_rotation_does_not_emit_incomplete_trailing_line(self, tmp_path: Path) -> None:
+        """Khi tệp cũ xoay đi mà vẫn còn dòng dở (chưa có \\n), tuyệt đối không phát dòng dở cho parser."""
+        log_file = tmp_path / "incomplete_rotate.log"
+        log_file.write_bytes(b"Old complete 1\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"Old complete 1"]
+
+        # Ghi thêm 1 dòng hoàn chỉnh và 1 dòng dở dang chưa có \n trước khi xoay tệp
+        with open(log_file, "ab") as f:
+            f.write(b"Old complete 2\nIncomplete half line")
+
+        log_file.rename(tmp_path / "incomplete_rotate.log.1")
+        log_file.write_bytes(b"New clean line\n")
+
+        events_after = tailer.read_available()
+        assert metrics.rotations_detected == 1
+        assert [e.payload for e in events_after] == [b"Old complete 2", b"New clean line"]
+        assert tailer.line_buffer == b""
+        assert metrics.dropped_lines == 1
+
+        all_queued = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        assert all_queued == [b"Old complete 1", b"Old complete 2", b"New clean line"]
+
+        tailer.close()
+
+    def test_step3_rotation_drain_respects_max_bytes_per_poll_and_backpressure(self, tmp_path: Path) -> None:
+        """Khi vét tệp cũ lúc rotation, vẫn phải tuân thủ max_bytes_per_poll và backpressure."""
+        log_file = tmp_path / "bounded_rotate.log"
+        log_file.write_bytes(b"Init 1\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            from_beginning=True,
+            read_chunk_size=16,
+            max_bytes_per_poll=32,
+            overflow_policy="backpressure",
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"Init 1"]
+        queue.get_nowait()
+
+        # Ghi 4 dòng (~68 byte > max_bytes_per_poll=32) vào tệp cũ rồi xoay sang tệp mới
+        with open(log_file, "ab") as f:
+            f.write(b"Old tail line A!\nOld tail line B!\nOld tail line C!\nOld tail line D!\n")
+
+        log_file.rename(tmp_path / "bounded_rotate.log.1")
+        log_file.write_bytes(b"New line 1\n")
+
+        collected = []
+        # Mỗi lượt poll không được đọc vượt quá max_bytes_per_poll (32 byte) và không vượt sức chứa queue
+        for _ in range(10):
+            bytes_before = metrics.total_bytes_read
+            batch = tailer.read_available()
+            assert metrics.total_bytes_read - bytes_before <= 32
+            assert queue.qsize() <= 2
+            collected.extend(e.payload for e in batch)
+            while not queue.empty():
+                queue.get_nowait()
+            if metrics.rotations_detected == 1 and len(collected) == 5:
+                break
+
+        assert metrics.rotations_detected == 1
+        assert collected == [
+            b"Old tail line A!",
+            b"Old tail line B!",
+            b"Old tail line C!",
+            b"Old tail line D!",
+            b"New line 1",
+        ]
+
+        tailer.close()
+
+    def test_step3_rotation_with_from_beginning_false_reads_new_file_from_zero(self, tmp_path: Path) -> None:
+        """Ở chế độ production (from_beginning=False), tệp mới sau rotation vẫn phải đọc từ byte 0."""
+        log_file = tmp_path / "prod_rotate.log"
+        log_file.write_bytes(b"Pre-existing old log\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=False)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        # Lần mở đầu: nhảy tới cuối tệp nên bỏ qua Pre-existing old log
+        assert tailer.read_available() == []
+
+        # Xoay tệp sang tệp mới đã có sẵn 2 dòng mới
+        log_file.rename(tmp_path / "prod_rotate.log.1")
+        log_file.write_bytes(b"Rotated new 1\nRotated new 2\n")
+
+        events = tailer.read_available()
+        assert metrics.rotations_detected == 1
+        assert [e.payload for e in events] == [b"Rotated new 1", b"Rotated new 2"]
+
+        tailer.close()
+
     # --------------------------------------------------------------------------
     # BƯỚC 4: Cơ chế thử lại khi tệp chưa sẵn sàng (Retry Policy)
     # --------------------------------------------------------------------------
