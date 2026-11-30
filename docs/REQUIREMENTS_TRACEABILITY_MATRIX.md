@@ -115,7 +115,7 @@ Local FR-06/AC-07 → TC-DB-001–005: Đã hoàn thiện thiết kế DDL Times
 
 Đã xử lý toàn bộ 4 nội dung theo yêu cầu rà soát (Request Changes) của Technical Lead:
 1. **Gỡ bỏ Retention & Compression khỏi bootstrap:** Toàn bộ lệnh `add_retention_policy` và `add_compression_policy` đã được chuyển thành comment tài liệu mẫu trong `docker/init-db.sql`, đảm bảo DB bootstrap không tự ý kích hoạt tác vụ xóa dữ liệu.
-2. **Chốt Locator bản ghi và thống nhất với N42-62:** Xác nhận khóa chính `(id, event_timestamp)` tuân thủ tuyệt đối quy tắc phân vùng TimescaleDB (bắt buộc cột phân vùng trong PK). Cung cấp phương án truy vấn single ID tận dụng leading column của PK và đồng bộ hoàn toàn với cursor pagination của N42-62.
+2. **Chốt Locator bản ghi và thống nhất với N42-62:** Khóa chính `(id, event_timestamp)` chứa cột phân vùng. API lấy một sự kiện bắt buộc truyền đủ `id` và `event_timestamp`; truy vấn chỉ theo `id` có thể trả nhiều dòng và không phải bộ định vị duy nhất. Cursor phân trang là hợp đồng riêng, không thay thế điều kiện locator chi tiết.
 3. **Bổ sung bằng chứng nghiệm thu:** Bổ sung ca kiểm thử tự động TC-DB-005 xác thực EXPLAIN query plan và đối soát dữ liệu locator.
 4. **Giải quyết triệt để conflict:** Hoàn tất rebase trên nhánh `main`, cây thư mục sạch sẽ.
 
@@ -127,4 +127,15 @@ Bộ kiểm thử tự động `tests/test_database_schema.py` (12 checks) xác 
 - **TC-DB-005**: Kiểm chứng chiến lược định vị bản ghi `(id, event_timestamp)` thống nhất với N42-62, bao gồm ca **cùng `id`, khác `event_timestamp`** và `EXPLAIN (ANALYZE, BUFFERS)` thực tế trên TimescaleDB lab sạch (`PostgreSQL 16.15`, `timescaledb 2.31.0`, `Index Scan using "1_pk_alert_events" on _hyper_1_1_chunk`, `0.018 ms`).
 - **Kiểm tra an toàn DDL**: Xác thực không chứa lệnh `add_retention_policy` hoặc `add_compression_policy` kích hoạt chủ động trong bootstrap.
 Owner: BE2 (Phạm Tấn Thành); QA/TL nghiệm thu và kết nối DB runtime tại N42-30.
+
+### Bổ sung review N42-16 ngày 30/11/2026
+
+FR-06/AC-07 -> ca bổ sung cục bộ **N42-16-DDL-RECOVERY-01** (không thay mã TC-DB chính thức):
+`tests/test_database_recovery.py` gọi `tools/verify_n42_16_recovery.py` trên container TimescaleDB riêng, không dùng volume hoặc container `n42-db`.
+Gây lỗi unique index thiếu `event_timestamp` sau khi đã tạo hypertable/chỉ mục; psql thoát 3, schema còn dở dang.
+Áp lại DDL gốc, đối chiếu ba bảng, tám index tường minh, khóa chính, không có job retention/compression;
+áp lại lần hai cho public schema giống hệt, kiểm tra negative constraints và locator theo cặp khóa.
+Run 30/11/2026: PASS, PostgreSQL 16.15 / TimescaleDB 2.31.0; bộ test gồm 12 ca SQLite/static và một ca TimescaleDB thực đạt 13/13.
+[Evidence và phạm vi khôi phục](evidence/N42-16/recovery-20261130/README.md) có SHA nền thực, hash DDL/runner và transcript.
+Đây là khôi phục bootstrap bằng tái áp dụng script trên lab sạch/dở dang, không chứng minh backup/restore production hay hoàn thành toàn TC-INT-003.
 

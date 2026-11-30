@@ -1,0 +1,21 @@
+$ C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe -m flake8 app tests tools --count --max-line-length=120 --statistics
+0
+
+exit_code=0
+
+$ C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe -m black --workers 1 --check --line-length 120 tools/verify_n42_16_recovery.py tests/test_database_recovery.py tests/test_database_schema.py
+All done! \u2728 \U0001f370 \u2728
+3 files would be left unchanged.
+
+exit_code=0
+
+$ C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe tools/check_sensitive.py .
+============================================================
+N42 SECURITY SCANNER — RÀ SOÁT TỪ KHÓA NHẠY CẢM
+Quét thư mục: C:\Project\DATN-VNPT Net1\telecom-alert-correlation-n42
+============================================================
+------------------------------------------------------------
+Hoàn tất quét 195 tệp tin.
+[✔] AN TOÀN: Không phát hiện từ khóa nhạy cảm hay thông tin rò rỉ.
+
+exit_code=0

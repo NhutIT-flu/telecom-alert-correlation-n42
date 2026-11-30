@@ -805,6 +805,17 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
+#### Bổ sung review N42-16 ngày 30/11/2026: lỗi DDL và khôi phục
+
+- **ID cục bộ:** N42-16-DDL-RECOVERY-01; FR-06 / AC-07. Không renumber TC-DB nguồn.
+- **Owner:** BE2 thực thi; QA Lead review coverage, TL nghiệm thu. Ca bổ sung theo Request Changes do người dùng cung cấp.
+- **Điều kiện:** Docker lab cô lập, image PostgreSQL 16 + TimescaleDB pinned; không dùng container/volume n42-db.
+- **Input:** bản sao init-db.sql chèn unique index `(id)` thiếu `event_timestamp`, trước lệnh tạo incidents.
+- **Bước:** áp bản lỗi với ON_ERROR_STOP; xác minh schema dở dang; áp lại DDL gốc; đối chiếu schema/constraints/locator; áp lại lần hai và so public schema dump; dọn container riêng.
+- **Expected:** lần lỗi exit 3, alert_events tồn tại nhưng hai bảng M6 chưa có; recovery exit 0, có ba bảng/tám index tường minh/PK đúng, không policy; schema không đổi khi áp lại; duplicate/check/null bị từ chối; cùng id trả hai dòng, đủ locator trả một, sai timestamp trả zero.
+- **Evidence:** [runbook và input/expected/actual](evidence/N42-16/recovery-20261130/README.md), transcript, version/hash/SHA nền trong result.json; test `tests/test_database_recovery.py`.
+- **Execution:** run 30/11 PASS theo evidence liên kết; QA/TL sign-off chờ review. Không đồng nghĩa TC-INT-003 hoặc backup/restore toàn hệ thống đã đạt.
+
 #### TC-DB-001: Ràng buộc Unique trên `event_id` (Primary Key Integrity)
 - **Mã Jira:** `N42-15`, `N42-16`, `N42-30` | **Ưu tiên:** P1 (CRITICAL)
 - **Các bước thực hiện:**

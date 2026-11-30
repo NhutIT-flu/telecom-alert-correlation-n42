@@ -1,0 +1,1402 @@
+$ docker run -d --name n42-16-recovery-0eb55c9b65f1 --network none --label n42.ticket=N42-16-recovery --tmpfs /var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=n42_recovery timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
+
+d410466da5a1974050f367a3380dcb397e1451bc766c970887a3d84e989de6fb
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+-- ============================================================
+-- N4.2 - TELECOM ALERT CORRELATION SYSTEM
+-- Module M3/M4: TimescaleDB Schema Initialization
+-- Ticket: N42-16 (Phạm Tấn Thành - BE2)
+-- Căn cứ: docs/DECISIONS.md (D-02), docs/INTERFACES.md, DATA_AND_API_DESIGN.md
+-- ============================================================
+
+-- 1. Kích hoạt phần mở rộng TimescaleDB và Pgcrypto
+CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- Tạo database riêng cho SonarQube trên cùng PostgreSQL server (tránh cảnh báo Embedded H2)
+SELECT 'CREATE DATABASE sonarqube'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec
+
+-- ============================================================
+-- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - alert_events)
+-- ============================================================
+-- Khóa chính bắt buộc phải bao gồm cột phân vùng thời gian (event_timestamp) theo quy tắc của TimescaleDB
+CREATE TABLE IF NOT EXISTS alert_events (
+    id UUID NOT NULL,
+    event_timestamp TIMESTAMPTZ NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    timestamp_inferred BOOLEAN DEFAULT TRUE,
+    source_ip VARCHAR(45) NOT NULL,
+    hostname VARCHAR(255) NOT NULL,
+    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    vendor VARCHAR(30) NOT NULL,
+    program VARCHAR(100),
+    mnemonic VARCHAR(100),
+    category VARCHAR(50) DEFAULT 'unknown',
+    message TEXT NOT NULL,
+    raw_payload TEXT NOT NULL,
+    parse_status VARCHAR(20) DEFAULT 'parsed',
+    parse_error VARCHAR(50),
+    schema_version VARCHAR(10) DEFAULT '1.0',
+    CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp)
+);
+
+-- Khởi tạo Hypertable phân vùng theo chu kỳ 1 ngày (1 day chunks)
+-- Cột phân vùng là event_timestamp (chuẩn UTC) theo Quyết định D-02
+SELECT create_hypertable(
+    'alert_events',
+    'event_timestamp',
+    chunk_time_interval => INTERVAL '1 day',
+    if_not_exists => TRUE
+);
+
+-- ============================================================
+-- 3. HỆ THỐNG CHỈ MỤC B-TREE TỐI ƯU HÓA TRUY VẤN (alert_events)
+-- ============================================================
+-- 3.1. Chỉ mục lọc cảnh báo nguy cấp theo dòng thời gian (Jira DoD)
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev 
+    ON alert_events (event_timestamp DESC, severity);
+
+-- 3.2. Chỉ mục lọc lịch sử cảnh báo theo thiết bị (Jira DoD)
+CREATE INDEX IF NOT EXISTS idx_alerts_host_ts 
+    ON alert_events (hostname, event_timestamp DESC);
+
+-- 3.3. Chỉ mục đa thuộc tính kết hợp thời gian - thiết bị - mức nghiêm trọng (Quyết định D-02)
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_host_sev 
+    ON alert_events (event_timestamp DESC, hostname, severity);
+
+-- 3.4. Chỉ mục lọc theo hãng thiết bị và thời gian
+CREATE INDEX IF NOT EXISTS idx_alerts_vendor_ts 
+    ON alert_events (vendor, event_timestamp DESC);
+
+
+-- ============================================================
+-- 4. BẢNG SỰ CỐ GỐC TƯƠNG QUAN (Module M6 - incidents)
+-- ============================================================
+-- Lưu vết các sự cố mạng sau khi chạy thuật toán gom nhóm và suy diễn nguyên nhân gốc (RCA)
+CREATE UNIQUE INDEX n42_fault_unique_id ON alert_events (id);
+CREATE TABLE IF NOT EXISTS incidents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    incident_name VARCHAR(255) NOT NULL,
+    rule_key VARCHAR(100) NOT NULL,
+    hostname VARCHAR(255) NOT NULL,
+    root_cause_type VARCHAR(100) NOT NULL,
+    root_cause_alert_id UUID,
+    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    status VARCHAR(30) NOT NULL DEFAULT 'OPEN' 
+        CHECK (status IN ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED')),
+    first_seen TIMESTAMPTZ NOT NULL,
+    last_seen TIMESTAMPTZ NOT NULL,
+    event_count INTEGER NOT NULL DEFAULT 1 CHECK (event_count >= 1),
+    summary TEXT,
+    evidence JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================================
+-- 5. BẢNG LIÊN KẾT CẢNH BÁO - SỰ CỐ (incident_events)
+-- ============================================================
+-- Quan hệ nhiều-nhiều liên kết danh sách các cảnh báo thuộc về một sự cố gốc
+CREATE TABLE IF NOT EXISTS incident_events (
+    incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    alert_id UUID NOT NULL,
+    event_timestamp TIMESTAMPTZ NOT NULL,
+    relation_type VARCHAR(50) DEFAULT 'correlated',
+    matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+);
+
+-- ============================================================
+-- 6. HỆ THỐNG CHỈ MỤC CHO MODULE TƯƠNG QUAN (M6)
+-- ============================================================
+CREATE INDEX IF NOT EXISTS idx_incidents_status_last_seen 
+    ON incidents (status, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_host_last_seen 
+    ON incidents (hostname, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_severity 
+    ON incidents (severity, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incident_events_alert 
+    ON incident_events (alert_id, event_timestamp);
+
+
+-- ============================================================
+-- 7. CHÚ THÍCH TÀI LIỆU LƯỢC ĐỒ (Documentation Comments)
+-- ============================================================
+COMMENT ON TABLE alert_events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+COMMENT ON COLUMN alert_events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+COMMENT ON TABLE incidents IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+COMMENT ON COLUMN incidents.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+COMMENT ON TABLE incident_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+-- ============================================================
+-- 8. ĐỀ XUẤT CHÍNH SÁCH NÉN DỮ LIỆU & LƯU TRỮ (Chờ phê duyệt)
+-- ============================================================
+-- Trạng thái: ĐỀ XUẤT CHỜ DUYỆT (PROPOSED - PENDING FORMAL APPROVAL)
+-- Căn cứ: docs/N42-16_DESIGN.md, DATA_AND_API_DESIGN.md Mục 2
+--
+-- LƯU Ý BẢO MẬT & AN TOÀN DỮ LIỆU (Review N42-16 ngày 22/11/2026):
+-- Tuyệt đối KHÔNG kích hoạt tự động các lệnh nén và xóa retention trong quá trình khởi tạo (bootstrap) CSDL.
+-- Các câu lệnh dưới đây được lưu lại dưới dạng template tham chiếu để Quản trị viên hệ thống (DBA)
+-- kích hoạt bằng kịch bản di chuyển (migration script) sau khi đã có văn bản phê duyệt chính thức
+-- về thời hạn lưu trữ và thử nghiệm phục hồi dữ liệu thành công.
+--
+-- 8.1. Đề xuất bật tính năng nén TimescaleDB Native Compression cho hypertable alert_events:
+-- ALTER TABLE alert_events SET (
+--     timescaledb.compress,
+--     timescaledb.compress_segmentby = 'hostname, vendor',
+--     timescaledb.compress_orderby = 'event_timestamp DESC'
+-- );
+--
+-- 8.2. Đề xuất lập lịch chính sách nén tự động sau 7 ngày (7-day chunk compression):
+-- SELECT add_compression_policy('alert_events', INTERVAL '7 days', if_not_exists => TRUE);
+--
+-- 8.3. Đề xuất lập lịch chính sách lưu trữ (Data Retention Policy - Đề xuất 30 ngày Lab / 90 ngày Prod):
+-- SELECT add_retention_policy('alert_events', INTERVAL '30 days', if_not_exists => TRUE);
+
+CREATE EXTENSION
+CREATE EXTENSION
+CREATE DATABASE
+CREATE TABLE
+(1,public,alert_events,t)
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+NOTICE:  42710: extension "timescaledb" already exists, skipping
+LOCATION:  CreateExtension, extension.c:1925
+WARNING:  01000: column type "character varying" used for "source_ip" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "hostname" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "vendor" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "program" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "mnemonic" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "category" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "parse_status" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "parse_error" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+WARNING:  01000: column type "character varying" used for "schema_version" does not follow best practices
+HINT:  Use datatype TEXT instead.
+LOCATION:  ts_validate_basetable_columns, hypertable.c:1715
+ERROR:  TS103: cannot create a unique index without the column "event_timestamp" (used in partitioning)
+HINT:  If you're creating a hypertable on a table with a primary key, ensure the partitioning column is part of the primary or composite key.
+LOCATION:  ts_indexing_verify_columns, indexing.c:100
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+SELECT to_regclass('public.alert_events') IS NOT NULL, to_regclass('public.incidents') IS NULL, to_regclass('public.incident_events') IS NULL;
+t|t|t
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+-- ============================================================
+-- N4.2 - TELECOM ALERT CORRELATION SYSTEM
+-- Module M3/M4: TimescaleDB Schema Initialization
+-- Ticket: N42-16 (Phạm Tấn Thành - BE2)
+-- Căn cứ: docs/DECISIONS.md (D-02), docs/INTERFACES.md, DATA_AND_API_DESIGN.md
+-- ============================================================
+
+-- 1. Kích hoạt phần mở rộng TimescaleDB và Pgcrypto
+CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- Tạo database riêng cho SonarQube trên cùng PostgreSQL server (tránh cảnh báo Embedded H2)
+SELECT 'CREATE DATABASE sonarqube'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec
+
+-- ============================================================
+-- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - alert_events)
+-- ============================================================
+-- Khóa chính bắt buộc phải bao gồm cột phân vùng thời gian (event_timestamp) theo quy tắc của TimescaleDB
+CREATE TABLE IF NOT EXISTS alert_events (
+    id UUID NOT NULL,
+    event_timestamp TIMESTAMPTZ NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    timestamp_inferred BOOLEAN DEFAULT TRUE,
+    source_ip VARCHAR(45) NOT NULL,
+    hostname VARCHAR(255) NOT NULL,
+    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    vendor VARCHAR(30) NOT NULL,
+    program VARCHAR(100),
+    mnemonic VARCHAR(100),
+    category VARCHAR(50) DEFAULT 'unknown',
+    message TEXT NOT NULL,
+    raw_payload TEXT NOT NULL,
+    parse_status VARCHAR(20) DEFAULT 'parsed',
+    parse_error VARCHAR(50),
+    schema_version VARCHAR(10) DEFAULT '1.0',
+    CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp)
+);
+
+-- Khởi tạo Hypertable phân vùng theo chu kỳ 1 ngày (1 day chunks)
+-- Cột phân vùng là event_timestamp (chuẩn UTC) theo Quyết định D-02
+SELECT create_hypertable(
+    'alert_events',
+    'event_timestamp',
+    chunk_time_interval => INTERVAL '1 day',
+    if_not_exists => TRUE
+);
+
+-- ============================================================
+-- 3. HỆ THỐNG CHỈ MỤC B-TREE TỐI ƯU HÓA TRUY VẤN (alert_events)
+-- ============================================================
+-- 3.1. Chỉ mục lọc cảnh báo nguy cấp theo dòng thời gian (Jira DoD)
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev 
+    ON alert_events (event_timestamp DESC, severity);
+
+-- 3.2. Chỉ mục lọc lịch sử cảnh báo theo thiết bị (Jira DoD)
+CREATE INDEX IF NOT EXISTS idx_alerts_host_ts 
+    ON alert_events (hostname, event_timestamp DESC);
+
+-- 3.3. Chỉ mục đa thuộc tính kết hợp thời gian - thiết bị - mức nghiêm trọng (Quyết định D-02)
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_host_sev 
+    ON alert_events (event_timestamp DESC, hostname, severity);
+
+-- 3.4. Chỉ mục lọc theo hãng thiết bị và thời gian
+CREATE INDEX IF NOT EXISTS idx_alerts_vendor_ts 
+    ON alert_events (vendor, event_timestamp DESC);
+
+
+-- ============================================================
+-- 4. BẢNG SỰ CỐ GỐC TƯƠNG QUAN (Module M6 - incidents)
+-- ============================================================
+-- Lưu vết các sự cố mạng sau khi chạy thuật toán gom nhóm và suy diễn nguyên nhân gốc (RCA)
+CREATE TABLE IF NOT EXISTS incidents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    incident_name VARCHAR(255) NOT NULL,
+    rule_key VARCHAR(100) NOT NULL,
+    hostname VARCHAR(255) NOT NULL,
+    root_cause_type VARCHAR(100) NOT NULL,
+    root_cause_alert_id UUID,
+    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    status VARCHAR(30) NOT NULL DEFAULT 'OPEN' 
+        CHECK (status IN ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED')),
+    first_seen TIMESTAMPTZ NOT NULL,
+    last_seen TIMESTAMPTZ NOT NULL,
+    event_count INTEGER NOT NULL DEFAULT 1 CHECK (event_count >= 1),
+    summary TEXT,
+    evidence JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================================
+-- 5. BẢNG LIÊN KẾT CẢNH BÁO - SỰ CỐ (incident_events)
+-- ============================================================
+-- Quan hệ nhiều-nhiều liên kết danh sách các cảnh báo thuộc về một sự cố gốc
+CREATE TABLE IF NOT EXISTS incident_events (
+    incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    alert_id UUID NOT NULL,
+    event_timestamp TIMESTAMPTZ NOT NULL,
+    relation_type VARCHAR(50) DEFAULT 'correlated',
+    matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+);
+
+-- ============================================================
+-- 6. HỆ THỐNG CHỈ MỤC CHO MODULE TƯƠNG QUAN (M6)
+-- ============================================================
+CREATE INDEX IF NOT EXISTS idx_incidents_status_last_seen 
+    ON incidents (status, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_host_last_seen 
+    ON incidents (hostname, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_severity 
+    ON incidents (severity, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incident_events_alert 
+    ON incident_events (alert_id, event_timestamp);
+
+
+-- ============================================================
+-- 7. CHÚ THÍCH TÀI LIỆU LƯỢC ĐỒ (Documentation Comments)
+-- ============================================================
+COMMENT ON TABLE alert_events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+COMMENT ON COLUMN alert_events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+COMMENT ON TABLE incidents IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+COMMENT ON COLUMN incidents.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+COMMENT ON TABLE incident_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+-- ============================================================
+-- 8. ĐỀ XUẤT CHÍNH SÁCH NÉN DỮ LIỆU & LƯU TRỮ (Chờ phê duyệt)
+-- ============================================================
+-- Trạng thái: ĐỀ XUẤT CHỜ DUYỆT (PROPOSED - PENDING FORMAL APPROVAL)
+-- Căn cứ: docs/N42-16_DESIGN.md, DATA_AND_API_DESIGN.md Mục 2
+--
+-- LƯU Ý BẢO MẬT & AN TOÀN DỮ LIỆU (Review N42-16 ngày 22/11/2026):
+-- Tuyệt đối KHÔNG kích hoạt tự động các lệnh nén và xóa retention trong quá trình khởi tạo (bootstrap) CSDL.
+-- Các câu lệnh dưới đây được lưu lại dưới dạng template tham chiếu để Quản trị viên hệ thống (DBA)
+-- kích hoạt bằng kịch bản di chuyển (migration script) sau khi đã có văn bản phê duyệt chính thức
+-- về thời hạn lưu trữ và thử nghiệm phục hồi dữ liệu thành công.
+--
+-- 8.1. Đề xuất bật tính năng nén TimescaleDB Native Compression cho hypertable alert_events:
+-- ALTER TABLE alert_events SET (
+--     timescaledb.compress,
+--     timescaledb.compress_segmentby = 'hostname, vendor',
+--     timescaledb.compress_orderby = 'event_timestamp DESC'
+-- );
+--
+-- 8.2. Đề xuất lập lịch chính sách nén tự động sau 7 ngày (7-day chunk compression):
+-- SELECT add_compression_policy('alert_events', INTERVAL '7 days', if_not_exists => TRUE);
+--
+-- 8.3. Đề xuất lập lịch chính sách lưu trữ (Data Retention Policy - Đề xuất 30 ngày Lab / 90 ngày Prod):
+-- SELECT add_retention_policy('alert_events', INTERVAL '30 days', if_not_exists => TRUE);
+
+CREATE EXTENSION
+CREATE EXTENSION
+CREATE TABLE
+(1,public,alert_events,f)
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+COMMENT
+COMMENT
+COMMENT
+COMMENT
+COMMENT
+NOTICE:  42710: extension "timescaledb" already exists, skipping
+LOCATION:  CreateExtension, extension.c:1925
+NOTICE:  42710: extension "pgcrypto" already exists, skipping
+LOCATION:  CreateExtension, extension.c:1925
+NOTICE:  42P07: relation "alert_events" already exists, skipping
+LOCATION:  transformCreateStmt, parse_utilcmd.c:207
+NOTICE:  TS110: table "alert_events" is already a hypertable, skipping
+LOCATION:  ts_hypertable_create_internal, hypertable.c:1503
+NOTICE:  42P07: relation "idx_alerts_ts_sev" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_alerts_host_ts" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_alerts_ts_host_sev" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_alerts_vendor_ts" already exists, skipping
+LOCATION:  index_create, index.c:884
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+SELECT version(); SELECT extversion FROM pg_extension WHERE extname='timescaledb';
+PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2.31.0
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+SELECT count(*) FROM information_schema.tables
+ WHERE table_schema='public' AND table_name IN ('alert_events','incidents','incident_events');
+SELECT hypertable_name, compression_enabled FROM timescaledb_information.hypertables
+ WHERE hypertable_name='alert_events';
+SELECT pg_get_constraintdef(oid) FROM pg_constraint
+ WHERE conrelid='alert_events'::regclass AND contype='p';
+SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname IN
+ ('idx_alerts_ts_sev','idx_alerts_host_ts','idx_alerts_ts_host_sev','idx_alerts_vendor_ts',
+  'idx_incidents_status_last_seen','idx_incidents_host_last_seen','idx_incidents_severity',
+  'idx_incident_events_alert');
+SELECT count(*) FROM timescaledb_information.jobs WHERE hypertable_name='alert_events';
+SELECT to_regclass('public.n42_fault_unique_id') IS NULL;
+
+3
+alert_events|f
+PRIMARY KEY (id, event_timestamp)
+8
+0
+t
+
+exit_code=0
+
+$ docker exec n42-16-recovery-0eb55c9b65f1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+
+--
+-- PostgreSQL database dump
+--
+
+\restrict jR5AINVmIizQ1Nw6tPObs5zheaScvmQMo2drTROERv7mQjbSCzs3yNH6f5fgEGc
+
+-- Dumped from database version 16.15
+-- Dumped by pg_dump version 16.15
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA public;
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS 'standard public schema';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: alert_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_events (
+    id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    timestamp_inferred boolean DEFAULT true,
+    source_ip character varying(45) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    facility smallint NOT NULL,
+    severity smallint NOT NULL,
+    vendor character varying(30) NOT NULL,
+    program character varying(100),
+    mnemonic character varying(100),
+    category character varying(50) DEFAULT 'unknown'::character varying,
+    message text NOT NULL,
+    raw_payload text NOT NULL,
+    parse_status character varying(20) DEFAULT 'parsed'::character varying,
+    parse_error character varying(50),
+    schema_version character varying(10) DEFAULT '1.0'::character varying,
+    CONSTRAINT alert_events_facility_check CHECK (((facility >= 0) AND (facility <= 23))),
+    CONSTRAINT alert_events_severity_check CHECK (((severity >= 0) AND (severity <= 7)))
+);
+
+
+--
+-- Name: TABLE alert_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alert_events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+
+
+--
+-- Name: COLUMN alert_events.event_timestamp; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.alert_events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+
+
+--
+-- Name: incident_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.incident_events (
+    incident_id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    relation_type character varying(50) DEFAULT 'correlated'::character varying,
+    matched_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+
+--
+-- Name: TABLE incident_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.incident_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+--
+-- Name: incidents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.incidents (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    incident_name character varying(255) NOT NULL,
+    rule_key character varying(100) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    root_cause_type character varying(100) NOT NULL,
+    root_cause_alert_id uuid,
+    severity smallint NOT NULL,
+    status character varying(30) DEFAULT 'OPEN'::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    event_count integer DEFAULT 1 NOT NULL,
+    summary text,
+    evidence jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT incidents_event_count_check CHECK ((event_count >= 1)),
+    CONSTRAINT incidents_severity_check CHECK (((severity >= 0) AND (severity <= 7))),
+    CONSTRAINT incidents_status_check CHECK (((status)::text = ANY ((ARRAY['OPEN'::character varying, 'INVESTIGATING'::character varying, 'RESOLVED'::character varying, 'CLOSED'::character varying])::text[])))
+);
+
+
+--
+-- Name: TABLE incidents; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.incidents IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+
+
+--
+-- Name: COLUMN incidents.root_cause_type; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.incidents.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+
+
+--
+-- Name: incidents incidents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.incidents
+    ADD CONSTRAINT incidents_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: alert_events pk_alert_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp);
+
+
+--
+-- Name: incident_events pk_incident_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.incident_events
+    ADD CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp);
+
+
+--
+-- Name: alert_events_event_timestamp_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX alert_events_event_timestamp_idx ON public.alert_events USING btree (event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_host_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_host_ts ON public.alert_events USING btree (hostname, event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_ts_host_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_host_sev ON public.alert_events USING btree (event_timestamp DESC, hostname, severity);
+
+
+--
+-- Name: idx_alerts_ts_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_sev ON public.alert_events USING btree (event_timestamp DESC, severity);
+
+
+--
+-- Name: idx_alerts_vendor_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_vendor_ts ON public.alert_events USING btree (vendor, event_timestamp DESC);
+
+
+--
+-- Name: idx_incident_events_alert; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incident_events_alert ON public.incident_events USING btree (alert_id, event_timestamp);
+
+
+--
+-- Name: idx_incidents_host_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_host_last_seen ON public.incidents USING btree (hostname, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_severity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_severity ON public.incidents USING btree (severity, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_status_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_status_last_seen ON public.incidents USING btree (status, last_seen DESC);
+
+
+--
+-- Name: incident_events incident_events_incident_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.incident_events
+    ADD CONSTRAINT incident_events_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incidents(id) ON DELETE CASCADE;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict jR5AINVmIizQ1Nw6tPObs5zheaScvmQMo2drTROERv7mQjbSCzs3yNH6f5fgEGc
+
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+-- ============================================================
+-- N4.2 - TELECOM ALERT CORRELATION SYSTEM
+-- Module M3/M4: TimescaleDB Schema Initialization
+-- Ticket: N42-16 (Phạm Tấn Thành - BE2)
+-- Căn cứ: docs/DECISIONS.md (D-02), docs/INTERFACES.md, DATA_AND_API_DESIGN.md
+-- ============================================================
+
+-- 1. Kích hoạt phần mở rộng TimescaleDB và Pgcrypto
+CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- Tạo database riêng cho SonarQube trên cùng PostgreSQL server (tránh cảnh báo Embedded H2)
+SELECT 'CREATE DATABASE sonarqube'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec
+
+-- ============================================================
+-- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - alert_events)
+-- ============================================================
+-- Khóa chính bắt buộc phải bao gồm cột phân vùng thời gian (event_timestamp) theo quy tắc của TimescaleDB
+CREATE TABLE IF NOT EXISTS alert_events (
+    id UUID NOT NULL,
+    event_timestamp TIMESTAMPTZ NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    timestamp_inferred BOOLEAN DEFAULT TRUE,
+    source_ip VARCHAR(45) NOT NULL,
+    hostname VARCHAR(255) NOT NULL,
+    facility SMALLINT NOT NULL CHECK (facility >= 0 AND facility <= 23),
+    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    vendor VARCHAR(30) NOT NULL,
+    program VARCHAR(100),
+    mnemonic VARCHAR(100),
+    category VARCHAR(50) DEFAULT 'unknown',
+    message TEXT NOT NULL,
+    raw_payload TEXT NOT NULL,
+    parse_status VARCHAR(20) DEFAULT 'parsed',
+    parse_error VARCHAR(50),
+    schema_version VARCHAR(10) DEFAULT '1.0',
+    CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp)
+);
+
+-- Khởi tạo Hypertable phân vùng theo chu kỳ 1 ngày (1 day chunks)
+-- Cột phân vùng là event_timestamp (chuẩn UTC) theo Quyết định D-02
+SELECT create_hypertable(
+    'alert_events',
+    'event_timestamp',
+    chunk_time_interval => INTERVAL '1 day',
+    if_not_exists => TRUE
+);
+
+-- ============================================================
+-- 3. HỆ THỐNG CHỈ MỤC B-TREE TỐI ƯU HÓA TRUY VẤN (alert_events)
+-- ============================================================
+-- 3.1. Chỉ mục lọc cảnh báo nguy cấp theo dòng thời gian (Jira DoD)
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev 
+    ON alert_events (event_timestamp DESC, severity);
+
+-- 3.2. Chỉ mục lọc lịch sử cảnh báo theo thiết bị (Jira DoD)
+CREATE INDEX IF NOT EXISTS idx_alerts_host_ts 
+    ON alert_events (hostname, event_timestamp DESC);
+
+-- 3.3. Chỉ mục đa thuộc tính kết hợp thời gian - thiết bị - mức nghiêm trọng (Quyết định D-02)
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_host_sev 
+    ON alert_events (event_timestamp DESC, hostname, severity);
+
+-- 3.4. Chỉ mục lọc theo hãng thiết bị và thời gian
+CREATE INDEX IF NOT EXISTS idx_alerts_vendor_ts 
+    ON alert_events (vendor, event_timestamp DESC);
+
+
+-- ============================================================
+-- 4. BẢNG SỰ CỐ GỐC TƯƠNG QUAN (Module M6 - incidents)
+-- ============================================================
+-- Lưu vết các sự cố mạng sau khi chạy thuật toán gom nhóm và suy diễn nguyên nhân gốc (RCA)
+CREATE TABLE IF NOT EXISTS incidents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    incident_name VARCHAR(255) NOT NULL,
+    rule_key VARCHAR(100) NOT NULL,
+    hostname VARCHAR(255) NOT NULL,
+    root_cause_type VARCHAR(100) NOT NULL,
+    root_cause_alert_id UUID,
+    severity SMALLINT NOT NULL CHECK (severity >= 0 AND severity <= 7),
+    status VARCHAR(30) NOT NULL DEFAULT 'OPEN' 
+        CHECK (status IN ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED')),
+    first_seen TIMESTAMPTZ NOT NULL,
+    last_seen TIMESTAMPTZ NOT NULL,
+    event_count INTEGER NOT NULL DEFAULT 1 CHECK (event_count >= 1),
+    summary TEXT,
+    evidence JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================================
+-- 5. BẢNG LIÊN KẾT CẢNH BÁO - SỰ CỐ (incident_events)
+-- ============================================================
+-- Quan hệ nhiều-nhiều liên kết danh sách các cảnh báo thuộc về một sự cố gốc
+CREATE TABLE IF NOT EXISTS incident_events (
+    incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    alert_id UUID NOT NULL,
+    event_timestamp TIMESTAMPTZ NOT NULL,
+    relation_type VARCHAR(50) DEFAULT 'correlated',
+    matched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp)
+);
+
+-- ============================================================
+-- 6. HỆ THỐNG CHỈ MỤC CHO MODULE TƯƠNG QUAN (M6)
+-- ============================================================
+CREATE INDEX IF NOT EXISTS idx_incidents_status_last_seen 
+    ON incidents (status, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_host_last_seen 
+    ON incidents (hostname, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_severity 
+    ON incidents (severity, last_seen DESC);
+
+CREATE INDEX IF NOT EXISTS idx_incident_events_alert 
+    ON incident_events (alert_id, event_timestamp);
+
+
+-- ============================================================
+-- 7. CHÚ THÍCH TÀI LIỆU LƯỢC ĐỒ (Documentation Comments)
+-- ============================================================
+COMMENT ON TABLE alert_events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+COMMENT ON COLUMN alert_events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+COMMENT ON TABLE incidents IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+COMMENT ON COLUMN incidents.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+COMMENT ON TABLE incident_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+-- ============================================================
+-- 8. ĐỀ XUẤT CHÍNH SÁCH NÉN DỮ LIỆU & LƯU TRỮ (Chờ phê duyệt)
+-- ============================================================
+-- Trạng thái: ĐỀ XUẤT CHỜ DUYỆT (PROPOSED - PENDING FORMAL APPROVAL)
+-- Căn cứ: docs/N42-16_DESIGN.md, DATA_AND_API_DESIGN.md Mục 2
+--
+-- LƯU Ý BẢO MẬT & AN TOÀN DỮ LIỆU (Review N42-16 ngày 22/11/2026):
+-- Tuyệt đối KHÔNG kích hoạt tự động các lệnh nén và xóa retention trong quá trình khởi tạo (bootstrap) CSDL.
+-- Các câu lệnh dưới đây được lưu lại dưới dạng template tham chiếu để Quản trị viên hệ thống (DBA)
+-- kích hoạt bằng kịch bản di chuyển (migration script) sau khi đã có văn bản phê duyệt chính thức
+-- về thời hạn lưu trữ và thử nghiệm phục hồi dữ liệu thành công.
+--
+-- 8.1. Đề xuất bật tính năng nén TimescaleDB Native Compression cho hypertable alert_events:
+-- ALTER TABLE alert_events SET (
+--     timescaledb.compress,
+--     timescaledb.compress_segmentby = 'hostname, vendor',
+--     timescaledb.compress_orderby = 'event_timestamp DESC'
+-- );
+--
+-- 8.2. Đề xuất lập lịch chính sách nén tự động sau 7 ngày (7-day chunk compression):
+-- SELECT add_compression_policy('alert_events', INTERVAL '7 days', if_not_exists => TRUE);
+--
+-- 8.3. Đề xuất lập lịch chính sách lưu trữ (Data Retention Policy - Đề xuất 30 ngày Lab / 90 ngày Prod):
+-- SELECT add_retention_policy('alert_events', INTERVAL '30 days', if_not_exists => TRUE);
+
+CREATE EXTENSION
+CREATE EXTENSION
+CREATE TABLE
+(1,public,alert_events,f)
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+COMMENT
+COMMENT
+COMMENT
+COMMENT
+COMMENT
+NOTICE:  42710: extension "timescaledb" already exists, skipping
+LOCATION:  CreateExtension, extension.c:1925
+NOTICE:  42710: extension "pgcrypto" already exists, skipping
+LOCATION:  CreateExtension, extension.c:1925
+NOTICE:  42P07: relation "alert_events" already exists, skipping
+LOCATION:  transformCreateStmt, parse_utilcmd.c:207
+NOTICE:  TS110: table "alert_events" is already a hypertable, skipping
+LOCATION:  ts_hypertable_create_internal, hypertable.c:1503
+NOTICE:  42P07: relation "idx_alerts_ts_sev" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_alerts_host_ts" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_alerts_ts_host_sev" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_alerts_vendor_ts" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "incidents" already exists, skipping
+LOCATION:  transformCreateStmt, parse_utilcmd.c:207
+NOTICE:  42P07: relation "incident_events" already exists, skipping
+LOCATION:  transformCreateStmt, parse_utilcmd.c:207
+NOTICE:  42P07: relation "idx_incidents_status_last_seen" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_incidents_host_last_seen" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_incidents_severity" already exists, skipping
+LOCATION:  index_create, index.c:884
+NOTICE:  42P07: relation "idx_incident_events_alert" already exists, skipping
+LOCATION:  index_create, index.c:884
+
+exit_code=0
+
+$ docker exec n42-16-recovery-0eb55c9b65f1 pg_dump -U postgres -d n42_recovery --schema-only --schema=public --no-owner --no-privileges
+
+--
+-- PostgreSQL database dump
+--
+
+\restrict Lauhg6n5Mr63AFWxIp7xA8QcKe7CGrkz7J2vd3cwOWtZjSOgdSnahyjO0NHpdtG
+
+-- Dumped from database version 16.15
+-- Dumped by pg_dump version 16.15
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA public;
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS 'standard public schema';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: alert_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_events (
+    id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    timestamp_inferred boolean DEFAULT true,
+    source_ip character varying(45) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    facility smallint NOT NULL,
+    severity smallint NOT NULL,
+    vendor character varying(30) NOT NULL,
+    program character varying(100),
+    mnemonic character varying(100),
+    category character varying(50) DEFAULT 'unknown'::character varying,
+    message text NOT NULL,
+    raw_payload text NOT NULL,
+    parse_status character varying(20) DEFAULT 'parsed'::character varying,
+    parse_error character varying(50),
+    schema_version character varying(10) DEFAULT '1.0'::character varying,
+    CONSTRAINT alert_events_facility_check CHECK (((facility >= 0) AND (facility <= 23))),
+    CONSTRAINT alert_events_severity_check CHECK (((severity >= 0) AND (severity <= 7)))
+);
+
+
+--
+-- Name: TABLE alert_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.alert_events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+
+
+--
+-- Name: COLUMN alert_events.event_timestamp; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.alert_events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+
+
+--
+-- Name: incident_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.incident_events (
+    incident_id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    event_timestamp timestamp with time zone NOT NULL,
+    relation_type character varying(50) DEFAULT 'correlated'::character varying,
+    matched_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+
+--
+-- Name: TABLE incident_events; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.incident_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+
+
+--
+-- Name: incidents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.incidents (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    incident_name character varying(255) NOT NULL,
+    rule_key character varying(100) NOT NULL,
+    hostname character varying(255) NOT NULL,
+    root_cause_type character varying(100) NOT NULL,
+    root_cause_alert_id uuid,
+    severity smallint NOT NULL,
+    status character varying(30) DEFAULT 'OPEN'::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    event_count integer DEFAULT 1 NOT NULL,
+    summary text,
+    evidence jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT incidents_event_count_check CHECK ((event_count >= 1)),
+    CONSTRAINT incidents_severity_check CHECK (((severity >= 0) AND (severity <= 7))),
+    CONSTRAINT incidents_status_check CHECK (((status)::text = ANY ((ARRAY['OPEN'::character varying, 'INVESTIGATING'::character varying, 'RESOLVED'::character varying, 'CLOSED'::character varying])::text[])))
+);
+
+
+--
+-- Name: TABLE incidents; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.incidents IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+
+
+--
+-- Name: COLUMN incidents.root_cause_type; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.incidents.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+
+
+--
+-- Name: incidents incidents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.incidents
+    ADD CONSTRAINT incidents_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: alert_events pk_alert_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_events
+    ADD CONSTRAINT pk_alert_events PRIMARY KEY (id, event_timestamp);
+
+
+--
+-- Name: incident_events pk_incident_events; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.incident_events
+    ADD CONSTRAINT pk_incident_events PRIMARY KEY (incident_id, alert_id, event_timestamp);
+
+
+--
+-- Name: alert_events_event_timestamp_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX alert_events_event_timestamp_idx ON public.alert_events USING btree (event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_host_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_host_ts ON public.alert_events USING btree (hostname, event_timestamp DESC);
+
+
+--
+-- Name: idx_alerts_ts_host_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_host_sev ON public.alert_events USING btree (event_timestamp DESC, hostname, severity);
+
+
+--
+-- Name: idx_alerts_ts_sev; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_ts_sev ON public.alert_events USING btree (event_timestamp DESC, severity);
+
+
+--
+-- Name: idx_alerts_vendor_ts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_alerts_vendor_ts ON public.alert_events USING btree (vendor, event_timestamp DESC);
+
+
+--
+-- Name: idx_incident_events_alert; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incident_events_alert ON public.incident_events USING btree (alert_id, event_timestamp);
+
+
+--
+-- Name: idx_incidents_host_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_host_last_seen ON public.incidents USING btree (hostname, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_severity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_severity ON public.incidents USING btree (severity, last_seen DESC);
+
+
+--
+-- Name: idx_incidents_status_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_incidents_status_last_seen ON public.incidents USING btree (status, last_seen DESC);
+
+
+--
+-- Name: incident_events incident_events_incident_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.incident_events
+    ADD CONSTRAINT incident_events_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incidents(id) ON DELETE CASCADE;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict Lauhg6n5Mr63AFWxIp7xA8QcKe7CGrkz7J2vd3cwOWtZjSOgdSnahyjO0NHpdtG
+
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO alert_events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,3,'cisco','T1','synthetic');
+
+INSERT 0 1
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO alert_events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,3,'cisco','T1','synthetic');
+
+ERROR:  23505: duplicate key value violates unique constraint "1_pk_alert_events"
+DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) already exists.
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  1_pk_alert_events
+LOCATION:  _bt_check_unique, nbtinsert.c:666
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO alert_events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,8,'cisco','T1','synthetic');
+
+ERROR:  23514: new row for relation "_hyper_1_1_chunk" violates check constraint "alert_events_severity_check"
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 16, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+CONSTRAINT NAME:  alert_events_severity_check
+LOCATION:  ExecConstraints, execMain.c:2109
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO alert_events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+ '2026-11-29T01:00:01Z',NULL,'lab-router',16,3,'cisco','T1','synthetic');
+
+ERROR:  23502: null value in column "source_ip" of relation "_hyper_1_1_chunk" violates not-null constraint
+DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, null, lab-router, 16, 3, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_1_chunk
+COLUMN NAME:  source_ip
+LOCATION:  ExecConstraints, execMain.c:2057
+
+exit_code=3
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+INSERT INTO alert_events
+ (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+ VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-30T01:00:00Z',
+ '2026-11-30T01:00:01Z','192.0.2.10','lab-router',16,3,'cisco','T2','synthetic');
+
+INSERT 0 1
+
+exit_code=0
+
+$ docker exec -i n42-16-recovery-0eb55c9b65f1 psql -X -U postgres -d n42_recovery -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -A -t
+
+SELECT count(*) FROM alert_events WHERE id='11111111-1111-4111-8111-111111111111';
+SELECT count(*) FROM alert_events WHERE id='11111111-1111-4111-8111-111111111111'
+ AND event_timestamp='2026-11-29T01:00:00Z';
+SELECT count(*) FROM alert_events WHERE id='11111111-1111-4111-8111-111111111111'
+ AND event_timestamp='2026-12-01T01:00:00Z';
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM alert_events
+ WHERE id='11111111-1111-4111-8111-111111111111' AND event_timestamp='2026-11-29T01:00:00Z';
+
+2
+1
+0
+Index Scan using _hyper_1_1_chunk_idx_alerts_ts_host_sev on _hyper_1_1_chunk  (cost=0.14..2.36 rows=1 width=1571) (actual time=0.009..0.009 rows=1 loops=1)
+  Index Cond: (event_timestamp = '2026-11-29 01:00:00+00'::timestamp with time zone)
+  Filter: (id = '11111111-1111-4111-8111-111111111111'::uuid)
+  Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=36
+Planning Time: 0.519 ms
+Execution Time: 0.021 ms
+
+exit_code=0
+
+$ docker logs n42-16-recovery-0eb55c9b65f1
+
+The files belonging to this database system will be owned by user "postgres".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "en_US.utf8".
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are disabled.
+
+fixing permissions on existing directory /var/lib/postgresql/data ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default max_connections ... 100
+selecting default shared_buffers ... 128MB
+selecting default time zone ... UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/data -l logfile start
+
+waiting for server to start....2026-11-30 07:38:07.923 UTC [49] LOG:  starting PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-30 07:38:07.931 UTC [49] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-30 07:38:07.932 UTC [52] LOG:  database system was shut down at 2026-11-30 07:38:07 UTC
+2026-11-30 07:38:07.935 UTC [49] LOG:  database system is ready to accept connections
+2026-11-30 07:38:07.936 UTC [55] LOG:  TimescaleDB background worker launcher connected to shared catalogs
+ done
+server started
+CREATE DATABASE
+
+
+/usr/local/bin/docker-entrypoint.sh: sourcing /docker-entrypoint-initdb.d/000_install_timescaledb.sh
+CREATE EXTENSION
+CREATE EXTENSION
+2026-11-30 07:38:08.483 UTC [79] ERROR:  background worker "TimescaleDB Background Worker Scheduler for database 1" trying to connect to template database, exiting
+CREATE EXTENSION
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/001_timescaledb_tune.sh
+shared_buffers = 1950MB
+effective_cache_size = 5852MB
+maintenance_work_mem = 998896kB
+work_mem = 3901kB
+timescaledb.max_background_workers = 16
+max_worker_processes = 35
+max_parallel_workers_per_gather = 8
+max_parallel_workers = 16
+wal_buffers = 16MB
+min_wal_size = 512MB
+default_statistics_target = 100
+random_page_cost = 1.1
+checkpoint_completion_target = 0.9
+max_locks_per_transaction = 128
+autovacuum_max_workers = 10
+autovacuum_naptime = 10
+default_toast_compression = lz4
+jit = off
+effective_io_concurrency = 256
+timescaledb.last_tuned = '2026-11-30T07:38:08Z'
+timescaledb.last_tuned_version = '0.19.0'
+
+waiting for server to shut down....2026-11-30 07:38:08.698 UTC [49] LOG:  received fast shutdown request
+2026-11-30 07:38:08.698 UTC [49] LOG:  aborting any active transactions
+2026-11-30 07:38:08.698 UTC [95] FATAL:  terminating background worker "Job History Log Retention Policy [3]" due to administrator command
+2026-11-30 07:38:08.698 UTC [95] CONTEXT:  SQL statement "DELETE FROM _timescaledb_internal.bgw_job_stat_history
+	  WHERE execution_start < now() - (config->>'drop_after')::interval"
+	PL/pgSQL function _timescaledb_functions.policy_job_stat_history_retention(integer,jsonb) line 4 at SQL statement
+2026-11-30 07:38:08.698 UTC [82] FATAL:  terminating background worker "TimescaleDB Background Worker Scheduler" due to administrator command
+2026-11-30 07:38:08.698 UTC [67] FATAL:  terminating background worker "TimescaleDB Background Worker Scheduler" due to administrator command
+2026-11-30 07:38:08.698 UTC [55] FATAL:  terminating background worker "TimescaleDB Background Worker Launcher" due to administrator command
+2026-11-30 07:38:08.701 UTC [49] LOG:  background worker "Job History Log Retention Policy [3]" (PID 95) exited with exit code 1
+2026-11-30 07:38:08.701 UTC [49] LOG:  background worker "TimescaleDB Background Worker Launcher" (PID 55) exited with exit code 1
+2026-11-30 07:38:08.701 UTC [49] LOG:  background worker "logical replication launcher" (PID 56) exited with exit code 1
+2026-11-30 07:38:08.702 UTC [49] LOG:  background worker "TimescaleDB Background Worker Scheduler" (PID 67) exited with exit code 1
+2026-11-30 07:38:08.702 UTC [49] LOG:  background worker "TimescaleDB Background Worker Scheduler" (PID 82) exited with exit code 1
+....2026-11-30 07:38:13.262 UTC [71] FATAL:  terminating background worker "Telemetry Reporter [1]" due to administrator command
+2026-11-30 07:38:13.263 UTC [49] LOG:  background worker "Telemetry Reporter [1]" (PID 71) exited with exit code 1
+2026-11-30 07:38:13.702 UTC [50] LOG:  shutting down
+2026-11-30 07:38:13.702 UTC [50] LOG:  checkpoint starting: shutdown immediate
+.2026-11-30 07:38:13.710 UTC [50] LOG:  checkpoint complete: wrote 1759 buffers (10.7%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.007 s, sync=0.001 s, total=0.008 s; sync files=758, longest=0.001 s, average=0.000 s; distance=9863 kB, estimate=9863 kB; lsn=0/1E944F8, redo lsn=0/1E944F8
+2026-11-30 07:38:13.715 UTC [49] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+********************************************************************************
+WARNING: POSTGRES_HOST_AUTH_METHOD has been set to "trust". This will allow
+         anyone with access to the Postgres port to access your database without
+         a password, even if POSTGRES_PASSWORD is set. See PostgreSQL
+         documentation about "trust":
+         https://www.postgresql.org/docs/current/auth-trust.html
+         In Docker's default configuration, this is effectively any other
+         container on the same system.
+
+         It is not recommended to use POSTGRES_HOST_AUTH_METHOD=trust. Replace
+         it with "-e POSTGRES_PASSWORD=password" instead to set a password in
+         "docker run".
+********************************************************************************
+sh: locale: not found
+2026-11-30 07:38:07.535 UTC [43] WARNING:  no usable system locales were found
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+[37;1mUsing postgresql.conf at this path:
+[0m/var/lib/postgresql/data/postgresql.conf
+
+[37;1mWriting backup to:
+[0m/tmp/timescaledb_tune.backup202611300738
+
+[37;1mRecommendations based on 7.62 GB of available memory and 16 CPUs for PostgreSQL 16
+[0m[37;1mSaving changes to: /var/lib/postgresql/data/postgresql.conf
+[0m[37;1mRestart PostgreSQL to apply the modified configuration
+[0m2026-11-30 07:38:13.852 UTC [1] LOG:  starting PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-30 07:38:13.852 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-30 07:38:13.852 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-30 07:38:13.863 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-30 07:38:13.864 UTC [130] LOG:  database system was shut down at 2026-11-30 07:38:13 UTC
+2026-11-30 07:38:13.876 UTC [1] LOG:  database system is ready to accept connections
+2026-11-30 07:38:13.877 UTC [133] LOG:  TimescaleDB background worker launcher connected to shared catalogs
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "source_ip" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "hostname" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "vendor" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "program" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "mnemonic" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "category" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "parse_status" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "parse_error" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.075 UTC [150] WARNING:  column type "character varying" used for "schema_version" does not follow best practices
+2026-11-30 07:38:15.075 UTC [150] HINT:  Use datatype TEXT instead.
+2026-11-30 07:38:15.082 UTC [150] ERROR:  cannot create a unique index without the column "event_timestamp" (used in partitioning)
+2026-11-30 07:38:15.082 UTC [150] HINT:  If you're creating a hypertable on a table with a primary key, ensure the partitioning column is part of the primary or composite key.
+2026-11-30 07:38:15.082 UTC [150] STATEMENT:  CREATE UNIQUE INDEX n42_fault_unique_id ON alert_events (id);
+2026-11-30 07:38:16.357 UTC [213] ERROR:  duplicate key value violates unique constraint "1_pk_alert_events"
+2026-11-30 07:38:16.357 UTC [213] DETAIL:  Key (id, event_timestamp)=(11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00) already exists.
+2026-11-30 07:38:16.357 UTC [213] STATEMENT:  INSERT INTO alert_events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,3,'cisco','T1','synthetic');
+2026-11-30 07:38:16.464 UTC [220] ERROR:  new row for relation "_hyper_1_1_chunk" violates check constraint "alert_events_severity_check"
+2026-11-30 07:38:16.464 UTC [220] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, 192.0.2.10, lab-router, 16, 8, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 07:38:16.464 UTC [220] STATEMENT:  INSERT INTO alert_events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,8,'cisco','T1','synthetic');
+2026-11-30 07:38:16.562 UTC [227] ERROR:  null value in column "source_ip" of relation "_hyper_1_1_chunk" violates not-null constraint
+2026-11-30 07:38:16.562 UTC [227] DETAIL:  Failing row contains (11111111-1111-4111-8111-111111111111, 2026-11-29 01:00:00+00, 2026-11-29 01:00:01+00, t, null, lab-router, 16, 3, cisco, null, null, unknown, T1, synthetic, parsed, null, 1.0).
+2026-11-30 07:38:16.562 UTC [227] STATEMENT:  INSERT INTO alert_events
+	 (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
+	 VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
+	 '2026-11-29T01:00:01Z',NULL,'lab-router',16,3,'cisco','T1','synthetic');
+
+exit_code=0
+
+$ docker rm -f -v n42-16-recovery-0eb55c9b65f1
+
+n42-16-recovery-0eb55c9b65f1
+
+exit_code=0

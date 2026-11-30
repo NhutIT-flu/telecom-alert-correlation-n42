@@ -1,0 +1,24 @@
+{
+  "started_at": "2026-11-30T07:38:06.694593+00:00",
+  "base_commit": "cd7a575f5cf68be27b41608c54228fe6d006040d",
+  "working_tree": "?? docs/evidence/N42-16/\n?? tests/test_database_recovery.py\n?? tools/verify_n42_16_recovery.py\n",
+  "image": "timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731",
+  "container": "n42-16-recovery-0eb55c9b65f1",
+  "case": "N42-16-DDL-RECOVERY-01",
+  "result": "PASS",
+  "docker/init-db.sql_sha256": "6b43f54e8d34d4f0dab4f6fd575829e6101ed7475085c9c3b098fef908899040",
+  "tools/verify_n42_16_recovery.py_sha256": "e82371b5045775d6a4e47e00d53f2c9bd711c1e24b8035f868e6d754972693c2",
+  "database_versions": "PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit\n2.31.0",
+  "checks": [
+    "partial_failure",
+    "reapply_original",
+    "schema_and_indexes",
+    "idempotent_schema",
+    "duplicate_rejected",
+    "severity_rejected",
+    "null_rejected",
+    "locator",
+    "explain"
+  ],
+  "finished_at": "2026-11-30T07:38:17.101753+00:00"
+}

@@ -454,8 +454,8 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     Thực hiện theo yêu cầu rà soát N42-16 ngày 22/11/2026:
     - Chứng minh truy vấn định vị theo cặp locator (id, event_timestamp) sử dụng trực tiếp
       chỉ mục khóa chính pk_alert_events (Point lookup đạt độ phức tạp O(log N)).
-    - Chứng minh truy vấn định vị theo đơn id (GET /api/v1/events/{id}) vẫn tận dụng B-tree index
-      của leading column trong khóa chính composite mà không cần quét toàn bảng (Full Table Scan).
+    - Truy vấn chẩn đoán theo đơn id dùng leading column của B-tree index trong fixture SQLite,
+      nhưng không phải locator API duy nhất vì cùng id có thể xuất hiện ở nhiều thời điểm.
     - Chứng minh tính xác định (deterministic reconciliation): lấy đúng duy nhất 1 bản ghi mục tiêu.
     """
     # 1. Chuẩn bị 10 bản ghi sự kiện với timestamp khác nhau
@@ -509,8 +509,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     assert row[1] == target_ts
     assert "Interface GigabitEthernet0/0/4 changed state to down" in row[2]
 
-    # 3. Kiểm chứng Truy vấn với Single ID Locator: (id)
-    # Kịch bản API: GET /api/v1/events/{id}
+    # 3. Truy vấn chẩn đoán chỉ theo id; API chi tiết bắt buộc kèm event_timestamp.
     explain_single = memory_db.execute(
         """
         EXPLAIN QUERY PLAN

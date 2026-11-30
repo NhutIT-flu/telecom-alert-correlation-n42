@@ -5,6 +5,7 @@
 - **Kỹ sư phụ trách:** Phạm Tấn Thành (Backend Engineer 2 - BE2).
 - **Thẻ Jira:** [N42-16](https://nhutp2945-1793259952237.atlassian.net/browse/N42-16).
 - **Truy vết yêu cầu:** FR-06 (Lưu trữ và lập chỉ mục chuỗi thời gian), AC-07 (Khởi tạo database tự động qua Docker Compose), TC-DB-001..004 (Đặc tả kiểm thử CSDL).
+- **Bổ sung review 30/11/2026:** ca cục bộ N42-16-DDL-RECOVERY-01; thiết kế và evidence tại mục 5.3. Không thay đổi DDL/schema đã review.
 - **Tài liệu căn cứ:** [TDD](TECHNICAL_DESIGN_DOCUMENT.md), [Thiết kế dữ liệu và API](DATA_AND_API_DESIGN.md), [Kiến trúc hệ thống](ARCHITECTURE_DESIGN.md), [Quyết định kỹ thuật](DECISIONS.md) (D-02, D-05).
 
 ---
@@ -54,7 +55,7 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 1. **Ràng buộc bất biến của kiến trúc TimescaleDB (Invariance Rule):**
    - Theo Quyết định **D-02**, bảng `alert_events` bắt buộc phải là một Hypertable phân vùng theo thời gian thực của sự kiện (`event_timestamp`) với chu kỳ chunk 1 ngày (`INTERVAL '1 day'`).
    - Theo đặc tả động cơ TimescaleDB / PostgreSQL: Mọi ràng buộc `PRIMARY KEY` hoặc `UNIQUE` trên một Hypertable **bắt buộc phải bao gồm cột phân vùng thời gian** (`partitioning column`).
-   - Nếu áp dụng khóa chính `(id, received_at)` trong khi phân vùng theo `event_timestamp`, TimescaleDB sẽ từ chối tạo Hypertable với lỗi: `ERROR: cannot create a unique index without the column "event_timestamp" (used in partitioning)`. Do đó, `PRIMARY KEY (id, event_timestamp)` là phương án kỹ thuật hợp lệ duy nhất.
+   - Nếu áp dụng khóa chính `(id, received_at)` mà không chứa `event_timestamp`, TimescaleDB sẽ từ chối tạo Hypertable với lỗi: `ERROR: cannot create a unique index without the column "event_timestamp" (used in partitioning)`. Cặp `(id, event_timestamp)` là lựa chọn hiện hành; không khẳng định mọi tổ hợp khóa khác đều không hợp lệ.
 
 2. **Ý nghĩa nghiệp vụ viễn thông & Phân tích nguyên nhân gốc (RCA M6):**
    - Cảnh báo mạng viễn thông gắn liền với thời điểm vật lý xuất hiện sự cố trên phần cứng (`event_timestamp`). Đây là mốc thời gian khách quan để xác định chuỗi nhân quả (causality) giữa các cảnh báo (ví dụ Router báo Link Down lúc $T_0$, kéo theo hàng loạt BGP Neighbor Down tại $T_0 + 50ms$).
@@ -190,3 +191,9 @@ Toàn bộ các tiêu chí kiểm thử đã được tự động hóa tại [`
   ```
 
 
+
+### 5.3. Khôi phục khi áp DDL lỗi (review 30/11/2026)
+
+Ca bổ sung N42-16-DDL-RECOVERY-01 dùng container riêng, tiêm unique index thiếu partition key trước khi tạo incidents, xác nhận partial schema rồi tái áp dụng DDL gốc. Kiểm tra schema, constraints, locator và lần áp thứ hai không làm đổi schema.
+
+Xem [quy trình và evidence thực](evidence/N42-16/recovery-20261130/README.md), [runner](../tools/verify_n42_16_recovery.py) và [test opt-in](../tests/test_database_recovery.py). Run 30/11/2026 PASS trên PostgreSQL 16.15 / TimescaleDB 2.31.0; test tổng 13 passed khi bật cờ Docker. SHA nền và hash working-tree được ghi rõ; không thay bằng SHA commit chưa tồn tại. Không sử dụng n42-db hoặc volume lab dùng chung.
