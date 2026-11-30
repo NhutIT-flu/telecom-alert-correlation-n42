@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from app.models.alert_event import AlertEvent, CiscoAlertEvent
 from app.models.raw_event import RawEvent
 from app.services.cisco_parser import CiscoNormalizer, parse_cisco_syslog
 
@@ -55,6 +56,14 @@ def test_mentor_ios_xr_down_and_up_samples():
 
     ev_down = parse_cisco_syslog(raw_down, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
     ev_up = parse_cisco_syslog(raw_up, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
+
+    assert isinstance(ev_down, CiscoAlertEvent)
+    assert isinstance(ev_down, AlertEvent)
+    base_event = ev_down.to_alert_event()
+    assert type(base_event) is AlertEvent
+    assert base_event.facility is None
+    assert base_event.severity is None
+    assert base_event.mnemonic == "PKT_INFRA-LINK-3-UPDOWN"
 
     assert ev_down.parse_status == "parsed"
     assert ev_down.parse_error is None

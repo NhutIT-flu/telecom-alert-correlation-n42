@@ -21,9 +21,11 @@
 
 ---
 
-## 2. Mở rộng tương thích ngược trên `AlertEvent`
+## 2. Mô hình `CiscoAlertEvent(AlertEvent)` tương thích ngược với DDL
 
-Để phục vụ `N42-23` và đồng bộ hướng DTO `N42-62` mà không phá vỡ code/test `N42-15`, `app/models/alert_event.py` bổ sung các trường tùy chọn (có giá trị mặc định) và cho phép `facility`/`severity` là `None` khi bản tin nguồn không có `<PRI>`:
+Để giữ nguyên 17 trường chuẩn của `AlertEvent` khớp 100% với bảng `events` trong `docker/init-db.sql` (`N42-16` `test_model_parity_with_ddl`) mà vẫn cung cấp đầy đủ thông tin bóc tách Cisco (`N42-23`), `app/models/alert_event.py`:
+- Giữ `AlertEvent` đúng 17 trường của bảng `events` (chỉ cập nhật `facility`/`severity` thành `Optional[int]` tương thích với `N42-16` khi thiếu `<PRI>`, và bổ sung giá trị `"partial"` cho `parse_status`).
+- Bổ sung lớp con `CiscoAlertEvent(AlertEvent)` (kế thừa toàn bộ validator của `AlertEvent`, tương thích `isinstance(..., AlertEvent)` và có `.to_alert_event()`) với các trường mở rộng:
 
 | Trường                | Kiểu                                            | Ý nghĩa                                                                                               |
 | --------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
