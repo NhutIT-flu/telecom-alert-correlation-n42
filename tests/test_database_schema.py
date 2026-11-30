@@ -39,9 +39,9 @@ def memory_db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys = ON;")
 
-    # Bảng alert_events (tương thích SQLite syntax)
+    # Bảng events (tương thích SQLite syntax)
     conn.execute("""
-        CREATE TABLE alert_events (
+        CREATE TABLE events (
             id TEXT NOT NULL,
             event_timestamp TEXT NOT NULL,
             received_at TEXT NOT NULL,
@@ -63,9 +63,9 @@ def memory_db() -> sqlite3.Connection:
         );
         """)
 
-    # Bảng incidents (M6)
+    # Bảng alerts (M6)
     conn.execute("""
-        CREATE TABLE incidents (
+        CREATE TABLE alerts (
             id TEXT PRIMARY KEY,
             incident_name TEXT NOT NULL,
             rule_key TEXT NOT NULL,
@@ -85,10 +85,10 @@ def memory_db() -> sqlite3.Connection:
         );
         """)
 
-    # Bảng incident_events (liên kết nhiều-nhiều với CASCADE)
+    # Bảng alert_events (liên kết nhiều-nhiều với CASCADE)
     conn.execute("""
-        CREATE TABLE incident_events (
-            incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        CREATE TABLE alert_events (
+            incident_id TEXT NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
             alert_id TEXT NOT NULL,
             event_timestamp TEXT NOT NULL,
             relation_type TEXT DEFAULT 'correlated',
@@ -98,14 +98,14 @@ def memory_db() -> sqlite3.Connection:
         """)
 
     # Chỉ mục B-tree
-    conn.execute("CREATE INDEX idx_alerts_ts_sev ON alert_events (event_timestamp DESC, severity);")
-    conn.execute("CREATE INDEX idx_alerts_host_ts ON alert_events (hostname, event_timestamp DESC);")
-    conn.execute("CREATE INDEX idx_alerts_ts_host_sev ON alert_events (event_timestamp DESC, hostname, severity);")
-    conn.execute("CREATE INDEX idx_alerts_vendor_ts ON alert_events (vendor, event_timestamp DESC);")
-    conn.execute("CREATE INDEX idx_incidents_status_last_seen ON incidents (status, last_seen DESC);")
-    conn.execute("CREATE INDEX idx_incidents_host_last_seen ON incidents (hostname, last_seen DESC);")
-    conn.execute("CREATE INDEX idx_incidents_severity ON incidents (severity, last_seen DESC);")
-    conn.execute("CREATE INDEX idx_incident_events_alert ON incident_events (alert_id, event_timestamp);")
+    conn.execute("CREATE INDEX idx_alerts_ts_sev ON events (event_timestamp DESC, severity);")
+    conn.execute("CREATE INDEX idx_alerts_host_ts ON events (hostname, event_timestamp DESC);")
+    conn.execute("CREATE INDEX idx_alerts_ts_host_sev ON events (event_timestamp DESC, hostname, severity);")
+    conn.execute("CREATE INDEX idx_alerts_vendor_ts ON events (vendor, event_timestamp DESC);")
+    conn.execute("CREATE INDEX idx_incidents_status_last_seen ON alerts (status, last_seen DESC);")
+    conn.execute("CREATE INDEX idx_incidents_host_last_seen ON alerts (hostname, last_seen DESC);")
+    conn.execute("CREATE INDEX idx_incidents_severity ON alerts (severity, last_seen DESC);")
+    conn.execute("CREATE INDEX idx_incident_events_alert ON alert_events (alert_id, event_timestamp);")
 
     conn.commit()
     yield conn
@@ -129,10 +129,12 @@ def test_timescaledb_extension_and_sonarqube(init_db_sql: str) -> None:
     assert re.search(r"CREATE\s+DATABASE\s+sonarqube", init_db_sql, re.IGNORECASE)
 
 
-def test_alert_events_table_definition(init_db_sql: str) -> None:
-    """Xác nhận bảng alert_events có đầy đủ các trường và khóa chính composite."""
+def test_events_table_definition(init_db_sql: str) -> None:
+    """Xác nhận bảng events có đầy đủ các trường và khóa chính composite."""
     # Kiểm tra khai báo bảng
-    assert re.search(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+alert_events", init_db_sql, re.IGNORECASE)
+    assert re.search(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+events", init_db_sql, re.IGNORECASE)
+    tables = re.findall(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)", init_db_sql, re.IGNORECASE)
+    assert tables == ["events", "alerts", "alert_events"]
 
     # Kiểm tra các trường bắt buộc
     expected_columns = [
@@ -156,7 +158,7 @@ def test_alert_events_table_definition(init_db_sql: str) -> None:
     ]
     for col in expected_columns:
         col_name = col.split()[0]
-        assert re.search(rf"\b{col_name}\b", init_db_sql, re.IGNORECASE), f"Thiếu cột {col_name} trong alert_events"
+        assert re.search(rf"\b{col_name}\b", init_db_sql, re.IGNORECASE), f"Thiếu cột {col_name} trong events"
 
     # Kiểm tra khóa chính composite bắt buộc của TimescaleDB
     assert re.search(
@@ -169,7 +171,7 @@ def test_alert_events_table_definition(init_db_sql: str) -> None:
 def test_hypertable_creation_call(init_db_sql: str) -> None:
     """Xác nhận kịch bản gọi hàm create_hypertable với chu kỳ phân vùng 1 ngày (Quyết định D-02)."""
     hypertable_pattern = (
-        r"SELECT\s+create_hypertable\s*\(\s*'alert_events'\s*,\s*'event_timestamp'\s*,"
+        r"SELECT\s+create_hypertable\s*\(\s*'events'\s*,\s*'event_timestamp'\s*,"
         r"\s*chunk_time_interval\s*=>\s*INTERVAL\s*'1 day'\s*,\s*if_not_exists\s*=>\s*TRUE\s*\);"
     )
     assert re.search(hypertable_pattern, init_db_sql, re.IGNORECASE)
@@ -222,7 +224,7 @@ def test_model_parity_with_ddl() -> None:
     for field in model_fields:
         assert re.search(
             rf"\b{field}\b", ddl_content, re.IGNORECASE
-        ), f"Trường model '{field}' không xuất hiện trong DDL alert_events"
+        ), f"Trường model '{field}' không xuất hiện trong DDL events"
 
 
 # ==============================================================================
@@ -241,7 +243,7 @@ def test_tc_db_001_primary_key_uniqueness(memory_db: sqlite3.Connection) -> None
     # Insert lần 1 thành công
     memory_db.execute(
         """
-        INSERT INTO alert_events (
+        INSERT INTO events (
             id, event_timestamp, received_at, source_ip, hostname,
             facility, severity, vendor, message, raw_payload
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -254,7 +256,7 @@ def test_tc_db_001_primary_key_uniqueness(memory_db: sqlite3.Connection) -> None
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -264,7 +266,7 @@ def test_tc_db_001_primary_key_uniqueness(memory_db: sqlite3.Connection) -> None
         memory_db.commit()
 
     # Kiểm tra chỉ 1 bản ghi tồn tại
-    cur = memory_db.execute("SELECT COUNT(*) FROM alert_events WHERE id = ?;", (event_id,))
+    cur = memory_db.execute("SELECT COUNT(*) FROM events WHERE id = ?;", (event_id,))
     count = cur.fetchone()[0]
     assert count == 1
 
@@ -281,7 +283,7 @@ def test_tc_db_002_not_null_constraints(memory_db: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
@@ -293,7 +295,7 @@ def test_tc_db_002_not_null_constraints(memory_db: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -305,7 +307,7 @@ def test_tc_db_002_not_null_constraints(memory_db: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?);
@@ -326,7 +328,7 @@ def test_tc_db_003_check_constraints_and_indexes(memory_db: sqlite3.Connection) 
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, ?, -1, 3, 'cisco', 'Msg', 'Raw');
@@ -338,7 +340,7 @@ def test_tc_db_003_check_constraints_and_indexes(memory_db: sqlite3.Connection) 
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, ?, 24, 3, 'cisco', 'Msg', 'Raw');
@@ -350,7 +352,7 @@ def test_tc_db_003_check_constraints_and_indexes(memory_db: sqlite3.Connection) 
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, ?, 16, 8, 'cisco', 'Msg', 'Raw');
@@ -362,7 +364,7 @@ def test_tc_db_003_check_constraints_and_indexes(memory_db: sqlite3.Connection) 
     with pytest.raises(sqlite3.IntegrityError):
         memory_db.execute(
             """
-            INSERT INTO incidents (
+            INSERT INTO alerts (
                 id, incident_name, rule_key, hostname, root_cause_type,
                 severity, status, first_seen, last_seen
             ) VALUES (?, 'Test Inc', 'RULE_1', 'r-core-01', 'LINK_FLAP', 2, 'INVALID_STATUS', ?, ?);
@@ -373,7 +375,7 @@ def test_tc_db_003_check_constraints_and_indexes(memory_db: sqlite3.Connection) 
     # 5. Kiểm tra Query Plan sử dụng B-tree index
     explain_cursor = memory_db.execute("""
         EXPLAIN QUERY PLAN
-        SELECT * FROM alert_events
+        SELECT * FROM events
         WHERE hostname = 'r-core-01'
         ORDER BY event_timestamp DESC;
         """)
@@ -385,8 +387,8 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
     """TC-DB-004: Kiểm tra tính toàn vẹn tham chiếu và cơ chế Cascade khi xóa Incident.
 
     Kỳ vọng:
-      1. Xóa Incident khỏi bảng incidents thì các liên kết trong incident_events tự động bị xóa (CASCADE).
-      2. Các bản ghi sự kiện trong alert_events vẫn tồn tại nguyên vẹn.
+      1. Xóa Incident khỏi bảng alerts thì các liên kết trong alert_events tự động bị xóa (CASCADE).
+      2. Các bản ghi sự kiện trong events vẫn tồn tại nguyên vẹn.
     """
     incident_id = str(uuid.uuid4())
     ts = datetime.now(timezone.utc).isoformat()
@@ -394,7 +396,7 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
     # 1. Tạo 1 Incident
     memory_db.execute(
         """
-        INSERT INTO incidents (
+        INSERT INTO alerts (
             id, incident_name, rule_key, hostname, root_cause_type,
             severity, status, first_seen, last_seen, event_count
         ) VALUES (?, 'Link Flap Storm', 'RULE_LINK_FLAP_01', 'r-agg-02', 'LINK_FLAP', 1, 'OPEN', ?, ?, 5);
@@ -402,7 +404,7 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
         (incident_id, ts, ts),
     )
 
-    # 2. Tạo 5 cảnh báo trong alert_events và liên kết vào incident_events
+    # 2. Tạo 5 cảnh báo trong events và liên kết vào alert_events
     alert_ids = []
     for i in range(5):
         a_id = str(uuid.uuid4())
@@ -410,7 +412,7 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
         # Chèn alert
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, ?, 'r-agg-02', 16, 3, 'cisco', ?, ?);
@@ -420,7 +422,7 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
         # Chèn link
         memory_db.execute(
             """
-            INSERT INTO incident_events (incident_id, alert_id, event_timestamp)
+            INSERT INTO alert_events (incident_id, alert_id, event_timestamp)
             VALUES (?, ?, ?);
             """,
             (incident_id, a_id, ts),
@@ -429,23 +431,23 @@ def test_tc_db_004_cascade_referential_integrity(memory_db: sqlite3.Connection) 
     memory_db.commit()
 
     # Xác nhận trước khi xóa
-    cur = memory_db.execute("SELECT COUNT(*) FROM incident_events WHERE incident_id = ?;", (incident_id,))
+    cur = memory_db.execute("SELECT COUNT(*) FROM alert_events WHERE incident_id = ?;", (incident_id,))
     assert cur.fetchone()[0] == 5
 
-    cur = memory_db.execute("SELECT COUNT(*) FROM alert_events WHERE hostname = 'r-agg-02';")
+    cur = memory_db.execute("SELECT COUNT(*) FROM events WHERE hostname = 'r-agg-02';")
     assert cur.fetchone()[0] == 5
 
     # 3. Xóa Incident
-    memory_db.execute("DELETE FROM incidents WHERE id = ?;", (incident_id,))
+    memory_db.execute("DELETE FROM alerts WHERE id = ?;", (incident_id,))
     memory_db.commit()
 
-    # 4. Xác nhận CASCADE: incident_events bị xóa hết
-    cur = memory_db.execute("SELECT COUNT(*) FROM incident_events WHERE incident_id = ?;", (incident_id,))
-    assert cur.fetchone()[0] == 0, "Bản ghi liên kết trong incident_events chưa bị xóa CASCADE"
+    # 4. Xác nhận CASCADE: alert_events bị xóa hết
+    cur = memory_db.execute("SELECT COUNT(*) FROM alert_events WHERE incident_id = ?;", (incident_id,))
+    assert cur.fetchone()[0] == 0, "Bản ghi liên kết trong alert_events chưa bị xóa CASCADE"
 
-    # 5. Xác nhận alert_events gốc vẫn còn nguyên
-    cur = memory_db.execute("SELECT COUNT(*) FROM alert_events WHERE hostname = 'r-agg-02';")
-    assert cur.fetchone()[0] == 5, "Sự kiện cảnh báo gốc trong alert_events bị mất sau khi xóa incident"
+    # 5. Xác nhận events gốc vẫn còn nguyên
+    cur = memory_db.execute("SELECT COUNT(*) FROM events WHERE hostname = 'r-agg-02';")
+    assert cur.fetchone()[0] == 5, "Sự kiện cảnh báo gốc trong events bị mất sau khi xóa incident"
 
 
 def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> None:
@@ -467,7 +469,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
         rec_time = datetime.fromtimestamp(base_time + i * 60 + 2, timezone.utc).isoformat()
         memory_db.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (?, ?, ?, '192.0.2.10', 'router-core-vnpt-01', 16, 3, 'cisco', ?, ?);
@@ -485,22 +487,22 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     explain_full = memory_db.execute(
         """
         EXPLAIN QUERY PLAN
-        SELECT * FROM alert_events
+        SELECT * FROM events
         WHERE id = ? AND event_timestamp = ?;
         """,
         (target_id, target_ts),
     ).fetchall()
     plan_full_text = " ".join(str(row) for row in explain_full)
-    # Chứng minh sử dụng khóa chính composite (PostgreSQL: pk_alert_events, SQLite: sqlite_autoindex_alert_events_1)
+    # Chứng minh sử dụng khóa chính composite (PostgreSQL: pk_alert_events, SQLite: sqlite_autoindex_events_1)
     assert (
-        "pk_alert_events" in plan_full_text or "sqlite_autoindex_alert_events" in plan_full_text
+        "pk_alert_events" in plan_full_text or "sqlite_autoindex_events" in plan_full_text
     ) and "SCAN TABLE" not in plan_full_text, (
         f"Truy vấn locator (id, event_timestamp) không dùng index: {plan_full_text}"
     )
 
     # Đối soát dữ liệu thực tế
     cur = memory_db.execute(
-        "SELECT id, event_timestamp, message FROM alert_events WHERE id = ? AND event_timestamp = ?;",
+        "SELECT id, event_timestamp, message FROM events WHERE id = ? AND event_timestamp = ?;",
         (target_id, target_ts),
     )
     row = cur.fetchone()
@@ -513,7 +515,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     explain_single = memory_db.execute(
         """
         EXPLAIN QUERY PLAN
-        SELECT * FROM alert_events
+        SELECT * FROM events
         WHERE id = ?;
         """,
         (target_id,),
@@ -522,12 +524,12 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     # Vì id là cột đứng đầu (leading column) của pk_alert_events (id, event_timestamp),
     # query engine vẫn dùng index pk_alert_events thay vì SCAN TABLE!
     assert (
-        "pk_alert_events" in plan_single_text or "sqlite_autoindex_alert_events" in plan_single_text
+        "pk_alert_events" in plan_single_text or "sqlite_autoindex_events" in plan_single_text
     ) and "SCAN TABLE" not in plan_single_text, (
         f"Truy vấn single id không dùng index leading column: {plan_single_text}"
     )
 
-    cur = memory_db.execute("SELECT id, event_timestamp FROM alert_events WHERE id = ?;", (target_id,))
+    cur = memory_db.execute("SELECT id, event_timestamp FROM events WHERE id = ?;", (target_id,))
     single_rows = cur.fetchall()
     assert len(single_rows) == 1, f"Kỳ vọng 1 bản ghi duy nhất, nhận được {len(single_rows)}"
     assert single_rows[0][0] == target_id
@@ -535,7 +537,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     # 4. Kiểm chứng trường hợp Negative: ID đúng nhưng sai event_timestamp
     wrong_ts = datetime.fromtimestamp(base_time + 9999, timezone.utc).isoformat()
     cur = memory_db.execute(
-        "SELECT id FROM alert_events WHERE id = ? AND event_timestamp = ?;",
+        "SELECT id FROM events WHERE id = ? AND event_timestamp = ?;",
         (target_id, wrong_ts),
     )
     assert cur.fetchone() is None, "Truy vấn sai timestamp không được trả về dữ liệu"
@@ -549,7 +551,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
 
     memory_db.execute(
         """
-        INSERT INTO alert_events (
+        INSERT INTO events (
             id, event_timestamp, received_at, source_ip, hostname,
             facility, severity, vendor, message, raw_payload
         ) VALUES (?, ?, ?, '192.0.2.10', 'router-core-vnpt-01', 16, 3, 'cisco', 'Event at T1', '<131>T1');
@@ -558,7 +560,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
     )
     memory_db.execute(
         """
-        INSERT INTO alert_events (
+        INSERT INTO events (
             id, event_timestamp, received_at, source_ip, hostname,
             facility, severity, vendor, message, raw_payload
         ) VALUES (?, ?, ?, '192.0.2.10', 'router-core-vnpt-01', 16, 3, 'cisco', 'Event at T2', '<131>T2');
@@ -569,7 +571,7 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
 
     # Truy vấn chỉ theo đơn id -> trả về 2 bản ghi (không phân định được duy nhất 1 sự kiện)
     rows_by_id_only = memory_db.execute(
-        "SELECT id, event_timestamp, message FROM alert_events WHERE id = ?;",
+        "SELECT id, event_timestamp, message FROM events WHERE id = ?;",
         (shared_id,),
     ).fetchall()
     assert (
@@ -578,14 +580,14 @@ def test_tc_db_005_record_locator_and_explain(memory_db: sqlite3.Connection) -> 
 
     # Truy vấn theo cặp khóa chuẩn (id, event_timestamp) -> trả về chính xác 1 bản ghi duy nhất
     row_t1 = memory_db.execute(
-        "SELECT id, event_timestamp, message FROM alert_events WHERE id = ? AND event_timestamp = ?;",
+        "SELECT id, event_timestamp, message FROM events WHERE id = ? AND event_timestamp = ?;",
         (shared_id, ts_1),
     ).fetchall()
     assert len(row_t1) == 1
     assert row_t1[0][2] == "Event at T1"
 
     row_t2 = memory_db.execute(
-        "SELECT id, event_timestamp, message FROM alert_events WHERE id = ? AND event_timestamp = ?;",
+        "SELECT id, event_timestamp, message FROM events WHERE id = ? AND event_timestamp = ?;",
         (shared_id, ts_2),
     ).fetchall()
     assert len(row_t2) == 1

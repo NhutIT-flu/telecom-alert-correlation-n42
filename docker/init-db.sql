@@ -14,10 +14,10 @@ SELECT 'CREATE DATABASE sonarqube'
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec
 
 -- ============================================================
--- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - alert_events)
+-- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - events)
 -- ============================================================
 -- Khóa chính bắt buộc phải bao gồm cột phân vùng thời gian (event_timestamp) theo quy tắc của TimescaleDB
-CREATE TABLE IF NOT EXISTS alert_events (
+CREATE TABLE IF NOT EXISTS events (
     id UUID NOT NULL,
     event_timestamp TIMESTAMPTZ NOT NULL,
     received_at TIMESTAMPTZ NOT NULL,
@@ -41,37 +41,37 @@ CREATE TABLE IF NOT EXISTS alert_events (
 -- Khởi tạo Hypertable phân vùng theo chu kỳ 1 ngày (1 day chunks)
 -- Cột phân vùng là event_timestamp (chuẩn UTC) theo Quyết định D-02
 SELECT create_hypertable(
-    'alert_events',
+    'events',
     'event_timestamp',
     chunk_time_interval => INTERVAL '1 day',
     if_not_exists => TRUE
 );
 
 -- ============================================================
--- 3. HỆ THỐNG CHỈ MỤC B-TREE TỐI ƯU HÓA TRUY VẤN (alert_events)
+-- 3. HỆ THỐNG CHỈ MỤC B-TREE TỐI ƯU HÓA TRUY VẤN (events)
 -- ============================================================
 -- 3.1. Chỉ mục lọc cảnh báo nguy cấp theo dòng thời gian (Jira DoD)
 CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev 
-    ON alert_events (event_timestamp DESC, severity);
+    ON events (event_timestamp DESC, severity);
 
 -- 3.2. Chỉ mục lọc lịch sử cảnh báo theo thiết bị (Jira DoD)
 CREATE INDEX IF NOT EXISTS idx_alerts_host_ts 
-    ON alert_events (hostname, event_timestamp DESC);
+    ON events (hostname, event_timestamp DESC);
 
 -- 3.3. Chỉ mục đa thuộc tính kết hợp thời gian - thiết bị - mức nghiêm trọng (Quyết định D-02)
 CREATE INDEX IF NOT EXISTS idx_alerts_ts_host_sev 
-    ON alert_events (event_timestamp DESC, hostname, severity);
+    ON events (event_timestamp DESC, hostname, severity);
 
 -- 3.4. Chỉ mục lọc theo hãng thiết bị và thời gian
 CREATE INDEX IF NOT EXISTS idx_alerts_vendor_ts 
-    ON alert_events (vendor, event_timestamp DESC);
+    ON events (vendor, event_timestamp DESC);
 
 
 -- ============================================================
--- 4. BẢNG SỰ CỐ GỐC TƯƠNG QUAN (Module M6 - incidents)
+-- 4. BẢNG SỰ CỐ GỐC TƯƠNG QUAN (Module M6 - alerts)
 -- ============================================================
 -- Lưu vết các sự cố mạng sau khi chạy thuật toán gom nhóm và suy diễn nguyên nhân gốc (RCA)
-CREATE TABLE IF NOT EXISTS incidents (
+CREATE TABLE IF NOT EXISTS alerts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     incident_name VARCHAR(255) NOT NULL,
     rule_key VARCHAR(100) NOT NULL,
@@ -91,11 +91,11 @@ CREATE TABLE IF NOT EXISTS incidents (
 );
 
 -- ============================================================
--- 5. BẢNG LIÊN KẾT CẢNH BÁO - SỰ CỐ (incident_events)
+-- 5. BẢNG LIÊN KẾT CẢNH BÁO - SỰ CỐ (alert_events)
 -- ============================================================
 -- Quan hệ nhiều-nhiều liên kết danh sách các cảnh báo thuộc về một sự cố gốc
-CREATE TABLE IF NOT EXISTS incident_events (
-    incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS alert_events (
+    incident_id UUID NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
     alert_id UUID NOT NULL,
     event_timestamp TIMESTAMPTZ NOT NULL,
     relation_type VARCHAR(50) DEFAULT 'correlated',
@@ -107,26 +107,26 @@ CREATE TABLE IF NOT EXISTS incident_events (
 -- 6. HỆ THỐNG CHỈ MỤC CHO MODULE TƯƠNG QUAN (M6)
 -- ============================================================
 CREATE INDEX IF NOT EXISTS idx_incidents_status_last_seen 
-    ON incidents (status, last_seen DESC);
+    ON alerts (status, last_seen DESC);
 
 CREATE INDEX IF NOT EXISTS idx_incidents_host_last_seen 
-    ON incidents (hostname, last_seen DESC);
+    ON alerts (hostname, last_seen DESC);
 
 CREATE INDEX IF NOT EXISTS idx_incidents_severity 
-    ON incidents (severity, last_seen DESC);
+    ON alerts (severity, last_seen DESC);
 
 CREATE INDEX IF NOT EXISTS idx_incident_events_alert 
-    ON incident_events (alert_id, event_timestamp);
+    ON alert_events (alert_id, event_timestamp);
 
 
 -- ============================================================
 -- 7. CHÚ THÍCH TÀI LIỆU LƯỢC ĐỒ (Documentation Comments)
 -- ============================================================
-COMMENT ON TABLE alert_events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
-COMMENT ON COLUMN alert_events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
-COMMENT ON TABLE incidents IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
-COMMENT ON COLUMN incidents.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
-COMMENT ON TABLE incident_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
+COMMENT ON TABLE events IS 'Bảng Hypertable lưu trữ chuỗi thời gian các sự kiện cảnh báo viễn thông đã chuẩn hóa';
+COMMENT ON COLUMN events.event_timestamp IS 'Thời điểm xảy ra sự kiện theo log (Khóa phân vùng TimescaleDB)';
+COMMENT ON TABLE alerts IS 'Bảng lưu trữ sự cố mạng viễn thông được gom nhóm bởi Module M6';
+COMMENT ON COLUMN alerts.root_cause_type IS 'Loại nguyên nhân gốc (ví dụ: LINK_FLAP, POWER_FAILURE, BGP_DOWN, SYN_FLOOD)';
+COMMENT ON TABLE alert_events IS 'Bảng liên kết các cảnh báo thành phần cấu thành một sự cố gốc';
 
 
 -- ============================================================
@@ -141,15 +141,15 @@ COMMENT ON TABLE incident_events IS 'Bảng liên kết các cảnh báo thành 
 -- kích hoạt bằng kịch bản di chuyển (migration script) sau khi đã có văn bản phê duyệt chính thức
 -- về thời hạn lưu trữ và thử nghiệm phục hồi dữ liệu thành công.
 --
--- 8.1. Đề xuất bật tính năng nén TimescaleDB Native Compression cho hypertable alert_events:
--- ALTER TABLE alert_events SET (
+-- 8.1. Đề xuất bật tính năng nén TimescaleDB Native Compression cho hypertable events:
+-- ALTER TABLE events SET (
 --     timescaledb.compress,
 --     timescaledb.compress_segmentby = 'hostname, vendor',
 --     timescaledb.compress_orderby = 'event_timestamp DESC'
 -- );
 --
 -- 8.2. Đề xuất lập lịch chính sách nén tự động sau 7 ngày (7-day chunk compression):
--- SELECT add_compression_policy('alert_events', INTERVAL '7 days', if_not_exists => TRUE);
+-- SELECT add_compression_policy('events', INTERVAL '7 days', if_not_exists => TRUE);
 --
 -- 8.3. Đề xuất lập lịch chính sách lưu trữ (Data Retention Policy - Đề xuất 30 ngày Lab / 90 ngày Prod):
--- SELECT add_retention_policy('alert_events', INTERVAL '30 days', if_not_exists => TRUE);
+-- SELECT add_retention_policy('events', INTERVAL '30 days', if_not_exists => TRUE);

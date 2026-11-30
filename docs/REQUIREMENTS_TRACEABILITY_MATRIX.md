@@ -111,7 +111,7 @@ Local FR15/AC05 → TC-RUL012: startup dùng loader thật, valid→state catalo
 
 ## Implementation amendment N42-16 — 13/11/2026 (Cập nhật xử lý Review 22/11/2026)
 
-Local FR-06/AC-07 → TC-DB-001–005: Đã hoàn thiện thiết kế DDL TimescaleDB (`docker/init-db.sql`), thiết lập Hypertable phân vùng theo `event_timestamp` với chunk interval 1 ngày (`INTERVAL '1 day'`) theo Quyết định D-02. Hoàn thiện hệ thống chỉ mục B-tree (`idx_alerts_ts_sev`, `idx_alerts_host_ts`, `idx_alerts_ts_host_sev`, `idx_alerts_vendor_ts`), lược đồ sự cố M6 (`incidents`, `incident_events` với `ON DELETE CASCADE`), đề xuất chính sách Compression (7 ngày) và Retention (30 ngày Lab / 90 ngày Prod) tại `docs/N42-16_DESIGN.md`.
+Local FR-06/AC-07 → TC-DB-001–005: DDL TimescaleDB (`docker/init-db.sql`) dùng bảng sự kiện `events`, cảnh báo `alerts`, bảng nối `alert_events` sau đổi tên 30/11/2026; giữ phân vùng `event_timestamp`, chunk 1 ngày, index và `ON DELETE CASCADE` hiện hành. Chi tiết tại `docs/N42-16_DESIGN.md`. Các tên trong EXPLAIN cũ bên dưới là bằng chứng lịch sử trước đổi tên.
 
 Đã xử lý toàn bộ 4 nội dung theo yêu cầu rà soát (Request Changes) của Technical Lead:
 1. **Gỡ bỏ Retention & Compression khỏi bootstrap:** Toàn bộ lệnh `add_retention_policy` và `add_compression_policy` đã được chuyển thành comment tài liệu mẫu trong `docker/init-db.sql`, đảm bảo DB bootstrap không tự ý kích hoạt tác vụ xóa dữ liệu.
@@ -139,3 +139,6 @@ Run 30/11/2026: PASS, PostgreSQL 16.15 / TimescaleDB 2.31.0; bộ test gồm 12 
 [Evidence và phạm vi khôi phục](evidence/N42-16/recovery-20261130/README.md) có SHA nền thực, hash DDL/runner và transcript.
 Đây là khôi phục bootstrap bằng tái áp dụng script trên lab sạch/dở dang, không chứng minh backup/restore production hay hoàn thành toàn TC-INT-003.
 
+### Đổi tên bảng N42-16 ngày 30/11/2026
+
+Chủ task xác nhận đổi ba tên thành `events`/`alerts`/`alert_events`. FR-06/AC-07, TC-DB-001..005 giữ UUID và locator cũ. Ca cục bộ N42-16-DDL-RECOVERY-01 mở rộng kiểm chứng script rename trên DB có dữ liệu: giữ OID/số dòng/hypertable/FK/CASCADE, chạy lại no-op, mixed names bị từ chối và bootstrap sau rename không đổi schema. [Thiết kế và hướng dẫn chuyển đổi](N42-16_DESIGN.md#6-đổi-tên-bảng-ngày-30112026). Không suy ra các thay đổi ID, field hoặc bỏ phân vùng theo toàn bộ proposal BE3 đã được duyệt.

@@ -13,10 +13,10 @@
 ## 1. Phạm vi kỹ thuật
 
 Thiết kế kiến trúc cơ sở dữ liệu chuỗi thời gian (Time-Series Database) cho Hệ thống thu thập và phân tích cảnh báo mạng viễn thông N4.2:
-1. Định nghĩa lược đồ bảng dữ liệu sự kiện chuẩn hóa `alert_events` tương thích 100% với model Pydantic v2 `AlertEvent` (đã hoàn thành ở N42-15).
+1. Định nghĩa lược đồ bảng dữ liệu sự kiện chuẩn hóa `events` tương thích 100% với model Pydantic v2 `AlertEvent` (đã hoàn thành ở N42-15).
 2. Thiết lập Hypertable TimescaleDB với khóa phân vùng thời gian `event_timestamp` và chu kỳ phân đoạn chunk 1 ngày (`INTERVAL '1 day'`) theo Quyết định D-02.
 3. Thiết kế hệ thống chỉ mục B-tree đa chiều tối ưu hóa cho các truy vấn thời gian thực và tổng hợp thống kê.
-4. Thiết kế lược đồ bảng sự cố gốc `incidents` và bảng quan hệ liên kết `incident_events` phục vụ Module tương quan M6.
+4. Thiết kế lược đồ bảng sự cố gốc `alerts` và bảng quan hệ liên kết `alert_events` phục vụ Module tương quan M6.
 5. Soạn thảo đề xuất định lượng về chính sách Nén dữ liệu (Native Compression) và chính sách Lưu trữ (Retention Policy) phù hợp với tải trọng 1.000 msg/s.
 
 ---
@@ -25,7 +25,7 @@ Thiết kế kiến trúc cơ sở dữ liệu chuỗi thời gian (Time-Series 
 
 Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sql`](../docker/init-db.sql):
 
-### 2.1. Bảng `alert_events` (Hypertable)
+### 2.1. Bảng `events` (Hypertable)
 - Lưu trữ toàn bộ các bản tin cảnh báo viễn thông sau khi chuẩn hóa bởi Module M2.
 - **Quy tắc TimescaleDB:** Khóa chính bắt buộc phải là khóa composite chứa cột phân vùng thời gian `(id, event_timestamp)`.
 
@@ -53,7 +53,7 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 Để giải quyết dứt điểm phản biện review về việc sử dụng `(id, event_timestamp)` thay vì `id + received_at`:
 
 1. **Ràng buộc bất biến của kiến trúc TimescaleDB (Invariance Rule):**
-   - Theo Quyết định **D-02**, bảng `alert_events` bắt buộc phải là một Hypertable phân vùng theo thời gian thực của sự kiện (`event_timestamp`) với chu kỳ chunk 1 ngày (`INTERVAL '1 day'`).
+   - Theo Quyết định **D-02**, bảng `events` bắt buộc phải là một Hypertable phân vùng theo thời gian thực của sự kiện (`event_timestamp`) với chu kỳ chunk 1 ngày (`INTERVAL '1 day'`).
    - Theo đặc tả động cơ TimescaleDB / PostgreSQL: Mọi ràng buộc `PRIMARY KEY` hoặc `UNIQUE` trên một Hypertable **bắt buộc phải bao gồm cột phân vùng thời gian** (`partitioning column`).
    - Nếu áp dụng khóa chính `(id, received_at)` mà không chứa `event_timestamp`, TimescaleDB sẽ từ chối tạo Hypertable với lỗi: `ERROR: cannot create a unique index without the column "event_timestamp" (used in partitioning)`. Cặp `(id, event_timestamp)` là lựa chọn hiện hành; không khẳng định mọi tổ hợp khóa khác đều không hợp lệ.
 
@@ -66,13 +66,13 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
    - **Lý do bắt buộc cặp `(id, event_timestamp)` cho API lấy 1 sự kiện:** Vì khóa chính tổ hợp `PRIMARY KEY (id, event_timestamp)` cho phép tồn tại nhiều bản ghi cùng `id` nhưng khác `event_timestamp` (thuộc các chunk khác nhau), truy vấn chỉ theo `id` đơn lẻ không đảm bảo tính duy nhất. Endpoint `GET /api/v1/events/{id}` bắt buộc đi kèm `event_timestamp` (`GET /api/v1/events/{id}?event_timestamp={ts}`) để định vị chính xác 1 bản ghi duy nhất.
    - **Hiệu năng Chunk Pruning:** Với cặp `(id, event_timestamp)`, TimescaleDB loại bỏ toàn bộ các chunk không liên quan, định tuyến thẳng tới 1 chunk duy nhất và thực hiện `Index Scan using pk_alert_events`.
 
-### 2.2. Bảng `incidents` (Module M6)
+### 2.2. Bảng `alerts` (Module M6)
 - Lưu vết các sự cố mạng sau khi chạy thuật toán tương quan gom nhóm và phân tích nguyên nhân gốc (RCA).
 - Bao gồm các trường: `id`, `incident_name`, `rule_key`, `hostname`, `root_cause_type`, `root_cause_alert_id`, `severity` (0-7), `status` (`OPEN`, `INVESTIGATING`, `RESOLVED`, `CLOSED`), `first_seen`, `last_seen`, `event_count`, `summary`, `evidence` (JSONB).
 
-### 2.3. Bảng `incident_events` (Liên kết Sự cố - Cảnh báo)
+### 2.3. Bảng `alert_events` (Liên kết Sự cố - Cảnh báo)
 - Quan hệ nhiều-nhiều liên kết các cảnh báo thành phần cấu thành một sự cố gốc:
-  - `incident_id UUID REFERENCES incidents(id) ON DELETE CASCADE`
+  - `incident_id UUID REFERENCES alerts(id) ON DELETE CASCADE`
   - `alert_id UUID NOT NULL`
   - `event_timestamp TIMESTAMPTZ NOT NULL`
   - Khóa chính composite: `PRIMARY KEY (incident_id, alert_id, event_timestamp)`.
@@ -92,8 +92,8 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 4. **`idx_alerts_vendor_ts` `(vendor, event_timestamp DESC)`**:
    - Phục vụ báo cáo phân tích tỷ trọng cảnh báo theo nhà sản xuất (Cisco, Huawei, Fortinet).
 5. **Chỉ mục sự cố M6**:
-   - `idx_incidents_status_last_seen ON incidents (status, last_seen DESC)`: Phục vụ hiển thị bảng sự cố đang hoạt động (Active Incidents).
-   - `idx_incidents_host_last_seen ON incidents (hostname, last_seen DESC)`: Phục vụ tra cứu sự cố theo thiết bị mạng.
+   - `idx_incidents_status_last_seen ON alerts (status, last_seen DESC)`: Phục vụ hiển thị bảng sự cố đang hoạt động (Active Incidents).
+   - `idx_incidents_host_last_seen ON alerts (hostname, last_seen DESC)`: Phục vụ tra cứu sự cố theo thiết bị mạng.
 
 ---
 
@@ -118,12 +118,12 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 - **Cấu hình mẫu tham chiếu:**
   ```sql
   -- Lệnh áp dụng thủ công khi đưa vào vận hành:
-  -- ALTER TABLE alert_events SET (
+  -- ALTER TABLE events SET (
   --     timescaledb.compress,
   --     timescaledb.compress_segmentby = 'hostname, vendor',
   --     timescaledb.compress_orderby = 'event_timestamp DESC'
   -- );
-  -- SELECT add_compression_policy('alert_events', INTERVAL '7 days', if_not_exists => TRUE);
+  -- SELECT add_compression_policy('events', INTERVAL '7 days', if_not_exists => TRUE);
   ```
 - **Lợi ích dự kiến:**
   - Dữ liệu trong vòng 7 ngày gần nhất (**Hot Data**) được giữ nguyên ở dạng không nén, đảm bảo hiệu năng ghi $\ge 1.000\text{ msg/s}$ và truy vấn thời gian thực có độ trễ thấp nhất.
@@ -135,7 +135,7 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 - **Cấu hình mẫu tham chiếu:**
   ```sql
   -- Lệnh áp dụng thủ công khi đưa vào vận hành:
-  -- SELECT add_retention_policy('alert_events', INTERVAL '30 days', if_not_exists => TRUE);
+  -- SELECT add_retention_policy('events', INTERVAL '30 days', if_not_exists => TRUE);
   ```
 - **Lưu ý an toàn:**
   - Tuyệt đối không tự động kích hoạt `add_retention_policy` khi bootstrap container để tránh việc background worker tự động drop chunk dữ liệu lab/test.
@@ -149,8 +149,8 @@ Toàn bộ các tiêu chí kiểm thử đã được tự động hóa tại [`
 
 1. **TC-DB-001 (Primary Key Integrity):** Xác thực khóa chính composite `(id, event_timestamp)` ngăn chặn trùng lặp dữ liệu theo đúng yêu cầu phân vùng của TimescaleDB Hypertable.
 2. **TC-DB-002 (NOT NULL Constraints):** Xác thực bắt buộc đối với các trường trọng yếu (`event_timestamp`, `received_at`, `source_ip`, `hostname`, `facility`, `severity`, `vendor`, `message`, `raw_payload`).
-3. **TC-DB-003 (CHECK Constraints & Index Query Plan):** Kiểm chứng giá trị biên của `facility` (0–23), `severity` (0–7), `incidents.status` ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED'); EXPLAIN QUERY PLAN chứng minh query engine sử dụng B-tree index `idx_alerts_host_ts`.
-4. **TC-DB-004 (Referential Integrity & Cascade):** Kiểm chứng xóa Incident sẽ kích hoạt `ON DELETE CASCADE` dọn dẹp quan hệ trong `incident_events` mà vẫn bảo toàn 100% các bản ghi sự kiện gốc trong `alert_events`.
+3. **TC-DB-003 (CHECK Constraints & Index Query Plan):** Kiểm chứng giá trị biên của `facility` (0–23), `severity` (0–7), `alerts.status` ('OPEN', 'INVESTIGATING', 'RESOLVED', 'CLOSED'); EXPLAIN QUERY PLAN chứng minh query engine sử dụng B-tree index `idx_alerts_host_ts`.
+4. **TC-DB-004 (Referential Integrity & Cascade):** Kiểm chứng xóa Incident sẽ kích hoạt `ON DELETE CASCADE` dọn dẹp quan hệ trong `alert_events` mà vẫn bảo toàn 100% các bản ghi sự kiện gốc trong `events`.
 5. **TC-DB-005 (Record Locator & EXPLAIN Query Plan):** Kiểm chứng toàn diện chiến lược định vị bản ghi:
    - Kiểm chứng ca **cùng `id`, khác `event_timestamp`** (`T1`, `T2`): DB cho phép cả 2 bản ghi tồn tại; truy vấn đơn `id` trả về 2 bản ghi; truy vấn theo cặp khóa chuẩn `(id, event_timestamp)` trả về chính xác 1 bản ghi duy nhất.
    - `EXPLAIN QUERY PLAN` chứng minh truy vấn dùng index `pk_alert_events`, không dùng `SCAN TABLE`.
@@ -158,7 +158,7 @@ Toàn bộ các tiêu chí kiểm thử đã được tự động hóa tại [`
 7. **Model Parity:** Kiểm chứng 100% khớp trường giữa Pydantic model `AlertEvent` và cấu trúc DDL PostgreSQL.
 8. **Bảo mật & Chất lượng mã nguồn:** Quét `tools/check_sensitive.py` không rò rỉ credential hay IP thật; Flake8 & Black đạt chuẩn PEP 8.
 
-### 5.2. Bằng chứng Nghiệm thu thực tế trên TimescaleDB Lab sạch (Docker)
+### 5.2. Bằng chứng lịch sử trước đổi tên bảng (run 27/11/2026)
 
 - **Môi trường kiểm chứng:** Container `n42-db` dựng mới hoàn toàn từ volume sạch (`docker compose down -v` $\rightarrow$ `docker compose up -d db`), image `timescale/timescaledb:latest-pg16`.
 - **Phiên bản CSDL:** `PostgreSQL 16.15 on x86_64-pc-linux-musl` + Extension **`timescaledb 2.31.0`**.
@@ -192,8 +192,19 @@ Toàn bộ các tiêu chí kiểm thử đã được tự động hóa tại [`
 
 
 
-### 5.3. Khôi phục khi áp DDL lỗi (review 30/11/2026)
+### 5.3. Khôi phục DDL và chuyển đổi tên bảng (30/11/2026)
 
-Ca bổ sung N42-16-DDL-RECOVERY-01 dùng container riêng, tiêm unique index thiếu partition key trước khi tạo incidents, xác nhận partial schema rồi tái áp dụng DDL gốc. Kiểm tra schema, constraints, locator và lần áp thứ hai không làm đổi schema.
+Ca bổ sung N42-16-DDL-RECOVERY-01 dùng container riêng, tiêm unique index thiếu partition key trước khi tạo alerts, xác nhận partial schema rồi tái áp dụng DDL gốc. Kiểm tra schema, constraints, locator và lần áp thứ hai không làm đổi schema.
 
 Xem [quy trình và evidence thực](evidence/N42-16/recovery-20261130/README.md), [runner](../tools/verify_n42_16_recovery.py) và [test opt-in](../tests/test_database_recovery.py). Run 30/11/2026 PASS trên PostgreSQL 16.15 / TimescaleDB 2.31.0; test tổng 13 passed khi bật cờ Docker. SHA nền và hash working-tree được ghi rõ; không thay bằng SHA commit chưa tồn tại. Không sử dụng n42-db hoặc volume lab dùng chung.
+
+## 6. Đổi tên bảng ngày 30/11/2026
+
+Theo xác nhận của chủ task: `alert_events` (sự kiện) -> `events`; `incidents` -> `alerts`; `incident_events` (bảng nối) -> `alert_events`.
+
+- Chỉ đổi tên ba bảng. Model `AlertEvent`, UUID, locator `(id,event_timestamp)`, hypertable 1 ngày và các ràng buộc không đổi. Chưa triển khai mô hình 8 bảng của BE3.
+- Tên index/constraint và cột bảng nối `incident_id`/`alert_id` giữ nguyên để giới hạn phạm vi. Trong bảng nối mới, `incident_id` tham chiếu `alerts.id`; `alert_id` vẫn là ID sự kiện. Đổi tên cột là thay đổi riêng.
+- DB mới dùng `docker/init-db.sql`. Với DB tên cũ: dừng writer liên quan, backup rồi áp `docker/rename-n42-16-tables.sql` bằng psql với `ON_ERROR_STOP=1`. Không dùng bootstrap để nâng cấp volume cũ; restart Compose không tự chạy lại init scripts.
+- Script đổi tên trong một transaction, giải phóng tên bảng sự kiện cũ trước khi tái dùng cho bảng nối. Schema đã đổi tên là no-op; schema trộn/thiếu tên bị từ chối để kiểm tra. Không DROP bảng hoặc xóa volume.
+- Test lab mở rộng giữ nguyên OID/số dòng qua rename, kiểm tra hypertable/FK/CASCADE, lần chạy lại và bootstrap sau rename không đổi schema; mixed names bị từ chối mà dữ liệu còn nguyên.
+- Mục 5.2 giữ nguyên tên/EXPLAIN lịch sử. Evidence hiện hành mục 5.3 được chạy lại theo tên mới, có hash và SHA nền thực. Chưa áp script lên DB dùng chung.

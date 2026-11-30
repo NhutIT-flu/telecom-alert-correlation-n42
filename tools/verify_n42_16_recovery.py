@@ -29,7 +29,7 @@ def verify(output: Path, image: str = IMAGE) -> dict:
         "case": "N42-16-DDL-RECOVERY-01",
         "result": "FAIL",
     }
-    for filename in ("docker/init-db.sql", "tools/verify_n42_16_recovery.py"):
+    for filename in ("docker/init-db.sql", "docker/rename-n42-16-tables.sql", "tools/verify_n42_16_recovery.py"):
         metadata[filename + "_sha256"] = hashlib.sha256((ROOT / filename).read_bytes()).hexdigest()
 
     def run(args: list[str], sql: str | None = None, expected: int = 0) -> str:
@@ -108,17 +108,16 @@ def verify(output: Path, image: str = IMAGE) -> dict:
         else:
             raise RuntimeError("Disposable lab did not become ready")
         ddl = (ROOT / "docker/init-db.sql").read_text(encoding="utf-8")
-        marker = "CREATE TABLE IF NOT EXISTS incidents ("
+        marker = "CREATE TABLE IF NOT EXISTS alerts ("
         assert ddl.count(marker) == 1
         # Deliberately invalid on a hypertable: unique index excludes partition key.
-        broken = ddl.replace(marker, "CREATE UNIQUE INDEX n42_fault_unique_id ON alert_events (id);\n" + marker)
-        (output / "fault-injected.sql").write_text(broken, encoding="utf-8")
+        broken = ddl.replace(marker, "CREATE UNIQUE INDEX n42_fault_unique_id ON events (id);\n" + marker)
         failure = psql(broken, expected=3)
         assert "cannot create a unique index" in failure and "event_timestamp" in failure
         partial = psql(
-            "SELECT to_regclass('public.alert_events') IS NOT NULL, "
-            "to_regclass('public.incidents') IS NULL, "
-            "to_regclass('public.incident_events') IS NULL;"
+            "SELECT to_regclass('public.events') IS NOT NULL, "
+            "to_regclass('public.alerts') IS NULL, "
+            "to_regclass('public.alert_events') IS NULL;"
         )
         assert partial.strip() == "t|t|t", partial
         # psql autocommit leaves earlier statements committed. Recover by reapplying
@@ -129,21 +128,21 @@ def verify(output: Path, image: str = IMAGE) -> dict:
         ).strip()
         schema_check = psql("""
 SELECT count(*) FROM information_schema.tables
- WHERE table_schema='public' AND table_name IN ('alert_events','incidents','incident_events');
+ WHERE table_schema='public' AND table_name IN ('events','alerts','alert_events');
 SELECT hypertable_name, compression_enabled FROM timescaledb_information.hypertables
- WHERE hypertable_name='alert_events';
+ WHERE hypertable_name='events';
 SELECT pg_get_constraintdef(oid) FROM pg_constraint
- WHERE conrelid='alert_events'::regclass AND contype='p';
+ WHERE conrelid='events'::regclass AND contype='p';
 SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname IN
  ('idx_alerts_ts_sev','idx_alerts_host_ts','idx_alerts_ts_host_sev','idx_alerts_vendor_ts',
   'idx_incidents_status_last_seen','idx_incidents_host_last_seen','idx_incidents_severity',
   'idx_incident_events_alert');
-SELECT count(*) FROM timescaledb_information.jobs WHERE hypertable_name='alert_events';
+SELECT count(*) FROM timescaledb_information.jobs WHERE hypertable_name='events';
 SELECT to_regclass('public.n42_fault_unique_id') IS NULL;
 """)
         assert schema_check.strip().splitlines() == [
             "3",
-            "alert_events|f",
+            "events|f",
             "PRIMARY KEY (id, event_timestamp)",
             "8",
             "0",
@@ -172,7 +171,7 @@ SELECT to_regclass('public.n42_fault_unique_id') IS NULL;
         psql(ddl)
         assert normalized_dump() == before, "Schema changed after second recovery apply"
         seed = """
-INSERT INTO alert_events
+INSERT INTO events
  (id,event_timestamp,received_at,source_ip,hostname,facility,severity,vendor,message,raw_payload)
  VALUES ('11111111-1111-4111-8111-111111111111', '2026-11-29T01:00:00Z',
  '2026-11-29T01:00:01Z','192.0.2.10','lab-router',16,3,'cisco','T1','synthetic');
@@ -186,18 +185,67 @@ INSERT INTO alert_events
         assert "23502" in null
         psql(seed.replace("2026-11-29", "2026-11-30").replace("'T1'", "'T2'"))
         locator = psql("""
-SELECT count(*) FROM alert_events WHERE id='11111111-1111-4111-8111-111111111111';
-SELECT count(*) FROM alert_events WHERE id='11111111-1111-4111-8111-111111111111'
+SELECT count(*) FROM events WHERE id='11111111-1111-4111-8111-111111111111';
+SELECT count(*) FROM events WHERE id='11111111-1111-4111-8111-111111111111'
  AND event_timestamp='2026-11-29T01:00:00Z';
-SELECT count(*) FROM alert_events WHERE id='11111111-1111-4111-8111-111111111111'
+SELECT count(*) FROM events WHERE id='11111111-1111-4111-8111-111111111111'
  AND event_timestamp='2026-12-01T01:00:00Z';
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM alert_events
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM events
  WHERE id='11111111-1111-4111-8111-111111111111' AND event_timestamp='2026-11-29T01:00:00Z';
 """)
         assert locator.splitlines()[:3] == ["2", "1", "0"], locator
         # On this tiny recovery fixture the planner may prefer a time index over PK.
         # Correct locator cardinality is asserted above; record the actual plan.
         assert "Index" in locator and "rows=1 loops=1" in locator, locator
+        # Exercise the explicit upgrade path on the same isolated lab, with data.
+        psql("""
+INSERT INTO alerts (id,incident_name,rule_key,hostname,root_cause_type,severity,first_seen,last_seen)
+VALUES ('22222222-2222-4222-8222-222222222222','lab alert','lab_rule','lab-router','LINK_FLAP',4,
+        '2026-11-29T01:00:00Z','2026-11-30T01:00:00Z');
+INSERT INTO alert_events (incident_id,alert_id,event_timestamp)
+SELECT '22222222-2222-4222-8222-222222222222',id,event_timestamp FROM events;
+""")
+        identity_query = "SELECT '{event}'::regclass::oid, '{alert}'::regclass::oid, '{link}'::regclass::oid;"
+        identities = psql(identity_query.format(event="events", alert="alerts", link="alert_events"))
+        # Reconstruct the old names only in our disposable fixture, preserving OIDs/data.
+        psql("""
+BEGIN;
+ALTER TABLE alert_events RENAME TO incident_events;
+ALTER TABLE alerts RENAME TO incidents;
+ALTER TABLE events RENAME TO alert_events;
+COMMIT;
+""")
+        migration = (ROOT / "docker/rename-n42-16-tables.sql").read_text(encoding="utf-8")
+        psql(migration)
+        assert psql(identity_query.format(event="events", alert="alerts", link="alert_events")) == identities
+        renamed = psql("""
+SELECT count(*) FROM events;
+SELECT count(*) FROM alerts;
+SELECT count(*) FROM alert_events;
+SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_name='events';
+SELECT to_regclass('public.incidents') IS NULL AND to_regclass('public.incident_events') IS NULL;
+SELECT confrelid::regclass, confdeltype FROM pg_constraint
+ WHERE conrelid='alert_events'::regclass AND contype='f';
+""")
+        assert renamed.strip().splitlines() == ["2", "1", "2", "1", "t", "alerts|c"], renamed
+        before = normalized_dump()
+        psql(migration)
+        assert normalized_dump() == before, "Repeated rename changed schema"
+        # Mixed names must fail without silently creating/replacing another table.
+        psql("ALTER TABLE alert_events RENAME TO n42_join_hold;")
+        assert "Unexpected or mixed" in psql(migration, expected=3)
+        assert psql("SELECT count(*) FROM n42_join_hold;").strip() == "2"
+        psql("ALTER TABLE n42_join_hold RENAME TO alert_events;")
+        cascade = psql("""
+BEGIN;
+DELETE FROM alerts;
+SELECT count(*) FROM alert_events;
+SELECT count(*) FROM events;
+ROLLBACK;
+""")
+        assert cascade.strip().splitlines() == ["BEGIN", "DELETE 1", "0", "2", "ROLLBACK"], cascade
+        psql(ddl)
+        assert normalized_dump() == before, "Bootstrap after rename changed schema"
         metadata["result"] = "PASS"
         metadata["checks"] = [
             "partial_failure",
@@ -209,6 +257,11 @@ EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM alert_events
             "null_rejected",
             "locator",
             "explain",
+            "rename_preserves_oids_data_hypertable_fk",
+            "rename_idempotent",
+            "mixed_names_rejected",
+            "cascade_preserved",
+            "bootstrap_after_rename",
         ]
     finally:
         if created:
