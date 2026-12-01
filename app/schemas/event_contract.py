@@ -42,7 +42,10 @@ def _parse_timezone_aware_datetime(v: object) -> datetime:
         raise ValueError("Value must be a datetime object or valid ISO-8601 string")
     if v.tzinfo is None or v.tzinfo.utcoffset(v) is None:
         raise ValueError("Datetime must be timezone-aware")
-    return v.astimezone(timezone.utc)
+    try:
+        return v.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError("Datetime is outside the representable UTC range") from exc
 
 
 class EventView(BaseModel):
@@ -60,6 +63,14 @@ class EventView(BaseModel):
     hostname: str = Field(description="Tên thiết bị mạng phát sinh cảnh báo")
     facility: Optional[int] = Field(ge=0, le=23, description="Mã dịch vụ 0-23; null khi chưa xác định PRI")
     severity: Optional[int] = Field(ge=0, le=7, description="Mức độ 0-7; null khi chưa xác định")
+    vendor_severity: Optional[int] = Field(
+        default=None, ge=0, le=7, strict=True, description="Mức 0-7 trong mã hãng, độc lập với PRI và mức nghiệp vụ"
+    )
+    timestamp_origin: Optional[Literal["PARSED", "INFERRED", "RECEIVED_FALLBACK"]] = Field(
+        default=None, description="Nguồn thời gian sự kiện; null khi producer chưa cung cấp nguồn"
+    )
+    interface: Optional[str] = Field(default=None, min_length=1, description="Tên cổng; null khi chưa bóc được")
+    state: Optional[Literal["UP", "DOWN"]] = Field(default=None, description="Trạng thái vận hành cổng; null nếu thiếu")
     severity_label: str = Field(description="Nhãn mức độ nghiêm trọng (CRITICAL, ERROR, WARNING...)")
     vendor: str = Field(description="Hãng sản xuất thiết bị: cisco, huawei, fortinet, linux, unknown")
     program: Optional[str] = Field(default=None, description="Tên tiến trình/tiện ích phát sinh")
@@ -74,7 +85,14 @@ class EventView(BaseModel):
         return _parse_timezone_aware_datetime(v)
 
     @classmethod
-    def from_alert_event(cls, event: AlertEvent) -> EventView:
+    def from_alert_event(
+        cls,
+        event: AlertEvent,
+        *,
+        vendor_severity: Optional[int] = None,
+        interface: Optional[str] = None,
+        state: Optional[Literal["UP", "DOWN"]] = None,
+    ) -> EventView:
         """Chuyển đổi từ AlertEvent nội bộ sang DTO EventView cho client."""
         return cls(
             id=event.id,
@@ -84,6 +102,14 @@ class EventView(BaseModel):
             hostname=event.hostname,
             facility=event.facility,
             severity=event.severity,
+            vendor_severity=vendor_severity,
+            timestamp_origin=(
+                "RECEIVED_FALLBACK"
+                if event.parse_status == "fallback"
+                else "INFERRED" if event.timestamp_inferred else "PARSED"
+            ),
+            interface=interface,
+            state=state,
             severity_label=SEVERITY_LABELS.get(event.severity, "UNKNOWN"),
             vendor=event.vendor,
             program=event.program,

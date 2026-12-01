@@ -813,6 +813,14 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
+#### Bổ sung N42-62 review IOS XR / SQL / UTC ngày 01/12/2026
+
+- **Truy vết:** FR-04/05/AC-02, FR-07/AC-03 → `N42-62-CONTRACT-05/06/07`; bổ sung TC-PAR/TC-UI, không đổi namespace nguồn. BE2 unit test; QA coverage/TL sign-off chờ review. Input từ Confluence 7602179 v7 (mẫu mentor), API 3408022 v19 và review TL chủ task cung cấp; năm fixture 2026, IP synthetic 192.0.2.10.
+- **05:** Cisco XR DOWN/UP cùng TenGigE0/1/0/4, timestamp .781/.832 +07 thiếu năm, mức hãng 3, không PRI. Expected DTO/JSON giữ vendor_severity=3, timestamp_origin=INFERRED, interface và state DOWN/UP; UTC 02:06:45.781/.832Z; facility/severity null, không bịa mức nghiệp vụ. Metadata chưa có phải null, giá trị ngoài miền/vendor level/state sai bị từ chối. Adapter AlertEvent giữ metadata được cung cấp và phân biệt PARSED/INFERRED/RECEIVED_FALLBACK cho nguồn thời gian.
+- **06:** thực thi SQL tham chiếu phân trang trên SQLite synthetic gồm bảng events và bảng nối alert_events không có cột id, các event cùng timestamp khác id và timestamp khác. Expected: đọc events, thứ tự timestamp DESC/id DESC, lấy limit+1, dùng cursor qua các trang không trùng/mất dòng trong tập cố định. Đây là kiểm thử ví dụ SQL, không phải performance/TimescaleDB/API runtime.
+- **07:** EventListQuery và EventLocatorQuery nhận chuỗi hoặc datetime year 1 +01:00 / year 9999 -01:00. Expected: trả ValidationError, không để OverflowError thoát ra. Biên UTC min/max và offset chuyển về biên hợp lệ vẫn được nhận. Kiểm tra thêm ACK/EventView do dùng chung helper UTC.
+- **Evidence/dependency:** tests/test_event_contract.py và fixture IOS XR v1; kết quả thực/hash/SHA nền tại mục 9 docs/N42-62_DESIGN.md. Parser/model mở rộng, DB persistence metadata và API runtime vẫn thuộc ticket owner tương ứng; không suy diễn đã triển khai từ DTO.
+
 #### Bổ sung contract N42-62 vòng review raw/batch (30/11/2026)
 
 - **Truy vết:** FR-02/AC-01, FR-05/AC-02 → `N42-62-CONTRACT-03/04`, bổ sung TC-ING-007..010/TC-PAR-011. BE2 unit test; QA coverage, TL sign-off chờ review. Phạm vi chỉ DTO/OpenAPI, chưa chạy endpoint/DB.

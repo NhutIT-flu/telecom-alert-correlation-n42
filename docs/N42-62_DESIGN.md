@@ -1,6 +1,6 @@
 # N42-62 - Đặc tả Thiết kế Hợp đồng API và Sự kiện v1.0.0 (API & Event Contract v1)
 
-- **Phiên bản:** `1.0.0`, Cập nhật ngày 30/11/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
+- **Phiên bản:** `1.0.0`, Cập nhật ngày 01/12/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
 - **Trạng thái:** UPDATED PER TL REVIEW — nullable PRI, locator bắt buộc, giữ raw nguyên trạng và ACK theo từng phần tử batch; chờ TL review lại, chưa ghi nhận sign-off.
 - **Kỹ sư phụ trách:** Phạm Tấn Thành (Backend Engineer 2 - BE2).
 - **Thẻ Jira:** [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62).
@@ -48,6 +48,10 @@ Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp gi�
 | `facility` | `int (0..23) hoặc null` | Có key | Thiếu PRI: giữ null, không tự gán facility |
 | `severity` | `int (0..7) hoặc null` | Có key | Mức độ chưa xác định là null; số đã biết vẫn trong miền 0–7 |
 | `severity_label` | `string` | Có | Nhãn mức độ; `UNKNOWN` khi severity là null |
+| `vendor_severity` | `int (0..7) hoặc null` | Không, mặc định null | Mức trong mã hãng, độc lập PRI và mức nghiệp vụ |
+| `timestamp_origin` | `PARSED / INFERRED / RECEIVED_FALLBACK hoặc null` | Không, mặc định null | Nguồn thời gian; null nếu producer chưa cung cấp |
+| `interface` | `string không rỗng hoặc null` | Không, mặc định null | Tên cổng; FE không phải tự bóc từ message |
+| `state` | `UP / DOWN hoặc null` | Không, mặc định null | Trạng thái vận hành cổng; không phải workflow người dùng |
 | `vendor` | `string` | Có | Hãng thiết bị: `cisco`, `huawei`, `fortinet`, `linux` |
 | `program` | `string | null` | Không | Tiến trình phát sinh (ví dụ: `BGP`, `LINK`, `sshd`) |
 | `mnemonic` | `string | null` | Không | Mã định danh cảnh báo của hãng (ví dụ: `UPDOWN`) |
@@ -146,12 +150,13 @@ Nhằm đảm bảo thời gian truy vấn **dưới 2 giây trên tập dữ li
   - Cấu trúc giải mã của cursor: `{"ts": "2026-11-16T07:00:00Z", "id": "uuid-cua-ban-ghi-cuoi"}`.
   - Câu truy vấn tối ưu trên TimescaleDB:
     ```sql
-    SELECT * FROM alert_events
+    SELECT * FROM events
     WHERE event_timestamp >= :from AND event_timestamp <= :to
       AND (event_timestamp, id) < (:cursor_ts, :cursor_id)
     ORDER BY event_timestamp DESC, id DESC
     LIMIT :limit + 1;
     ```
+  - Bảng sự kiện đã merge ở N42-16 là `events`; `alert_events` là bảng nối, không phải nguồn cho truy vấn này. Trang đầu bỏ điều kiện cursor; trang sau dùng locator của dòng cuối **đã trả về**, không phải dòng sentinel thứ limit+1. Ví dụ này giữ miền thời gian đóng như contract hiện hành; không thay đổi time basis/filter hoặc tuyên bố đã đạt KPI từ SQL tham chiếu.
 
 ### 4.4. Cấu trúc Response Body (`EventListResponse`)
 ```json
@@ -278,4 +283,39 @@ SHA-256 nguồn thực thi vòng raw/batch:
 | `docs/openapi-v1.yaml` | `1ca55dd2ed15d0df4d96020d3fd50d2205abd3b5e911ad9e2cec085e5c84857b` |
 | `tests/fixtures/contract_v1/ingest_response_batch_durable.json` | `aea0e136281fa9c97d63576f874151f6882006fba5c4d9680e5eeddfcbaaf102` |
 | `tests/fixtures/contract_v1/ingest_response_batch_queued.json` | `01500bb4ec376375150f9bc897cb1d6e4f154e6aa9fa7006eb5c4cf29996c66f` |
+
+## 9. Review 01/12/2026: giữ thông tin XR, đúng bảng SQL, an toàn biên UTC
+
+Theo Request Changes TL do chủ task cung cấp tại HEAD `c0368e7`: giữ mức hãng, nguồn thời gian và cổng/trạng thái qua DTO; sửa SQL phân trang; không để OverflowError thoát khỏi query validation. Đối chiếu [mẫu mentor, Confluence 7602179 v7](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/7602179), [từ điển API 3408022 v19](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/3408022) và Jira N42-62. Không thay toàn bộ review.2 hoặc đổi locator về received_at; locator hiện hành vẫn `(id,event_timestamp)`.
+
+- Fixture `tests/fixtures/contract_v1/event_view_ios_xr.json` gồm hai mẫu DOWN/UP, ngữ cảnh synthetic năm 2026 và IP 192.0.2.10. Không lấy LC/0/1/CPU0 làm hostname. Log có +07 nhưng thiếu năm nên timestamp_origin=INFERRED; UTC lần lượt `2026-11-13T02:06:45.781Z` và `.832Z`. TenGigE0/1/0/4, state DOWN/UP và vendor_severity=3 được giữ qua DTO/list/JSON. Không có PRI nên facility/severity vẫn null, severity_label UNKNOWN; không tự dùng vendor_severity để suy mức nghiệp vụ hoặc filter severity trước khi N42-26 chốt mapping.
+- Bốn field bổ sung là nullable/default null để tương thích fixture/producer cũ; null nghĩa chưa có dữ liệu, không tự bịa. `from_alert_event` nhận metadata qua keyword vendor_severity/interface/state do producer cung cấp; timestamp_origin được suy từ parse_status và timestamp_inferred: fallback → RECEIVED_FALLBACK, parsed+inferred → INFERRED, parsed không suy ra → PARSED. Không dùng phép phủ định cờ inferred để bỏ mất trường hợp fallback.
+- AlertEvent/parser hiện chưa sản xuất đủ metadata XR; fixture là **expected DTO**, không phải kết quả chạy parser. Model/parser mở rộng, lưu các field này trong DB và query API runtime phải được owner xử lý tại các ticket triển khai. Không ALTER DB hoặc tuyên bố pipeline đã trả đủ field từ bản sửa contract này.
+- SQL mục 4.3 đọc `events`; test thực thi đúng đoạn SQL tài liệu trên SQLite synthetic với bảng nối không có cột id. Cùng timestamp khác id được phân trang đúng thứ tự, dùng limit+1, không trùng/mất dòng. Đây không phải bằng chứng hiệu năng/TimescaleDB hoặc triển khai endpoint.
+- Helper UTC chuyển OverflowError của astimezone thành ValueError để Pydantic trả ValidationError. Hồi quy chuỗi/datetime ở year 1 offset +01 và year 9999 offset -01 cho EventListQuery/EventLocatorQuery, đồng thời ACK/EventView dùng chung helper. Biên UTC min/max và offset chuyển về UTC hợp lệ vẫn được chấp nhận. Không tự clamp thời gian sai thành ngày hợp lệ.
+
+Ca cục bộ `N42-62-CONTRACT-05/06/07`, dependency/expected trong Test Case Specification và RTM. Kết quả chạy thực của vòng này được ghi riêng dưới đây; mục 7/8 là evidence lịch sử. TL/QA sign-off chờ review.
+
+### Evidence thực vòng 01/12
+
+Run **01/12/2026 khoảng 09:29 UTC (16:29 Việt Nam)**, Windows, Python **3.14.3**, Pydantic **2.14.3**, PyYAML **6.0.3**. SHA nền `c0368e779cc0b35712451bcde255ac69b12d953c`; code sửa là working tree chưa commit, không gọi SHA nền là SHA chứa bản sửa. Chỉ synthetic fixture/SQLite in-memory; không kết nối thiết bị hoặc DB dùng chung.
+
+Trước sửa: test hồi quy tái hiện **16 ca UTC OverflowError**, **1 ca SQL sai bảng/cột id**, **1 ca DTO từ chối bốn field XR**. Sau sửa, expected-vs-actual: mẫu DOWN/UP giữ bốn field qua JSON/list và UTC .781/.832 đúng nhãn; adapter giữ metadata rõ ràng, phân biệt ba nguồn thời gian; giá trị metadata sai bị từ chối. SQL đọc events, limit+1 và cursor tách timestamp/id đúng thứ tự qua ba dòng; không trùng/mất dòng. Chuỗi và datetime vượt miền UTC bị ValidationError ở hai query DTO, ACK và EventView; min/max UTC hợp lệ vẫn nhận. Toàn bộ assertion PASS theo lệnh dưới đây, không chứng minh parser hoặc API runtime.
+
+| Lệnh | Actual |
+|---|---|
+| `python -m pytest tests/test_event_contract.py -q -p no:cacheprovider` | `79 passed in 0.68s`, exit 0 |
+| `python -m flake8 app tests tools --count --max-line-length=120 --statistics` | `0`, exit 0 |
+| `python -m black --workers 1 --check --line-length 120 app/schemas/event_contract.py tests/test_event_contract.py` | 2 files would be left unchanged, exit 0 |
+| `python tools/check_sensitive.py .` | 208 tệp, không phát hiện từ khóa nhạy cảm, exit 0 |
+| `git diff --check` | Không lỗi whitespace, exit 0 |
+
+SHA-256 nguồn thực thi:
+
+| File | SHA-256 |
+|---|---|
+| `app/schemas/event_contract.py` | `704cb926969ac5ad597ab9723eee6954f001ab09c5c98fb83ab44431f1b46fab` |
+| `tests/test_event_contract.py` | `ed37ca0a7004e2ac0afef78da1fe895a9ff2f6f3ee093d961b68a9b0b5f4cd55` |
+| `docs/openapi-v1.yaml` | `a7e9f6652fa95894c36c91e5867a3636cc9e08bee05e60a5da9951b347fd02aa` |
+| `tests/fixtures/contract_v1/event_view_ios_xr.json` | `a358aad1457f5803787fbd7426c3bfdb9e204e94ec890cdfea1ff5323b4edcd9` |
 

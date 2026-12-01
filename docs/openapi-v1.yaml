@@ -324,6 +324,27 @@ components:
         severity_label:
           type: string
           description: UNKNOWN khi severity là null
+        vendor_severity:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 7
+          default: null
+          description: Mức trong mã hãng, độc lập với severity từ PRI và mức nghiệp vụ
+        timestamp_origin:
+          type: [string, "null"]
+          enum: ["PARSED", "INFERRED", "RECEIVED_FALLBACK", null]
+          default: null
+          description: Nguồn thời gian sự kiện; null nếu producer chưa cung cấp
+        interface:
+          type: [string, "null"]
+          minLength: 1
+          default: null
+          description: Tên cổng vận hành; không lấy vị trí card XR làm hostname
+        state:
+          type: [string, "null"]
+          enum: ["UP", "DOWN", null]
+          default: null
+          description: Trạng thái vận hành cổng, độc lập với workflow của alert
         vendor:
           type: string
         program:

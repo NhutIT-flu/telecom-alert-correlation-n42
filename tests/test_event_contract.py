@@ -10,8 +10,10 @@ Căn cứ:
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -455,3 +457,146 @@ def test_openapi_batch_ack_branches() -> None:
         assert (items["minItems"], items["maxItems"]) == (1, 1000)
         assert set(items["items"]["required"]) == {"index", "result"}
         assert items["items"]["properties"]["result"]["$ref"] == f"#/components/schemas/{single}"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59-01:00",
+        datetime.min.replace(tzinfo=timezone(timedelta(hours=1))),
+        datetime.max.replace(tzinfo=timezone(timedelta(hours=-1))),
+    ],
+    ids=["string-underflow", "string-overflow", "datetime-underflow", "datetime-overflow"],
+)
+@pytest.mark.parametrize("target", ["list", "locator", "ack", "view"])
+def test_utc_overflow_is_validation_error(bad: str | datetime, target: str) -> None:
+    with pytest.raises(ValidationError, match="UTC"):
+        if target == "list":
+            EventListQuery.model_validate({"from": bad, "to": bad})
+        elif target == "locator":
+            EventLocatorQuery(event_timestamp=bad)
+        elif target == "ack":
+            EventIngestResponse(status="persisted", event_id=uuid.uuid4(), event_timestamp=bad)
+        else:
+            data = json.loads((FIXTURES_DIR / "event_view_sample.json").read_text(encoding="utf-8"))
+            data["event_timestamp"] = bad
+            EventView.model_validate(data)
+
+
+def test_utc_representable_boundaries_still_valid() -> None:
+    for low, high in [
+        (datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)),
+        ("0001-01-01T01:00:00+01:00", "9999-12-31T22:59:59.999999-01:00"),
+    ]:
+        query = EventListQuery.model_validate({"from": low, "to": high})
+        assert query.from_time == datetime.min.replace(tzinfo=timezone.utc)
+        assert query.to_time == datetime.max.replace(tzinfo=timezone.utc)
+        assert EventLocatorQuery(event_timestamp=low).event_timestamp == query.from_time
+        assert EventLocatorQuery(event_timestamp=high).event_timestamp == query.to_time
+
+
+def test_ios_xr_dto_preserves_mentor_fields() -> None:
+    fixture = json.loads((FIXTURES_DIR / "event_view_ios_xr.json").read_text(encoding="utf-8"))
+    assert fixture["contract_version"] == CONTRACT_VERSION
+    views = []
+    for sample, state, microsecond in zip(fixture["samples"], ["DOWN", "UP"], [781000, 832000]):
+        view = EventView.model_validate(sample["expected"])
+        result = json.loads(view.model_dump_json())
+        for key in ("vendor_severity", "timestamp_origin", "interface", "state"):
+            assert result[key] == sample["expected"][key]
+        assert view.state == state
+        assert view.interface == "TenGigE0/1/0/4"
+        assert view.event_timestamp == datetime(2026, 11, 13, 2, 6, 45, microsecond, tzinfo=timezone.utc)
+        assert view.hostname == view.source_ip == "192.0.2.10"
+        assert view.facility is view.severity is None
+        assert view.vendor_severity == 3
+        assert view.severity_label == "UNKNOWN"
+        views.append(view)
+    response = EventListResponse(items=views)
+    assert [item["state"] for item in response.model_dump(mode="json")["items"]] == ["DOWN", "UP"]
+
+
+def test_reference_pagination_sql_reads_events() -> None:
+    design = (ROOT_DIR / "docs" / "N42-62_DESIGN.md").read_text(encoding="utf-8")
+    sql = re.search(r"```sql\s*(SELECT \* FROM .*?)```", design, re.DOTALL).group(1).strip()
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE events (id TEXT, event_timestamp TEXT)")
+        db.execute("CREATE TABLE alert_events (incident_id TEXT, alert_id TEXT, event_timestamp TEXT)")
+        records = [("b", "2026-11-13T02:06:45Z"), ("a", "2026-11-13T02:06:45Z"), ("c", "2026-11-13T02:06:44Z")]
+        db.executemany("INSERT INTO events VALUES (?, ?)", records)
+        result = []
+        cursor_ts, cursor_id = "2026-11-13T03:00:00Z", "z"
+        for page in range(len(records) + 1):
+            rows = db.execute(
+                sql,
+                {
+                    "from": "2026-11-13T02:00:00Z",
+                    "to": "2026-11-13T03:00:00Z",
+                    "cursor_ts": cursor_ts,
+                    "cursor_id": cursor_id,
+                    "limit": 1,
+                },
+            ).fetchall()
+            if not rows:
+                break
+            assert len(rows) == min(2, len(records) - page)
+            result.append(rows[0])
+            cursor_id, cursor_ts = rows[0]
+        assert result == records
+
+
+@pytest.mark.parametrize(
+    "parse_status,inferred,origin",
+    [("parsed", True, "INFERRED"), ("parsed", False, "PARSED"), ("fallback", True, "RECEIVED_FALLBACK")],
+)
+def test_adapter_preserves_time_origin_and_explicit_metadata(parse_status: str, inferred: bool, origin: str) -> None:
+    now = datetime(2026, 11, 13, 2, 6, 45, tzinfo=timezone.utc)
+    event = AlertEvent(
+        received_at=now,
+        event_timestamp=now,
+        source_ip="192.0.2.10",
+        hostname="lab-host",
+        facility=16,
+        severity=6,
+        vendor="cisco",
+        timestamp_inferred=inferred,
+        parse_status=parse_status,
+    )
+    view = EventView.from_alert_event(event, vendor_severity=3, interface="TenGigE0/1/0/4", state="DOWN")
+    assert view.timestamp_origin == origin
+    assert view.vendor_severity == 3 and view.severity == 6
+    assert (view.interface, view.state) == ("TenGigE0/1/0/4", "DOWN")
+    without_metadata = EventView.from_alert_event(event)
+    assert without_metadata.vendor_severity is without_metadata.interface is without_metadata.state is None
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("vendor_severity", -1),
+        ("vendor_severity", 8),
+        ("vendor_severity", True),
+        ("interface", ""),
+        ("state", "BROKEN"),
+        ("timestamp_origin", "GUESSED"),
+    ],
+)
+def test_ios_xr_metadata_rejects_invalid_values(field: str, value: object) -> None:
+    data = json.loads((FIXTURES_DIR / "event_view_sample.json").read_text(encoding="utf-8"))
+    data[field] = value
+    with pytest.raises(ValidationError):
+        EventView.model_validate(data)
+
+
+def test_ios_xr_metadata_openapi_parity() -> None:
+    spec = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+    props = spec["components"]["schemas"]["EventView"]["properties"]
+    model = EventView.model_json_schema()["properties"]
+    for field in ("vendor_severity", "timestamp_origin", "interface", "state"):
+        assert "null" in props[field]["type"]
+        assert {"type": "null"} in model[field]["anyOf"]
+        if "enum" in props[field]:
+            expected = set(props[field]["enum"]) - {None}
+            assert set(model[field]["anyOf"][0]["enum"]) == expected
+    assert (props["vendor_severity"]["minimum"], props["vendor_severity"]["maximum"]) == (0, 7)
