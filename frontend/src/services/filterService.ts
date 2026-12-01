@@ -4,11 +4,13 @@ const STRICT_ISO_UTC_REGEX =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
 
 /**
- * Phân tích chuỗi thời gian chuẩn ISO 8601 / RFC 3339 có múi giờ tường minh (Z hoặc ±HH:MM).
+ * Phân tích chuỗi thời gian chuẩn ISO 8601 / RFC 3339 có múi giờ tường minh (Z hoặc ±HH:MM)
+ * trả về tổng số nanosecond từ Unix epoch (BigInt).
  * - Từ chối chuỗi thiếu múi giờ để kết quả lọc luôn bất biến theo UTC, không phụ thuộc múi giờ máy.
- * - Từ chối ngày không tồn tại trên lịch (ví dụ: 2026-02-30, 2026-02-29, 2026-04-31) thay vì để JS tự rollover.
+ * - Từ chối ngày không tồn tại trên lịch (ví dụ: 2026-02-30, 2026-02-29, 2026-04-31).
+ * - Giữ nguyên độ chính xác dưới mili giây (microsecond / nanosecond) khi so sánh biên và khoảng đảo.
  */
-function parseStrictIsoTimestamp(value: string): number | null {
+function parseStrictIsoTimestampNs(value: string): bigint | null {
   const match = STRICT_ISO_UTC_REGEX.exec(value);
   if (!match) {
     return null;
@@ -25,7 +27,7 @@ function parseStrictIsoTimestamp(value: string): number | null {
     return null;
   }
 
-  // Kiểm tra ngày có thực sự tồn tại trong tháng/năm đó không (tránh JS tự cộng dồn ngày)
+  // Kiểm tra ngày có thực sự tồn tại trong tháng/năm đó không (tránh JS tự rollover)
   const calendarCheck = new Date(Date.UTC(year, month - 1, day));
   if (
     calendarCheck.getUTCFullYear() !== year ||
@@ -35,8 +37,26 @@ function parseStrictIsoTimestamp(value: string): number | null {
     return null;
   }
 
-  const parsedMs = Date.parse(value);
-  return Number.isNaN(parsedMs) ? null : parsedMs;
+  const baseMs = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  if (Number.isNaN(baseMs)) {
+    return null;
+  }
+
+  // Quy đổi offset (±HH:MM) về UTC chuẩn
+  const tz = match[8];
+  let offsetMs = 0;
+  if (tz.toUpperCase() !== 'Z') {
+    const sign = tz[0] === '-' ? -1 : 1;
+    const tzHours = Number(tz.slice(1, 3));
+    const tzMinutes = Number(tz.slice(4, 6));
+    offsetMs = sign * (tzHours * 60 + tzMinutes) * 60_000;
+  }
+
+  const utcWholeMs = BigInt(baseMs - offsetMs);
+  const fracDigits = match[7] ? match[7].slice(1).padEnd(9, '0') : '000000000';
+  const fracNs = BigInt(fracDigits);
+
+  return utcWholeMs * 1_000_000n + fracNs;
 }
 
 /**
@@ -57,12 +77,12 @@ export const filterService = {
     const startStr = criteria.startTime?.trim() ?? '';
     const endStr = criteria.endTime?.trim() ?? '';
 
-    let startMs: number | null = null;
-    let endMs: number | null = null;
+    let startNs: bigint | null = null;
+    let endNs: bigint | null = null;
 
     if (startStr !== '') {
-      startMs = parseStrictIsoTimestamp(startStr);
-      if (startMs === null) {
+      startNs = parseStrictIsoTimestampNs(startStr);
+      if (startNs === null) {
         return {
           isValid: false,
           errorMessage:
@@ -72,8 +92,8 @@ export const filterService = {
     }
 
     if (endStr !== '') {
-      endMs = parseStrictIsoTimestamp(endStr);
-      if (endMs === null) {
+      endNs = parseStrictIsoTimestampNs(endStr);
+      if (endNs === null) {
         return {
           isValid: false,
           errorMessage:
@@ -82,7 +102,7 @@ export const filterService = {
       }
     }
 
-    if (startMs !== null && endMs !== null && startMs > endMs) {
+    if (startNs !== null && endNs !== null && startNs > endNs) {
       return {
         isValid: false,
         errorMessage:
@@ -95,7 +115,7 @@ export const filterService = {
 
   /**
    * Thuật toán lọc sự kiện thuần khiết (Pure function)
-   * Không làm thay đổi mảng gốc, kết quả được sắp xếp theo event_timestamp mới nhất lên đầu
+   * Không làm thay đổi mảng gốc, giữ nguyên độ chính xác dưới mili giây và sắp xếp mới nhất lên đầu
    */
   applyFilters(events: AlertEvent[], criteria: FilterCriteria): AlertEvent[] {
     // Nếu tiêu chí thời gian không hợp lệ, trả về mảng rỗng
@@ -104,21 +124,23 @@ export const filterService = {
       return [];
     }
 
+    const startNs = criteria.startTime?.trim()
+      ? parseStrictIsoTimestampNs(criteria.startTime.trim())
+      : null;
+    const endNs = criteria.endTime?.trim()
+      ? parseStrictIsoTimestampNs(criteria.endTime.trim())
+      : null;
+
     return events
       .filter((evt) => {
-        const evtTime = new Date(evt.event_timestamp).getTime();
+        const evtTimeNs = parseStrictIsoTimestampNs(evt.event_timestamp.trim());
+        if (evtTimeNs === null) return false;
 
-        // 1. Lọc theo thời gian bắt đầu (startTime)
-        if (criteria.startTime && criteria.startTime.trim() !== '') {
-          const start = parseStrictIsoTimestamp(criteria.startTime.trim());
-          if (start !== null && evtTime < start) return false;
-        }
+        // 1. Lọc theo thời gian bắt đầu (startTime) chính xác tới nanosecond
+        if (startNs !== null && evtTimeNs < startNs) return false;
 
-        // 2. Lọc theo thời gian kết thúc (endTime)
-        if (criteria.endTime && criteria.endTime.trim() !== '') {
-          const end = parseStrictIsoTimestamp(criteria.endTime.trim());
-          if (end !== null && evtTime > end) return false;
-        }
+        // 2. Lọc theo thời gian kết thúc (endTime) chính xác tới nanosecond
+        if (endNs !== null && evtTimeNs > endNs) return false;
 
         // 3. Lọc theo Hostname / Thiết bị (Không phân biệt hoa thường)
         if (criteria.hostname && criteria.hostname.trim() !== '') {
@@ -144,9 +166,13 @@ export const filterService = {
 
         return true;
       })
-      .sort(
-        (a, b) => new Date(b.event_timestamp).getTime() - new Date(a.event_timestamp).getTime()
-      );
+      .sort((a, b) => {
+        const timeA = parseStrictIsoTimestampNs(a.event_timestamp.trim()) ?? 0n;
+        const timeB = parseStrictIsoTimestampNs(b.event_timestamp.trim()) ?? 0n;
+        if (timeB > timeA) return 1;
+        if (timeB < timeA) return -1;
+        return 0;
+      });
   },
 
   /**
