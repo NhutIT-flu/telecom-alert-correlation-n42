@@ -1,5 +1,7 @@
 # N42-33 — Dữ liệu sự cố và liên kết bằng chứng
 
+> Tài liệu lịch sử cho migration 30/11. Thiết kế đích và migration mới ngày 01/12 ở [N42_STORAGE_V2.md](N42_STORAGE_V2.md); locator `(id,event_timestamp)` và `ON DELETE CASCADE` bên dưới không còn là schema đích.
+
 Ngày thiết kế: 2026-11-30. Trạng thái: migration đã chạy trên TimescaleDB lab ngày 01/12/2026; chờ BE2/TL xác nhận contract trước tích hợp.
 
 ## Baseline và quyết định phạm vi

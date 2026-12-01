@@ -1,4 +1,5 @@
--- Run on isolated PostgreSQL/TimescaleDB after both schema migrations.
+-- Historical N42 storage verification: run before 20261201_n42_storage_v2.sql only.
+-- Run on isolated PostgreSQL/TimescaleDB after both 20261130 migrations.
 -- Test data is synthetic and rolled back.
 BEGIN;
 DO $verify$

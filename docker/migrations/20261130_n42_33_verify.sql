@@ -1,3 +1,4 @@
+-- Historical N42-33 verification: run before 20261201_n42_storage_v2.sql only.
 -- Run after 20261130_n42_33_incident_evidence.sql on an isolated lab DB.
 -- All sample rows are rolled back. An unexpected result raises an exception.
 BEGIN;

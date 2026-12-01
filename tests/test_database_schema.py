@@ -1,4 +1,6 @@
-"""Bộ kiểm thử xác thực Lược đồ Cơ sở Dữ liệu TimescaleDB và Ràng buộc Toàn vẹn (TC-DB-001..004).
+"""Kiểm thử lịch sử N42-16 bằng SQLite; không xác nhận schema TimescaleDB v2.
+
+Bộ kiểm thử xác thực Lược đồ Cơ sở Dữ liệu TimescaleDB và Ràng buộc Toàn vẹn (TC-DB-001..004).
 
 Thực hiện cho ticket Jira N42-16 (BE2 - Phạm Tấn Thành).
 Căn cứ:
