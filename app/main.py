@@ -2,13 +2,13 @@ from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
 from app.api.ingest import ingest_queue, router as ingest_router
-from app.receiver.file_tailer import FileTailer, FileTailerConfig
+from app.receiver.file_tailer import DEFAULT_ROTATION_MODE, FileTailer, FileTailerConfig
 from app.receiver.server import (
     DEFAULT_UDP_HOST,
     DEFAULT_UDP_PORT,
@@ -44,11 +44,16 @@ async def lifespan(application: FastAPI):
 
     if enable_tailer and tailer_path:
         lab_dir = os.getenv("N42_LAB_LOGS_DIR")
+        rotation_mode = cast(
+            Literal["rename", "rename_or_truncate"],
+            os.getenv("N42_FILE_TAILER_ROTATION_MODE", DEFAULT_ROTATION_MODE),
+        )
         config = FileTailerConfig(
             file_path=tailer_path,
             allowed_dir=lab_dir,
             poll_interval=float(os.getenv("N42_FILE_TAILER_POLL_INTERVAL", "0.1")),
             from_beginning=os.getenv("N42_FILE_TAILER_FROM_BEGINNING", "false").lower() in ("true", "1", "yes"),
+            rotation_mode=rotation_mode,
         )
         file_tailer = FileTailer(config=config, queue=ingest_queue)
         await file_tailer.start()

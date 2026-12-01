@@ -60,6 +60,19 @@ class TestFileTailerStep1To6:
         config = FileTailerConfig(file_path="cisco_router.log", allowed_dir=lab_dir)
         assert config.file_path == valid_file.resolve()
         assert config.allowed_dir == lab_dir.resolve()
+        assert config.rotation_mode == "rename"
+
+    def test_step1_default_rotation_mode_is_rename_and_invalid_rejected(self, tmp_path: Path) -> None:
+        """Chốt mặc định rotation_mode='rename' và từ chối giá trị cấu hình không hợp lệ."""
+        log_file = tmp_path / "mode_check.log"
+        cfg = FileTailerConfig(file_path=log_file)
+        assert cfg.rotation_mode == "rename"
+
+        with pytest.raises(ValueError, match="rotation_mode không hợp lệ"):
+            FileTailerConfig(file_path=log_file, rotation_mode="invalid_mode")  # type: ignore[arg-type]
+
+        with pytest.raises(ValueError, match="overflow_policy không hợp lệ"):
+            FileTailerConfig(file_path=log_file, overflow_policy="invalid_policy")  # type: ignore[arg-type]
 
     # --------------------------------------------------------------------------
     # BƯỚC 2: Xử lý bộ đệm dòng dở dang (Incomplete Line Buffering)
@@ -120,7 +133,7 @@ class TestFileTailerStep1To6:
 
         queue: asyncio.Queue[RawEvent] = asyncio.Queue()
         metrics = FileTailerMetrics()
-        config = FileTailerConfig(file_path=log_file, from_beginning=True)
+        config = FileTailerConfig(file_path=log_file, from_beginning=True, rotation_mode="rename_or_truncate")
         tailer = FileTailer(config=config, queue=queue, metrics=metrics)
 
         initial_events = tailer.read_available()
@@ -564,16 +577,27 @@ class TestFileTailerStep1To6:
             tailer = getattr(app.state, "file_tailer", None)
             assert tailer is not None
             assert tailer.is_running is True
+            assert tailer.config.rotation_mode == "rename"
 
             with open(log_file, "ab") as f:
                 f.write(b"Lifespan dynamic event\n")
 
             time.sleep(0.15)
 
-            assert not ingest_queue.empty()
-            event = ingest_queue.get_nowait()
-            assert event.payload == b"Initial line"
-            assert event.channel == "file"
+            # Thực hiện rename/create rotation ngay trong lúc FastAPI Lifespan đang chạy
+            log_file.rename(tmp_path / "lifespan.log.1")
+            log_file.write_bytes(b"Lifespan rotated event\n")
+
+            time.sleep(0.2)
+
+            received = [ingest_queue.get_nowait() for _ in range(ingest_queue.qsize())]
+            assert [ev.payload for ev in received] == [
+                b"Initial line",
+                b"Lifespan dynamic event",
+                b"Lifespan rotated event",
+            ]
+            assert all(ev.channel == "file" for ev in received)
+            assert tailer.metrics.rotations_detected == 1
 
         assert tailer.is_running is False
 

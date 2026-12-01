@@ -23,6 +23,7 @@ DEFAULT_MAX_LINE_LENGTH = 65536  # 64 KB
 DEFAULT_READ_CHUNK_SIZE = 65536  # 64 KB mỗi lần đọc đĩa
 DEFAULT_MAX_BYTES_PER_POLL = 262144  # 256 KB tối đa mỗi lượt poll
 DEFAULT_SOURCE_IP = "127.0.0.1"
+DEFAULT_ROTATION_MODE: Literal["rename", "rename_or_truncate"] = "rename"
 HEAD_PREFIX_BYTES = 256
 
 
@@ -65,10 +66,11 @@ class FileTailerConfig:
     """Cấu hình cho FileTailer với kiểm tra an toàn đường dẫn và giới hạn bộ nhớ.
 
     Chính sách rotation:
-    - 'rename_or_truncate' (mặc định): ưu tiên rename/create theo định danh inode;
-      truncate chỉ kích hoạt khi kích thước tệp giảm thực sự (< _last_offset),
-      không kích hoạt chỉ vì thay đổi mtime.
-    - 'rename': chỉ xoay tệp khi đổi định danh tệp (khuyến nghị khi đối soát ID nghiêm ngặt).
+    - 'rename' (mặc định được hỗ trợ cho lab & runtime): chỉ xoay tệp khi đổi định danh
+      tệp (rename/create với inode mới), đảm bảo đối soát 100% ID không sót/trùng dòng.
+    - 'rename_or_truncate': tùy chọn bổ sung cho kịch bản copytruncate; lưu ý giới hạn cố hữu
+      là có thể mất các dòng đầu nếu tệp bị truncate và ghi bù >= _last_offset với phần đầu
+      (HEAD_PREFIX_BYTES) giống hệt tệp cũ trong cùng một chu kỳ poll.
     Lưu ý: trạng thái offset lưu trong RAM; khi restart tiến trình tuân theo from_beginning.
     """
 
@@ -82,7 +84,7 @@ class FileTailerConfig:
     read_chunk_size: int = DEFAULT_READ_CHUNK_SIZE
     max_bytes_per_poll: int = DEFAULT_MAX_BYTES_PER_POLL
     overflow_policy: Literal["backpressure", "drop"] = "backpressure"
-    rotation_mode: Literal["rename", "rename_or_truncate"] = "rename_or_truncate"
+    rotation_mode: Literal["rename", "rename_or_truncate"] = DEFAULT_ROTATION_MODE
 
     def __post_init__(self) -> None:
         """Thẩm định cấu hình, giới hạn bộ nhớ và chống Path Traversal (TC-SEC-006)."""
@@ -92,6 +94,10 @@ class FileTailerConfig:
             raise ValueError("read_chunk_size phải lớn hơn 0")
         if self.max_bytes_per_poll <= 0:
             raise ValueError("max_bytes_per_poll phải lớn hơn 0")
+        if self.overflow_policy not in ("backpressure", "drop"):
+            raise ValueError(f"overflow_policy không hợp lệ: '{self.overflow_policy}'")
+        if self.rotation_mode not in ("rename", "rename_or_truncate"):
+            raise ValueError(f"rotation_mode không hợp lệ: '{self.rotation_mode}'")
 
         raw_path = Path(self.file_path)
 
