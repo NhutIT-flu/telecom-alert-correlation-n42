@@ -7,12 +7,13 @@ Truy vết: FR-03, AC-01/07, TC-ING-011..013, TC-SEC-006, NFR-08.
 """
 
 import asyncio
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
-from typing import BinaryIO, List, Literal, Optional, Tuple, Union
+from typing import BinaryIO, Deque, Dict, List, Literal, Optional, Tuple, Union
 
 from app.models.raw_event import RawEvent
 
@@ -24,7 +25,20 @@ DEFAULT_READ_CHUNK_SIZE = 65536  # 64 KB mỗi lần đọc đĩa
 DEFAULT_MAX_BYTES_PER_POLL = 262144  # 256 KB tối đa mỗi lượt poll
 DEFAULT_SOURCE_IP = "127.0.0.1"
 DEFAULT_ROTATION_MODE: Literal["rename", "rename_or_truncate"] = "rename"
+DEFAULT_MAX_PENDING_ROTATIONS = 32
+MAX_HISTORY_ENTRIES = 128
 HEAD_PREFIX_BYTES = 256
+COMPRESSED_SUFFIXES = {".gz", ".bz2", ".xz", ".zip", ".zst", ".lz4"}
+
+
+@dataclass
+class _OpenSegment:
+    """Đại diện cho một phân đoạn tệp đang mở chờ đọc vét theo thứ tự xoay tệp."""
+
+    file: BinaryIO
+    file_id: Optional[Tuple[int, int]]
+    offset: int = 0
+    mtime_ns: int = 0
 
 
 def _open_shared_read(path: Path) -> BinaryIO:
@@ -85,6 +99,7 @@ class FileTailerConfig:
     max_bytes_per_poll: int = DEFAULT_MAX_BYTES_PER_POLL
     overflow_policy: Literal["backpressure", "drop"] = "backpressure"
     rotation_mode: Literal["rename", "rename_or_truncate"] = DEFAULT_ROTATION_MODE
+    max_pending_rotations: int = DEFAULT_MAX_PENDING_ROTATIONS
 
     def __post_init__(self) -> None:
         """Thẩm định cấu hình, giới hạn bộ nhớ và chống Path Traversal (TC-SEC-006)."""
@@ -94,6 +109,8 @@ class FileTailerConfig:
             raise ValueError("read_chunk_size phải lớn hơn 0")
         if self.max_bytes_per_poll <= 0:
             raise ValueError("max_bytes_per_poll phải lớn hơn 0")
+        if self.max_pending_rotations <= 0:
+            raise ValueError("max_pending_rotations phải lớn hơn 0")
         if self.overflow_policy not in ("backpressure", "drop"):
             raise ValueError(f"overflow_policy không hợp lệ: '{self.overflow_policy}'")
         if self.rotation_mode not in ("rename", "rename_or_truncate"):
@@ -154,9 +171,13 @@ class FileTailer:
         self._head_prefix: bytes = b""
         self._skipping_oversized_line: bool = False
         self._has_opened_once: bool = False
+        self._siblings_snapshotted: bool = False
         self._is_running: bool = False
         self._file_id: Optional[Tuple[int, int]] = None
         self._task: Optional[asyncio.Task] = None
+        self._pending_segments: Deque[_OpenSegment] = deque()
+        self._preexisting_siblings: Dict[Tuple[int, int], Tuple[int, int]] = {}
+        self._drained_history: "OrderedDict[Tuple[int, int], Tuple[int, int]]" = OrderedDict()
 
     @property
     def is_running(self) -> bool:
@@ -226,6 +247,10 @@ class FileTailer:
             return False
 
         try:
+            if not self._siblings_snapshotted:
+                self._snapshot_preexisting_siblings(target_path)
+                self._siblings_snapshotted = True
+
             f = _open_shared_read(target_path)
             stat_res = os.fstat(f.fileno())
             self._file_id = self._get_file_id(stat_res)
@@ -267,15 +292,265 @@ class FileTailer:
             return False
 
     def close(self) -> None:
-        """Đóng tệp và giải phóng tài nguyên."""
+        """Đóng tệp hiện tại, các phân đoạn chờ xoay và giải phóng tài nguyên."""
         if self._file and not self._file.closed:
             self._file.close()
+        while self._pending_segments:
+            seg = self._pending_segments.popleft()
+            if not seg.file.closed:
+                seg.file.close()
         self._file = None
         self._last_offset = 0
         self._file_id = None
         self._has_opened_once = False
+        self._siblings_snapshotted = False
+        self._head_prefix = b""
+        self._preexisting_siblings.clear()
+        self._drained_history.clear()
+        self._reset_stream_state()
+
+    @staticmethod
+    def _extract_rotation_index(path: Path, target_path: Path) -> Optional[int]:
+        """Trích xuất chỉ số xoay số học từ tên tệp sao lưu (vd: app.log.1 hoặc app.1.log)."""
+        if path.name.startswith(f"{target_path.name}."):
+            suffix_part = path.name[len(target_path.name) + 1 :]
+            if suffix_part.isdigit():
+                return int(suffix_part)
+        elif target_path.suffix and path.suffix == target_path.suffix and path.stem.startswith(target_path.stem):
+            tail = path.stem[len(target_path.stem) :]
+            if len(tail) >= 2 and tail[0] in ".-_" and tail[1:].isdigit():
+                return int(tail[1:])
+        return None
+
+    def _iter_rotated_sibling_paths(self, target_path: Path) -> List[Path]:
+        """Liệt kê các tệp anh em cùng gốc tên (không nén) trong phạm vi thư mục hợp lệ."""
+        try:
+            entries = list(target_path.parent.iterdir())
+        except OSError:
+            return []
+
+        siblings: List[Path] = []
+        for entry in entries:
+            if entry.name == target_path.name or not entry.is_file():
+                continue
+            if entry.suffix.lower() in COMPRESSED_SUFFIXES:
+                continue
+            if self.config.allowed_dir is not None:
+                try:
+                    entry.resolve().relative_to(self.config.allowed_dir)
+                except ValueError:
+                    continue
+
+            is_dot_suffix = entry.name.startswith(f"{target_path.name}.")
+            is_indexed_stem = (
+                bool(target_path.suffix)
+                and entry.suffix == target_path.suffix
+                and entry.stem.startswith(target_path.stem)
+                and len(entry.stem) > len(target_path.stem)
+                and entry.stem[len(target_path.stem)] in ".-_"
+                and entry.stem[len(target_path.stem) + 1 :].isdigit()
+            )
+            if is_dot_suffix or is_indexed_stem:
+                siblings.append(entry)
+
+        return siblings
+
+    def _snapshot_preexisting_siblings(self, target_path: Path) -> None:
+        """Ghi nhận các tệp xoay đã tồn tại trước khi khởi động để không đọc nhầm lịch sử cũ."""
+        self._preexisting_siblings.clear()
+        for sib in self._iter_rotated_sibling_paths(target_path):
+            try:
+                st = os.stat(sib)
+            except OSError:
+                continue
+            sib_id = self._get_file_id(st)
+            if sib_id is not None:
+                self._preexisting_siblings[sib_id] = (int(st.st_mtime_ns), int(st.st_size))
+
+    def _record_drained_segment(
+        self,
+        f: BinaryIO,
+        file_id: Optional[Tuple[int, int]],
+        fallback_mtime_ns: int,
+        fallback_size: int,
+    ) -> None:
+        """Lưu dấu phân đoạn đã đọc xong hoặc bị loại để tránh phát hiện lại."""
+        if file_id is None:
+            return
+        mtime_ns = fallback_mtime_ns
+        size = fallback_size
+        try:
+            st = os.fstat(f.fileno())
+            mtime_ns = int(st.st_mtime_ns)
+            size = int(st.st_size)
+        except OSError:
+            pass
+
+        if file_id in self._drained_history:
+            self._drained_history.move_to_end(file_id)
+        self._drained_history[file_id] = (mtime_ns, size)
+        while len(self._drained_history) > MAX_HISTORY_ENTRIES:
+            self._drained_history.popitem(last=False)
+
+    def _is_known_or_open_segment(
+        self,
+        file_id: Optional[Tuple[int, int]],
+        mtime_ns: int,
+        size: int,
+    ) -> bool:
+        """Kiểm tra file_id có đang mở, đang chờ hoặc đã đọc xong trước đó không."""
+        if file_id is None:
+            return True
+        if file_id == self._file_id:
+            return True
+        if any(seg.file_id == file_id for seg in self._pending_segments):
+            return True
+        if self._preexisting_siblings.get(file_id) == (mtime_ns, size):
+            return True
+        if self._drained_history.get(file_id) == (mtime_ns, size):
+            return True
+        return False
+
+    def _count_lines_bounded(self, f: BinaryIO, start_offset: int) -> int:
+        """Đếm số dòng chưa đọc theo chunk giới hạn khi một phân đoạn bị loại do tràn hàng đợi xoay."""
+        count = 0
+        saw_trailing_bytes = False
+        try:
+            f.seek(start_offset, os.SEEK_SET)
+            while True:
+                chunk = f.read(self.config.read_chunk_size)
+                if not chunk:
+                    break
+                count += chunk.count(b"\n")
+                saw_trailing_bytes = not chunk.endswith(b"\n")
+            return count + (1 if saw_trailing_bytes else 0)
+        except OSError:
+            return 1
+
+    def _enqueue_pending_segment(self, seg: _OpenSegment) -> None:
+        """Đưa phân đoạn mới vào hàng chờ xoay; nếu vượt ngưỡng thì loại cũ nhất và ghi nhận dropped_lines."""
+        if len(self._pending_segments) >= self.config.max_pending_rotations:
+            evicted = self._pending_segments.popleft()
+            dropped = self._count_lines_bounded(evicted.file, evicted.offset)
+            self.metrics.dropped_lines += dropped
+            self._record_drained_segment(evicted.file, evicted.file_id, evicted.mtime_ns, evicted.offset)
+            if not evicted.file.closed:
+                evicted.file.close()
+            logger.warning(
+                "Pending rotation segments exceeded limit (%d); dropped %d unread lines",
+                self.config.max_pending_rotations,
+                dropped,
+            )
+        self._pending_segments.append(seg)
+
+    def _discover_rotations(self) -> None:
+        """Phát hiện chuỗi xoay tệp liên tiếp (kể cả khi đang tạm dừng do queue đầy)."""
+        if self._file is None:
+            return
+        target_path = Path(self.config.file_path)
+        if not target_path.exists():
+            return
+
+        try:
+            curr_stat = os.stat(target_path)
+        except OSError:
+            return
+
+        curr_id = self._get_file_id(curr_stat)
+        latest_id = self._pending_segments[-1].file_id if self._pending_segments else self._file_id
+        if latest_id is None or curr_id is None or curr_id == latest_id:
+            return
+
+        anchor_idx: Optional[int] = None
+        candidates: List[Tuple[Path, Optional[int], int, BinaryIO, Tuple[int, int]]] = []
+
+        for sib in self._iter_rotated_sibling_paths(target_path):
+            try:
+                st = os.stat(sib)
+            except OSError:
+                continue
+
+            cand_id = self._get_file_id(st)
+            if cand_id == latest_id:
+                anchor_idx = self._extract_rotation_index(sib, target_path)
+                continue
+            if cand_id is None or cand_id == curr_id:
+                continue
+            if self._is_known_or_open_segment(cand_id, int(st.st_mtime_ns), int(st.st_size)):
+                continue
+
+            try:
+                f = _open_shared_read(sib)
+            except OSError:
+                continue
+
+            try:
+                fstat = os.fstat(f.fileno())
+                f_id = self._get_file_id(fstat)
+                f_mtime = int(fstat.st_mtime_ns)
+                f_size = int(fstat.st_size)
+            except OSError:
+                f.close()
+                continue
+
+            if f_id is None or f_id == curr_id or self._is_known_or_open_segment(f_id, f_mtime, f_size):
+                f.close()
+                continue
+
+            candidates.append((sib, self._extract_rotation_index(sib, target_path), f_mtime, f, f_id))
+
+        numeric_indices = [item[1] for item in candidates if item[1] is not None]
+        use_ascending_idx = (
+            anchor_idx is not None and bool(numeric_indices) and all(idx > anchor_idx for idx in numeric_indices)
+        )
+
+        def _sort_key(item: Tuple[Path, Optional[int], int, BinaryIO, Tuple[int, int]]) -> Tuple[int, int, int, str]:
+            path, rot_idx, mtime_ns, _, _ = item
+            if rot_idx is None:
+                return (mtime_ns, 1, 0, path.name)
+            idx_rank = rot_idx if use_ascending_idx else -rot_idx
+            return (mtime_ns, 0, idx_rank, path.name)
+
+        candidates.sort(key=_sort_key)
+        for _, _, f_mtime, f, f_id in candidates:
+            self._enqueue_pending_segment(_OpenSegment(file=f, file_id=f_id, offset=0, mtime_ns=f_mtime))
+
+        try:
+            target_f = _open_shared_read(target_path)
+        except OSError:
+            return
+
+        try:
+            tstat = os.fstat(target_f.fileno())
+            t_id = self._get_file_id(tstat)
+            t_mtime = int(tstat.st_mtime_ns)
+            t_size = int(tstat.st_size)
+        except OSError:
+            target_f.close()
+            return
+
+        if self._is_known_or_open_segment(t_id, t_mtime, t_size):
+            target_f.close()
+            return
+
+        self._enqueue_pending_segment(_OpenSegment(file=target_f, file_id=t_id, offset=0, mtime_ns=t_mtime))
+
+    def _advance_to_next_segment(self) -> None:
+        """Chuyển từ phân đoạn đã đọc vét xong sang phân đoạn kế tiếp trong hàng chờ xoay."""
+        if self._file is not None:
+            self._record_drained_segment(self._file, self._file_id, self._last_mtime_ns, self._last_offset)
+            if not self._file.closed:
+                self._file.close()
+
+        next_seg = self._pending_segments.popleft()
+        self._file = next_seg.file
+        self._file_id = next_seg.file_id
+        self._last_offset = next_seg.offset
+        self._last_mtime_ns = next_seg.mtime_ns
         self._head_prefix = b""
         self._reset_stream_state()
+        self._refresh_head_prefix()
+        self.metrics.rotations_detected += 1
 
     def _read_within_budget(self, bytes_budget: int) -> Tuple[List[RawEvent], int, bool, bool]:
         """Đọc dữ liệu từ handle hiện tại trong giới hạn bytes_budget.
@@ -332,10 +607,27 @@ class FileTailer:
         return drained, True, remaining_budget
 
     def check_log_rotation(self, bytes_budget: Optional[int] = None) -> Tuple[bool, List[RawEvent], int]:
-        """Phát hiện và xử lý xoay tệp (ưu tiên kiểm tra đổi inode trước truncate)."""
+        """Phát hiện và xử lý xoay tệp (ưu tiên đổi inode và hỗ trợ chuỗi xoay liên tiếp)."""
         budget = self.config.max_bytes_per_poll if bytes_budget is None else bytes_budget
         target_path = Path(self.config.file_path)
-        if self._file is None or not target_path.exists():
+        if self._file is None:
+            return False, [], budget
+
+        self._discover_rotations()
+
+        if self._pending_segments:
+            all_drained: List[RawEvent] = []
+            rotated_any = False
+            while self._pending_segments:
+                drained_events, fully_drained, budget = self._drain_old_handle_before_switch(budget)
+                all_drained.extend(drained_events)
+                if not fully_drained:
+                    return rotated_any, all_drained, budget
+                self._advance_to_next_segment()
+                rotated_any = True
+            return rotated_any, all_drained, budget
+
+        if not target_path.exists():
             return False, [], budget
 
         try:
@@ -344,29 +636,12 @@ class FileTailer:
             curr_mtime = int(curr_stat.st_mtime_ns)
             curr_id = self._get_file_id(curr_stat)
 
-            # Ưu tiên 1: Kiểm tra tệp bị thay thế (rename/create rotation) TRƯỚC kiểm tra kích thước
-            # để tránh trường hợp tệp mới ngắn hơn _last_offset bị nhận nhầm thành truncate trên handle cũ.
-            if self._file_id is not None and curr_id is not None and curr_id != self._file_id:
-                logger.info("Log rotation detected (file replaced with new identity)")
-                drained_events, fully_drained, remaining_budget = self._drain_old_handle_before_switch(budget)
-                if not fully_drained:
-                    # Giữ nguyên handle cũ nếu chạm giới hạn byte hoặc queue đầy để tiếp tục vét ở lượt sau
-                    return False, drained_events, remaining_budget
-
-                self.metrics.rotations_detected += 1
-                self._file.close()
-                self._file = None
-                self._last_offset = 0
-                self._file_id = None
-                self._head_prefix = b""
-                self._reset_stream_state()
-                self.open_file(seek_to_end=False)
-                return True, drained_events, remaining_budget
-
-            # Ưu tiên 2: Cùng inode nhưng tệp bị thu nhỏ kích thước thực sự hoặc bị truncate + ghi đè nhanh
+            # Cùng inode nhưng tệp bị thu nhỏ kích thước thực sự hoặc bị truncate + ghi đè nhanh
             # Tuyệt đối không kích hoạt rotation chỉ vì đổi mtime để tránh phát lại dòng cũ.
-            if self.config.rotation_mode == "rename_or_truncate" and (
-                curr_size < self._last_offset or self._has_head_prefix_changed()
+            if (
+                self.config.rotation_mode == "rename_or_truncate"
+                and (curr_id is None or self._file_id is None or curr_id == self._file_id)
+                and (curr_size < self._last_offset or self._has_head_prefix_changed())
             ):
                 logger.info(
                     "Log rotation detected (file truncated from %d to %d)",
@@ -538,22 +813,23 @@ class FileTailer:
 
     def read_available(self) -> List[RawEvent]:
         """Đọc dữ liệu log có sẵn theo từng chunk giới hạn bộ nhớ."""
+        if self._file is None and not self.open_file():
+            if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+                self.metrics.backpressure_pauses += 1
+            return []
+
         if self.config.overflow_policy == "backpressure" and self._is_queue_full():
+            self._discover_rotations()
             self.metrics.backpressure_pauses += 1
             return []
 
         events: List[RawEvent] = []
         bytes_budget = self.config.max_bytes_per_poll
 
-        if self._file is not None:
-            _, drained_events, bytes_budget = self.check_log_rotation(bytes_budget)
-            events.extend(drained_events)
-            if bytes_budget <= 0 or (self.config.overflow_policy == "backpressure" and self._is_queue_full()):
-                return events
-
-        if self._file is None:
-            if not self.open_file():
-                return events
+        _, drained_events, bytes_budget = self.check_log_rotation(bytes_budget)
+        events.extend(drained_events)
+        if bytes_budget <= 0 or (self.config.overflow_policy == "backpressure" and self._is_queue_full()):
+            return events
 
         new_events, _, _, _ = self._read_within_budget(bytes_budget)
         events.extend(new_events)
@@ -563,6 +839,12 @@ class FileTailer:
         """Khởi động tác vụ nền theo dõi tệp (File Tailer Background Task)."""
         if self._is_running:
             return
+        target_path = Path(self.config.file_path)
+        if not self._siblings_snapshotted:
+            self._snapshot_preexisting_siblings(target_path)
+            self._siblings_snapshotted = True
+        if self._file is None and target_path.exists() and target_path.is_file():
+            self.open_file()
         self._is_running = True
         self._task = asyncio.create_task(self._run_loop())
         logger.info("FileTailer background task started for %s", self.config.file_path)

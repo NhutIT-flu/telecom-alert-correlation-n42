@@ -415,6 +415,184 @@ class TestFileTailerStep1To6:
 
         tailer.close()
 
+    def test_step3_double_rotation_while_queue_full_logrotate_style_no_poll_between(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Xoay 2 lần liên tiếp kiểu logrotate lúc queue đầy (không gọi poll ở giữa) vẫn giữ đủ tệp trung gian."""
+        log_file = tmp_path / "app.log"
+        # Tệp xoay cũ có sẵn trước lúc khởi động không được phép đọc lại
+        ancient_file = tmp_path / "app.log.9"
+        ancient_file.write_bytes(b"ANCIENT_OLD_LINE\n")
+
+        log_file.write_bytes(b"ID=001\nID=002\nID=003\nID=004\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, allowed_dir=tmp_path, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        # Đọc 2 dòng đầu làm đầy queue (tệp 1 còn lại ID=003, ID=004 chưa đọc)
+        first_batch = tailer.read_available()
+        assert [e.payload for e in first_batch] == [b"ID=001", b"ID=002"]
+        assert queue.full()
+
+        # Xoay lần 1 kiểu logrotate: app.log -> app.log.1, tạo tệp 2 mới
+        log_file.rename(tmp_path / "app.log.1")
+        log_file.write_bytes(b"ID=005\nID=006\nID=007\n")
+
+        # Xoay lần 2 liên tiếp khi queue VẪN ĐẦY và chưa có poll ở giữa:
+        # app.log.1 -> app.log.2, app.log -> app.log.1, tạo tệp 3 mới
+        (tmp_path / "app.log.1").rename(tmp_path / "app.log.2")
+        log_file.rename(tmp_path / "app.log.1")
+        log_file.write_bytes(b"ID=008\nID=009\n")
+
+        # Kiểm tra lúc queue đầy: read_available phát hiện rotation nhưng tạm dừng đúng chỗ
+        assert tailer.read_available() == []
+
+        collected = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        for _ in range(10):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 9 and metrics.rotations_detected == 2:
+                break
+
+        assert collected == [f"ID={i:03d}".encode("utf-8") for i in range(1, 10)]
+        assert b"ANCIENT_OLD_LINE" not in collected
+        assert metrics.rotations_detected == 2
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+
+    def test_step3_double_rotation_while_queue_full_sequential_names_and_partial_lines(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Xoay 2 lần đặt tên tăng dần (.1, .2) và có dòng dở cuối tệp xoay khi queue đầy."""
+        log_file = tmp_path / "seq.log"
+        log_file.write_bytes(b"ID=001\nID=002\nID=003\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, allowed_dir=tmp_path, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001", b"ID=002"]
+        assert queue.full()
+
+        # Tệp 1 thêm dòng dở trước khi đổi sang .1
+        with open(log_file, "ab") as f:
+            f.write(b"BROKEN_HALF_1")
+        log_file.rename(tmp_path / "seq.log.1")
+
+        # Tệp 2 có dòng hoàn chỉnh + dòng dở trước khi đổi sang .2
+        log_file.write_bytes(b"ID=004\nID=005\nBROKEN_HALF_2")
+        log_file.rename(tmp_path / "seq.log.2")
+
+        # Tệp 3 hiện hành
+        log_file.write_bytes(b"ID=006\nID=007\n")
+
+        collected = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        for _ in range(10):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 7 and metrics.rotations_detected == 2:
+                break
+
+        assert collected == [f"ID={i:03d}".encode("utf-8") for i in range(1, 8)]
+        assert metrics.rotations_detected == 2
+        # Chỉ 2 đoạn dở dang bị loại bỏ, không mất dòng hoàn chỉnh nào
+        assert metrics.dropped_lines == 2
+
+        tailer.close()
+
+    def test_step3_triple_rotation_across_polls_while_queue_full_even_if_backup_unlinked(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Xoay nhiều lần qua các lượt poll khi queue đầy kể cả khi tệp backup trung gian bị xóa sau đó."""
+        log_file = tmp_path / "unlink_mid.log"
+        log_file.write_bytes(b"ID=001\nID=002\nID=003\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, allowed_dir=tmp_path, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001", b"ID=002"]
+
+        # Xoay 1 -> poll khi queue đầy để giữ handle tệp 2
+        backup1 = tmp_path / "unlink_mid.log.1"
+        log_file.rename(backup1)
+        log_file.write_bytes(b"ID=004\nID=005\n")
+        assert tailer.read_available() == []
+
+        # Xóa tệp backup 1 cũ rồi xoay tiếp tệp 2 sang .1 và tạo tệp 3 -> poll khi queue vẫn đầy
+        backup1.unlink()
+        log_file.rename(backup1)
+        log_file.write_bytes(b"ID=006\nID=007\n")
+        assert tailer.read_available() == []
+
+        # Xóa tệp backup lần nữa (nhờ handle đã giữ nên vẫn đọc được!) và tạo tệp 4
+        backup1.unlink()
+        log_file.rename(backup1)
+        log_file.write_bytes(b"ID=008\nID=009\n")
+
+        collected = [queue.get_nowait().payload for _ in range(queue.qsize())]
+        for _ in range(12):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 9 and metrics.rotations_detected == 3:
+                break
+
+        assert collected == [f"ID={i:03d}".encode("utf-8") for i in range(1, 10)]
+        assert metrics.rotations_detected == 3
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+
+    def test_step3_max_pending_rotations_overflow_counts_dropped_lines(self, tmp_path: Path) -> None:
+        """Khi số tệp xoay chờ vượt max_pending_rotations, phải loại cũ nhất và ghi nhận dropped_lines > 0."""
+        log_file = tmp_path / "cap_rot.log"
+        log_file.write_bytes(b"ID=001\nID=002\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=1)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            allowed_dir=tmp_path,
+            from_beginning=True,
+            max_pending_rotations=1,
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        # Làm đầy queue bằng ID=001 (tệp 1 còn ID=002)
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001"]
+
+        # Xoay 3 lần liên tiếp trong khi max_pending_rotations=1 -> phân đoạn trung gian phải bị loại có đếm drop
+        log_file.rename(tmp_path / "cap_rot.log.1")
+        log_file.write_bytes(b"ID=003\nID=004\n")
+        assert tailer.read_available() == []
+
+        (tmp_path / "cap_rot.log.1").rename(tmp_path / "cap_rot.log.2")
+        log_file.rename(tmp_path / "cap_rot.log.1")
+        log_file.write_bytes(b"ID=005\nID=006\n")
+        assert tailer.read_available() == []
+
+        assert metrics.dropped_lines >= 2
+
+        collected = [queue.get_nowait().payload]
+        for _ in range(8):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+
+        assert b"ID=005" in collected and b"ID=006" in collected
+        tailer.close()
+
     # --------------------------------------------------------------------------
     # BƯỚC 4: Cơ chế thử lại khi tệp chưa sẵn sàng (Retry Policy)
     # --------------------------------------------------------------------------
@@ -664,3 +842,62 @@ class TestFileTailerStep1To6:
         assert mixed_metrics.dropped_lines == 1
 
         mixed_tailer.close()
+
+    @pytest.mark.asyncio
+    async def test_step6_async_multi_rotation_under_slow_consumer(self, tmp_path: Path) -> None:
+        """End-to-end bất đồng bộ: consumer chậm + queue nhỏ + xoay tệp 3 lần liên tiếp không mất ID nào."""
+        log_file = tmp_path / "async_multi.log"
+        log_file.write_bytes(b"")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=2)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            allowed_dir=tmp_path,
+            poll_interval=0.02,
+            from_beginning=True,
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+        await tailer.start()
+
+        received: list[bytes] = []
+
+        async def slow_consumer() -> None:
+            while len(received) < 20:
+                ev = await asyncio.wait_for(queue.get(), timeout=3.0)
+                received.append(ev.payload)
+                await asyncio.sleep(0.015)
+
+        consumer_task = asyncio.create_task(slow_consumer())
+
+        # Ghi 20 dòng qua 3 lần xoay tệp
+        with open(log_file, "ab") as f:
+            for i in range(1, 6):
+                f.write(f"ID={i:03d}\n".encode("utf-8"))
+
+        log_file.rename(tmp_path / "async_multi.log.1")
+        with open(log_file, "wb") as f:
+            for i in range(6, 11):
+                f.write(f"ID={i:03d}\n".encode("utf-8"))
+
+        (tmp_path / "async_multi.log.1").rename(tmp_path / "async_multi.log.2")
+        log_file.rename(tmp_path / "async_multi.log.1")
+        with open(log_file, "wb") as f:
+            for i in range(11, 16):
+                f.write(f"ID={i:03d}\n".encode("utf-8"))
+
+        await asyncio.sleep(0.05)
+
+        (tmp_path / "async_multi.log.2").rename(tmp_path / "async_multi.log.3")
+        (tmp_path / "async_multi.log.1").rename(tmp_path / "async_multi.log.2")
+        log_file.rename(tmp_path / "async_multi.log.1")
+        with open(log_file, "wb") as f:
+            for i in range(16, 21):
+                f.write(f"ID={i:03d}\n".encode("utf-8"))
+
+        await consumer_task
+        await tailer.stop()
+
+        assert received == [f"ID={i:03d}".encode("utf-8") for i in range(1, 21)]
+        assert metrics.rotations_detected == 3
+        assert metrics.dropped_lines == 0
