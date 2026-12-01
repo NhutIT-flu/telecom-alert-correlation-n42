@@ -13,11 +13,15 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 VendorType = Literal["cisco", "huawei", "fortinet", "linux", "unknown"]
-ParseStatusType = Literal["parsed", "fallback"]
+ParseStatusType = Literal["parsed", "partial", "fallback"]
+NormalizedSeverityType = Literal["CRITICAL", "MAJOR", "WARNING", "INFO", "DEBUG", "UNKNOWN"]
+PortStateType = Literal["UP", "DOWN"]
+SeveritySourceType = Literal["PRI", "VENDOR", "UNKNOWN"]
+TimestampOriginType = Literal["PARSED", "INFERRED", "RECEIVED_FALLBACK"]
 
 
 class AlertEvent(BaseModel):
-    """Thực thể dữ liệu chuẩn hóa đại diện cho một sự kiện cảnh báo viễn thông."""
+    """Thực thể dữ liệu chuẩn hóa đại diện cho một sự kiện cảnh báo viễn thông (khớp DDL bảng events)."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -34,21 +38,39 @@ class AlertEvent(BaseModel):
         description="True nếu năm/múi giờ được suy diễn (mặc định True với RFC 3164 và fallback)",
     )
     source_ip: str = Field(description="Địa chỉ IP nguồn gửi bản tin (transport IP)")
-    hostname: str = Field(description="Tên thiết bị bóc tách từ header hoặc IP nguồn khi fallback")
-    facility: int = Field(ge=0, le=23, description="Mã phân loại dịch vụ theo RFC 5424 (0-23)")
-    severity: int = Field(ge=0, le=7, description="Mức độ nghiêm trọng theo RFC 5424 (0-7)")
+    hostname: str = Field(description="Tên thiết bị bóc tách từ header hoặc IP nguồn khi thiếu hostname")
+    facility: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=23,
+        description="Mã phân loại dịch vụ theo RFC 5424 (0-23); None nếu bản tin không có PRI",
+    )
+    severity: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=7,
+        description="Mức độ nghiêm trọng theo Syslog PRI RFC 5424 (0-7); None nếu không có PRI",
+    )
     vendor: VendorType = Field(description="Hãng thiết bị viễn thông hoặc unknown")
     program: Optional[str] = Field(default=None, description="Tên tiến trình/tag phát sinh cảnh báo")
     mnemonic: Optional[str] = Field(default=None, description="Mã nhận dạng sự kiện của hãng")
     category: str = Field(default="unknown", description="Phân loại nghiệp vụ chuẩn hóa")
     message: str = Field(default="", description="Nội dung thông điệp cảnh báo đã bóc tách")
     raw_payload: str = Field(default="", description="Bản tin gốc đầy đủ nguyên trạng")
-    parse_status: ParseStatusType = Field(default="parsed", description="Trạng thái bóc tách (parsed hoặc fallback)")
-    parse_error: Optional[str] = Field(default=None, description="Mã lỗi khi parse_status=fallback")
+    parse_status: ParseStatusType = Field(
+        default="parsed",
+        description="Trạng thái bóc tách (parsed, partial hoặc fallback)",
+    )
+    parse_error: Optional[str] = Field(
+        default=None,
+        description="Mã lỗi khi parse_status là partial hoặc fallback",
+    )
 
     @field_validator("facility", "severity", mode="before")
     @classmethod
-    def validate_strict_int(cls, v: object) -> int:
+    def validate_strict_int(cls, v: object) -> Optional[int]:
+        if v is None:
+            return None
         if isinstance(v, bool):
             raise ValueError("Boolean values are not allowed for facility/severity")
         if not isinstance(v, int):
@@ -62,7 +84,10 @@ class AlertEvent(BaseModel):
             raise ValueError("Value must be a datetime object")
         if v.tzinfo is None or v.tzinfo.utcoffset(v) is None:
             raise ValueError("Datetime must be timezone-aware")
-        return v.astimezone(timezone.utc)
+        try:
+            return v.astimezone(timezone.utc)
+        except OverflowError as e:
+            raise ValueError("Datetime overflows UTC range") from e
 
     @field_validator("source_ip", mode="before")
     @classmethod
@@ -84,3 +109,66 @@ class AlertEvent(BaseModel):
     def raw_log(self) -> str:
         """Thuộc tính tương thích ngược trỏ về raw_payload."""
         return self.raw_payload
+
+
+class CiscoAlertEvent(AlertEvent):
+    """Mô hình mở rộng của AlertEvent cho kết quả bóc tách cảnh báo Cisco IOS XR / IOS / Nexus (N42-23)."""
+
+    timestamp_origin: Optional[TimestampOriginType] = Field(
+        default=None,
+        description="Nguồn gốc thời gian sự kiện (PARSED, INFERRED, RECEIVED_FALLBACK)",
+    )
+    card_location: Optional[str] = Field(
+        default=None,
+        description="Vị trí card/module phần cứng (ví dụ LC/0/1/CPU0), tách riêng khỏi hostname",
+    )
+    vendor_severity: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=7,
+        description="Mức độ nghiêm trọng gốc do hãng ghi trong mã cảnh báo (0-7)",
+    )
+    normalized_severity: Optional[NormalizedSeverityType] = Field(
+        default=None,
+        description="Mức độ nghiệp vụ chuẩn hóa (CRITICAL/MAJOR/WARNING/INFO/DEBUG/UNKNOWN)",
+    )
+    severity_conflict: bool = Field(
+        default=False,
+        description="True nếu mức từ PRI mâu thuẫn với mức gốc của hãng",
+    )
+    severity_source: Optional[SeveritySourceType] = Field(
+        default=None,
+        description="Nguồn xác định mức độ nghiêm trọng chuẩn hóa (PRI, VENDOR, UNKNOWN)",
+    )
+    interface: Optional[str] = Field(
+        default=None,
+        description="Tên cổng/giao diện mạng được chuẩn hóa (ví dụ TenGigE0/1/0/4, GigabitEthernet0/1)",
+    )
+    state: Optional[PortStateType] = Field(
+        default=None,
+        description="Trạng thái vận hành của cổng (UP hoặc DOWN)",
+    )
+    duplicate_ip: Optional[str] = Field(
+        default=None,
+        description="Địa chỉ IP trùng lặp trong cảnh báo xung đột IP (ví dụ %IP-4-DUPADDR)",
+    )
+    mac_address: Optional[str] = Field(
+        default=None,
+        description="Địa chỉ MAC nguồn trong cảnh báo xung đột IP",
+    )
+
+    @field_validator("vendor_severity", mode="before")
+    @classmethod
+    def validate_strict_vendor_severity(cls, v: object) -> Optional[int]:
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("Boolean values are not allowed for vendor_severity")
+        if not isinstance(v, int):
+            raise ValueError("vendor_severity must be an integer")
+        return v
+
+    def to_alert_event(self) -> AlertEvent:
+        """Chuyển về thực thể AlertEvent chuẩn 17 trường để lưu xuống bảng events."""
+        base_data = {name: getattr(self, name) for name in AlertEvent.model_fields}
+        return AlertEvent(**base_data)
