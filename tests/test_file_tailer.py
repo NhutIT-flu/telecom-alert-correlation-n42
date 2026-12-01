@@ -117,6 +117,45 @@ class TestFileTailerStep1To6:
 
         tailer.close()
 
+    def test_step2_crlf_exact_max_line_length_split_and_internal_cr_preserved(self, tmp_path: Path) -> None:
+        """Kiểm tra dòng dài đúng max_line_length tách CRLF qua 2 chunk không drop nhầm và giữ \\r nội dòng."""
+        log_file = tmp_path / "crlf_edge.log"
+        log_file.write_bytes(b"ABCDEFGH\r\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            from_beginning=True,
+            max_line_length=8,
+            read_chunk_size=9,
+            max_bytes_per_poll=9,
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        # Lượt 1 đọc 9 byte "ABCDEFGH\\r" — chưa đủ \\n nhưng phần nội dung thực tế mới là 8 byte (== max_line_length)
+        events1 = tailer.read_available()
+        assert events1 == []
+        assert metrics.oversized_lines_dropped == 0
+        assert tailer.line_buffer == b"ABCDEFGH\r"
+
+        # Lượt 2 đọc nốt byte "\\n" còn lại và phát đúng dòng 8 byte
+        events2 = tailer.read_available()
+        assert len(events2) == 1
+        assert events2[0].payload == b"ABCDEFGH"
+        assert metrics.oversized_lines_dropped == 0
+        assert metrics.dropped_lines == 0
+
+        # Kiểm tra \\r nằm giữa dòng được bảo toàn, chỉ bỏ đúng \\r cuối trước \\n
+        with open(log_file, "ab") as f:
+            f.write(b"ab\rcd\r\n")
+
+        events3 = tailer.read_available()
+        assert len(events3) == 1
+        assert events3[0].payload == b"ab\rcd"
+
+        tailer.close()
+
     # --------------------------------------------------------------------------
     # BƯỚC 3: Cơ chế xoay tệp (Log Rotation Support)
     # --------------------------------------------------------------------------
@@ -592,6 +631,144 @@ class TestFileTailerStep1To6:
 
         assert b"ID=005" in collected and b"ID=006" in collected
         tailer.close()
+
+    def test_step3_ignores_summary_and_non_rotation_sidecar_files(self, tmp_path: Path) -> None:
+        """Chỉ nhận diện tệp xoay hậu tố số dương <target>.<N>; bỏ qua .summary, .json, .tmp, .0 và tệp khác."""
+        log_file = tmp_path / "app.log"
+        log_file.write_bytes(b"ID=001\nID=002\n")
+
+        # Tệp phụ tồn tại trước lúc khởi động và cả sau lúc xoay đều không được phép đọc
+        (tmp_path / "app.log.summary").write_bytes(b"SUMMARY_BEFORE\n")
+        (tmp_path / "app.log.0").write_bytes(b"ZERO_SUFFIX\n")
+        (tmp_path / "app-1.log").write_bytes(b"DASH_STEM\n")
+        (tmp_path / "app.1.log").write_bytes(b"MID_INDEX\n")
+        (tmp_path / "other.log").write_bytes(b"OTHER_FILE\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=1)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, allowed_dir=tmp_path, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001"]
+
+        # Tạo thêm tệp .summary/.json/.tmp sau khi tailer đang chạy và xoay tệp 2 lần lúc queue đầy
+        (tmp_path / "app.log.summary").write_bytes(b"SUMMARY_AFTER\n")
+        (tmp_path / "app.log.json").write_bytes(b'{"summary": 1}\n')
+        (tmp_path / "app.log.tmp").write_bytes(b"TEMP_ARTIFACT\n")
+
+        log_file.rename(tmp_path / "app.log.1")
+        log_file.write_bytes(b"ID=003\n")
+        (tmp_path / "app.log.1").rename(tmp_path / "app.log.2")
+        log_file.rename(tmp_path / "app.log.1")
+        log_file.write_bytes(b"ID=004\n")
+
+        collected = [queue.get_nowait().payload]
+        for _ in range(10):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 4 and metrics.rotations_detected == 2:
+                break
+
+        assert collected == [b"ID=001", b"ID=002", b"ID=003", b"ID=004"]
+        assert metrics.rotations_detected == 2
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+
+    def test_step3_multi_rotation_skewed_mtime_preserves_exact_id_order(self, tmp_path: Path) -> None:
+        """Khi các tệp xoay bị lệch mtime, thứ tự chuyển tiếp vẫn phải theo chỉ số xoay chứ không theo mtime."""
+        log_file = tmp_path / "skew.log"
+        ancient_file = tmp_path / "skew.log.9"
+        ancient_file.write_bytes(b"ANCIENT_PREEXISTING\n")
+        log_file.write_bytes(b"ID=001\nID=002\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=1)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, allowed_dir=tmp_path, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"ID=001"]
+
+        # Xoay 3 lần liên tiếp khi queue đầy:
+        # skew.log.3 (File 1), skew.log.2 (File 2), skew.log.1 (File 3), skew.log (File 4)
+        log_file.rename(tmp_path / "skew.log.1")
+        log_file.write_bytes(b"ID=003\nID=004\n")
+
+        (tmp_path / "skew.log.1").rename(tmp_path / "skew.log.2")
+        log_file.rename(tmp_path / "skew.log.1")
+        log_file.write_bytes(b"ID=005\nID=006\n")
+
+        (tmp_path / "skew.log.2").rename(tmp_path / "skew.log.3")
+        (tmp_path / "skew.log.1").rename(tmp_path / "skew.log.2")
+        log_file.rename(tmp_path / "skew.log.1")
+        log_file.write_bytes(b"ID=007\nID=008\n")
+
+        # Cố tình làm lệch mtime: mtime(skew.log.2) > mtime(skew.log.1) và chạm mtime của skew.log.9 cũ
+        base_ns = time.time_ns()
+        os.utime(tmp_path / "skew.log.1", ns=(base_ns - 10_000_000_000, base_ns - 10_000_000_000))
+        os.utime(tmp_path / "skew.log.2", ns=(base_ns + 20_000_000_000, base_ns + 20_000_000_000))
+        os.utime(ancient_file, ns=(base_ns + 30_000_000_000, base_ns + 30_000_000_000))
+
+        collected = [queue.get_nowait().payload]
+        for _ in range(15):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 8 and metrics.rotations_detected == 3:
+                break
+
+        assert collected == [f"ID={i:03d}".encode("utf-8") for i in range(1, 9)]
+        assert b"ANCIENT_PREEXISTING" not in collected
+        assert metrics.rotations_detected == 3
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+
+    def test_step3_ignores_non_contiguous_stray_numeric_file_created_at_runtime(self, tmp_path: Path) -> None:
+        """Kiểm tra tệp số lẻ không liên tiếp (.99) tạo sau khi chạy không bị đọc nhầm hoặc rò handle."""
+        log_file = tmp_path / "rot.log"
+        log_file.write_bytes(b"ID=001\nID=002\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=1)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        first = tailer.read_available()
+        assert [e.payload for e in first] == [b"ID=001"]
+        assert queue.full()
+
+        # Xoay 2 lần trong lúc queue đầy -> tạo rot.log.2 và rot.log.1 hợp lệ
+        log_file.rename(tmp_path / "rot.log.1")
+        log_file.write_bytes(b"ID=003\nID=004\n")
+
+        (tmp_path / "rot.log.1").rename(tmp_path / "rot.log.2")
+        log_file.rename(tmp_path / "rot.log.1")
+        log_file.write_bytes(b"ID=005\nID=006\n")
+
+        # Tạo thêm tệp số nhảy cóc sau khi đã mở file
+        stray_file = tmp_path / "rot.log.99"
+        stray_file.write_bytes(b"STRAY_NON_CONTIGUOUS\n")
+
+        assert tailer.read_available() == []
+
+        collected = [queue.get_nowait().payload]
+        for _ in range(15):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 6 and metrics.rotations_detected == 2:
+                break
+
+        assert collected == [f"ID={i:03d}".encode("utf-8") for i in range(1, 7)]
+        assert b"STRAY_NON_CONTIGUOUS" not in collected
+        assert metrics.rotations_detected == 2
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+        # Xác nhận handle tới tệp .99 không bị giữ lại (có thể xóa sạch trên Windows)
+        stray_file.unlink()
 
     # --------------------------------------------------------------------------
     # BƯỚC 4: Cơ chế thử lại khi tệp chưa sẵn sàng (Retry Policy)

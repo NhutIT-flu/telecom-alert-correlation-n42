@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
-from typing import BinaryIO, Deque, Dict, List, Literal, Optional, Tuple, Union
+from typing import BinaryIO, Deque, Dict, List, Literal, Optional, Set, Tuple, Union
 
 from app.models.raw_event import RawEvent
 
@@ -28,7 +28,6 @@ DEFAULT_ROTATION_MODE: Literal["rename", "rename_or_truncate"] = "rename"
 DEFAULT_MAX_PENDING_ROTATIONS = 32
 MAX_HISTORY_ENTRIES = 128
 HEAD_PREFIX_BYTES = 256
-COMPRESSED_SUFFIXES = {".gz", ".bz2", ".xz", ".zip", ".zst", ".lz4"}
 
 
 @dataclass
@@ -103,6 +102,8 @@ class FileTailerConfig:
 
     def __post_init__(self) -> None:
         """Thẩm định cấu hình, giới hạn bộ nhớ và chống Path Traversal (TC-SEC-006)."""
+        if self.poll_interval < 0:
+            raise ValueError("poll_interval không được âm")
         if self.max_line_length <= 0:
             raise ValueError("max_line_length phải lớn hơn 0")
         if self.read_chunk_size <= 0:
@@ -176,8 +177,8 @@ class FileTailer:
         self._file_id: Optional[Tuple[int, int]] = None
         self._task: Optional[asyncio.Task] = None
         self._pending_segments: Deque[_OpenSegment] = deque()
-        self._preexisting_siblings: Dict[Tuple[int, int], Tuple[int, int]] = {}
-        self._drained_history: "OrderedDict[Tuple[int, int], Tuple[int, int]]" = OrderedDict()
+        self._preexisting_siblings: Set[Tuple[int, int]] = set()
+        self._drained_history: "OrderedDict[Tuple[int, int], None]" = OrderedDict()
 
     @property
     def is_running(self) -> bool:
@@ -202,6 +203,16 @@ class FileTailer:
     def _is_queue_full(self) -> bool:
         """Kiểm tra hàng đợi đã đầy hay chưa trước khi cấp phát/đọc thêm dữ liệu."""
         return self.queue is not None and hasattr(self.queue, "full") and bool(self.queue.full())
+
+    def _is_within_allowed_dir(self, path: Path) -> bool:
+        """Xác minh đường dẫn thực (sau resolve symlink) nằm trong allowed_dir."""
+        if self.config.allowed_dir is None:
+            return True
+        try:
+            path.resolve().relative_to(self.config.allowed_dir)
+            return True
+        except (OSError, ValueError):
+            return False
 
     def _reset_stream_state(self) -> None:
         """Đặt lại bộ đệm dòng khi chuyển tệp hoặc truncate."""
@@ -242,7 +253,7 @@ class FileTailer:
     def open_file(self, seek_to_end: Optional[bool] = None) -> bool:
         """Mở tệp tin và định vị con trỏ đọc ban đầu."""
         target_path = Path(self.config.file_path)
-        if not target_path.exists() or not target_path.is_file():
+        if not target_path.exists() or not target_path.is_file() or not self._is_within_allowed_dir(target_path):
             self.metrics.open_failures += 1
             return False
 
@@ -311,52 +322,38 @@ class FileTailer:
 
     @staticmethod
     def _extract_rotation_index(path: Path, target_path: Path) -> Optional[int]:
-        """Trích xuất chỉ số xoay số học từ tên tệp sao lưu (vd: app.log.1 hoặc app.1.log)."""
-        if path.name.startswith(f"{target_path.name}."):
-            suffix_part = path.name[len(target_path.name) + 1 :]
-            if suffix_part.isdigit():
-                return int(suffix_part)
-        elif target_path.suffix and path.suffix == target_path.suffix and path.stem.startswith(target_path.stem):
-            tail = path.stem[len(target_path.stem) :]
-            if len(tail) >= 2 and tail[0] in ".-_" and tail[1:].isdigit():
-                return int(tail[1:])
+        """Trích xuất chỉ số xoay số học chính tắc (<target>.<N> với N >= 1, không 0 dẫn đầu)."""
+        norm_name = os.path.normcase(path.name)
+        prefix = os.path.normcase(f"{target_path.name}.")
+        if not norm_name.startswith(prefix):
+            return None
+        suffix_part = path.name[len(prefix) :]
+        if suffix_part.isascii() and suffix_part.isdigit() and not suffix_part.startswith("0"):
+            return int(suffix_part)
         return None
 
     def _iter_rotated_sibling_paths(self, target_path: Path) -> List[Path]:
-        """Liệt kê các tệp anh em cùng gốc tên (không nén) trong phạm vi thư mục hợp lệ."""
+        """Chỉ liệt kê các tệp xoay hợp lệ có hậu tố số nguyên dương <target>.<N> trong thư mục cho phép."""
         try:
             entries = list(target_path.parent.iterdir())
         except OSError:
             return []
 
+        norm_target = os.path.normcase(target_path.name)
         siblings: List[Path] = []
         for entry in entries:
-            if entry.name == target_path.name or not entry.is_file():
+            if os.path.normcase(entry.name) == norm_target or not entry.is_file():
                 continue
-            if entry.suffix.lower() in COMPRESSED_SUFFIXES:
+            if self._extract_rotation_index(entry, target_path) is None:
                 continue
-            if self.config.allowed_dir is not None:
-                try:
-                    entry.resolve().relative_to(self.config.allowed_dir)
-                except ValueError:
-                    continue
-
-            is_dot_suffix = entry.name.startswith(f"{target_path.name}.")
-            is_indexed_stem = (
-                bool(target_path.suffix)
-                and entry.suffix == target_path.suffix
-                and entry.stem.startswith(target_path.stem)
-                and len(entry.stem) > len(target_path.stem)
-                and entry.stem[len(target_path.stem)] in ".-_"
-                and entry.stem[len(target_path.stem) + 1 :].isdigit()
-            )
-            if is_dot_suffix or is_indexed_stem:
-                siblings.append(entry)
+            if not self._is_within_allowed_dir(entry):
+                continue
+            siblings.append(entry)
 
         return siblings
 
     def _snapshot_preexisting_siblings(self, target_path: Path) -> None:
-        """Ghi nhận các tệp xoay đã tồn tại trước khi khởi động để không đọc nhầm lịch sử cũ."""
+        """Ghi nhận file_id các tệp xoay đã tồn tại trước khi khởi động để không đọc nhầm lịch sử cũ."""
         self._preexisting_siblings.clear()
         for sib in self._iter_rotated_sibling_paths(target_path):
             try:
@@ -365,49 +362,27 @@ class FileTailer:
                 continue
             sib_id = self._get_file_id(st)
             if sib_id is not None:
-                self._preexisting_siblings[sib_id] = (int(st.st_mtime_ns), int(st.st_size))
+                self._preexisting_siblings.add(sib_id)
 
-    def _record_drained_segment(
-        self,
-        f: BinaryIO,
-        file_id: Optional[Tuple[int, int]],
-        fallback_mtime_ns: int,
-        fallback_size: int,
-    ) -> None:
-        """Lưu dấu phân đoạn đã đọc xong hoặc bị loại để tránh phát hiện lại."""
+    def _record_drained_segment(self, file_id: Optional[Tuple[int, int]]) -> None:
+        """Lưu dấu file_id của phân đoạn đã đọc xong hoặc bị loại để tránh phát hiện lại."""
         if file_id is None:
             return
-        mtime_ns = fallback_mtime_ns
-        size = fallback_size
-        try:
-            st = os.fstat(f.fileno())
-            mtime_ns = int(st.st_mtime_ns)
-            size = int(st.st_size)
-        except OSError:
-            pass
-
         if file_id in self._drained_history:
             self._drained_history.move_to_end(file_id)
-        self._drained_history[file_id] = (mtime_ns, size)
+        self._drained_history[file_id] = None
         while len(self._drained_history) > MAX_HISTORY_ENTRIES:
             self._drained_history.popitem(last=False)
 
-    def _is_known_or_open_segment(
-        self,
-        file_id: Optional[Tuple[int, int]],
-        mtime_ns: int,
-        size: int,
-    ) -> bool:
-        """Kiểm tra file_id có đang mở, đang chờ hoặc đã đọc xong trước đó không."""
+    def _is_known_or_open_segment(self, file_id: Optional[Tuple[int, int]]) -> bool:
+        """Kiểm tra file_id có đang mở, đang chờ hoặc đã thuộc lịch sử trước đó không."""
         if file_id is None:
             return True
         if file_id == self._file_id:
             return True
         if any(seg.file_id == file_id for seg in self._pending_segments):
             return True
-        if self._preexisting_siblings.get(file_id) == (mtime_ns, size):
-            return True
-        if self._drained_history.get(file_id) == (mtime_ns, size):
+        if file_id in self._preexisting_siblings or file_id in self._drained_history:
             return True
         return False
 
@@ -433,7 +408,7 @@ class FileTailer:
             evicted = self._pending_segments.popleft()
             dropped = self._count_lines_bounded(evicted.file, evicted.offset)
             self.metrics.dropped_lines += dropped
-            self._record_drained_segment(evicted.file, evicted.file_id, evicted.mtime_ns, evicted.offset)
+            self._record_drained_segment(evicted.file_id)
             if not evicted.file.closed:
                 evicted.file.close()
             logger.warning(
@@ -448,7 +423,7 @@ class FileTailer:
         if self._file is None:
             return
         target_path = Path(self.config.file_path)
-        if not target_path.exists():
+        if not target_path.exists() or not self._is_within_allowed_dir(target_path):
             return
 
         try:
@@ -462,7 +437,7 @@ class FileTailer:
             return
 
         anchor_idx: Optional[int] = None
-        candidates: List[Tuple[Path, Optional[int], int, BinaryIO, Tuple[int, int]]] = []
+        candidates: List[Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = []
 
         for sib in self._iter_rotated_sibling_paths(target_path):
             try:
@@ -474,9 +449,7 @@ class FileTailer:
             if cand_id == latest_id:
                 anchor_idx = self._extract_rotation_index(sib, target_path)
                 continue
-            if cand_id is None or cand_id == curr_id:
-                continue
-            if self._is_known_or_open_segment(cand_id, int(st.st_mtime_ns), int(st.st_size)):
+            if cand_id is None or cand_id == curr_id or self._is_known_or_open_segment(cand_id):
                 continue
 
             try:
@@ -488,32 +461,59 @@ class FileTailer:
                 fstat = os.fstat(f.fileno())
                 f_id = self._get_file_id(fstat)
                 f_mtime = int(fstat.st_mtime_ns)
-                f_size = int(fstat.st_size)
             except OSError:
                 f.close()
                 continue
 
-            if f_id is None or f_id == curr_id or self._is_known_or_open_segment(f_id, f_mtime, f_size):
+            if f_id is None or f_id == curr_id or self._is_known_or_open_segment(f_id):
                 f.close()
                 continue
 
-            candidates.append((sib, self._extract_rotation_index(sib, target_path), f_mtime, f, f_id))
-
-        numeric_indices = [item[1] for item in candidates if item[1] is not None]
-        use_ascending_idx = (
-            anchor_idx is not None and bool(numeric_indices) and all(idx > anchor_idx for idx in numeric_indices)
-        )
-
-        def _sort_key(item: Tuple[Path, Optional[int], int, BinaryIO, Tuple[int, int]]) -> Tuple[int, int, int, str]:
-            path, rot_idx, mtime_ns, _, _ = item
+            rot_idx = self._extract_rotation_index(sib, target_path)
             if rot_idx is None:
-                return (mtime_ns, 1, 0, path.name)
-            idx_rank = rot_idx if use_ascending_idx else -rot_idx
-            return (mtime_ns, 0, idx_rank, path.name)
+                f.close()
+                continue
 
-        candidates.sort(key=_sort_key)
-        for _, _, f_mtime, f, f_id in candidates:
+            candidates.append((sib, rot_idx, f_mtime, f, f_id))
+
+        by_idx: Dict[int, Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = {}
+        for item in candidates:
+            rot_idx = item[1]
+            if rot_idx in by_idx:
+                item[3].close()
+            else:
+                by_idx[rot_idx] = item
+
+        selected: List[Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = []
+        if anchor_idx is not None:
+            if (anchor_idx - 1) in by_idx:
+                idx = anchor_idx - 1
+                while idx >= 1 and idx in by_idx:
+                    selected.append(by_idx[idx])
+                    idx -= 1
+            elif (anchor_idx + 1) in by_idx:
+                idx = anchor_idx + 1
+                while idx in by_idx:
+                    selected.append(by_idx[idx])
+                    idx += 1
+        elif 1 in by_idx:
+            chain: List[Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = []
+            idx = 1
+            while idx in by_idx:
+                chain.append(by_idx[idx])
+                idx += 1
+            selected = list(reversed(chain))
+
+        selected_handles = {id(item[3]) for item in selected}
+        for _, _, _, handle, _ in candidates:
+            if id(handle) not in selected_handles and not handle.closed:
+                handle.close()
+
+        for _, _, f_mtime, f, f_id in selected:
             self._enqueue_pending_segment(_OpenSegment(file=f, file_id=f_id, offset=0, mtime_ns=f_mtime))
+
+        if not self._is_within_allowed_dir(target_path):
+            return
 
         try:
             target_f = _open_shared_read(target_path)
@@ -524,21 +524,22 @@ class FileTailer:
             tstat = os.fstat(target_f.fileno())
             t_id = self._get_file_id(tstat)
             t_mtime = int(tstat.st_mtime_ns)
-            t_size = int(tstat.st_size)
         except OSError:
             target_f.close()
             return
 
-        if self._is_known_or_open_segment(t_id, t_mtime, t_size):
+        if t_id is None or t_id == self._file_id or any(seg.file_id == t_id for seg in self._pending_segments):
             target_f.close()
             return
 
+        self._preexisting_siblings.discard(t_id)
+        self._drained_history.pop(t_id, None)
         self._enqueue_pending_segment(_OpenSegment(file=target_f, file_id=t_id, offset=0, mtime_ns=t_mtime))
 
     def _advance_to_next_segment(self) -> None:
         """Chuyển từ phân đoạn đã đọc vét xong sang phân đoạn kế tiếp trong hàng chờ xoay."""
         if self._file is not None:
-            self._record_drained_segment(self._file, self._file_id, self._last_mtime_ns, self._last_offset)
+            self._record_drained_segment(self._file_id)
             if not self._file.closed:
                 self._file.close()
 
@@ -764,7 +765,7 @@ class FileTailer:
 
             raw_line = combined[pos:nl_pos]
             line_end_pos = nl_pos + 1
-            clean_line = raw_line.rstrip(b"\r")
+            clean_line = raw_line.removesuffix(b"\r")
 
             # Kiểm tra hàng đợi TRƯỚC khi tạo RawEvent và tiêu thụ dòng tiếp theo
             if clean_line and self.config.overflow_policy == "backpressure" and self._is_queue_full():
@@ -791,7 +792,8 @@ class FileTailer:
 
         # Xử lý phần dòng chưa có \n ở cuối chunk (giới hạn chặt bởi max_line_length)
         trailing = combined[pos:]
-        if len(trailing) > self.config.max_line_length:
+        effective_trailing_len = len(trailing) - (1 if trailing.endswith(b"\r") else 0)
+        if effective_trailing_len > self.config.max_line_length:
             self.metrics.oversized_lines_dropped += 1
             self.metrics.dropped_lines += 1
             logger.warning(
