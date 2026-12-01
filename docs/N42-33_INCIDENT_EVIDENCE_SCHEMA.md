@@ -1,6 +1,6 @@
 # N42-33 — Dữ liệu sự cố và liên kết bằng chứng
 
-Ngày thiết kế: 2026-11-30. Trạng thái: triển khai migration trên baseline N42-16; chờ BE2/TL xác nhận contract và chạy trên TimescaleDB lab trước tích hợp.
+Ngày thiết kế: 2026-11-30. Trạng thái: migration đã chạy trên TimescaleDB lab ngày 01/12/2026; chờ BE2/TL xác nhận contract trước tích hợp.
 
 ## Baseline và quyết định phạm vi
 
@@ -58,4 +58,4 @@ COMMIT;
 - FR-09/10, AC-04/05, TC-DB-004, TC-INT-002: migration và SQL verify mới kiểm tra dữ liệu; chưa chứng minh pipeline, lifecycle, API hoặc QA tích hợp.
 - BE2 xác nhận locator UUID/timestamp, FK với hypertable và cách triển khai trên DB dùng chung. TL/Lifecycle xác nhận retention, hành vi xóa incident và representation lịch sử/correction trước tích hợp.
 - M5 xác nhận tên bảng/contract revision, shape `params`, cơ chế publish bất biến và đối soát `rule_version` cho incident cũ; không coi bảng này là implementation hoàn chỉnh của M5.
-- Cần ghi môi trường, phiên bản DB/TimescaleDB, kết quả thực tế và người xác nhận sau khi chạy lab. Hiện chưa có kết quả thực thi SQL vì Docker engine không sẵn sàng trong phiên này.
+- Kết quả TimescaleDB lab và expected/actual được lưu tại [bằng chứng N42-33 ngày 01/12/2026](evidence/N42-33/lab-20261201/README.md). Chưa có xác nhận BE2 hoặc kết luận QA.
