@@ -11,7 +11,7 @@ def test_startup_loads_disabled_catalog() -> None:
     async def startup() -> None:
         async with main.app.router.lifespan_context(main.app):
             config = main.app.state.rule_configuration
-            assert config.version == "0.1.1"
+            assert config.version == "0.2.0"
             assert len(config.rules) == 3
             assert all(not rule.enabled for rule in config.rules)
 

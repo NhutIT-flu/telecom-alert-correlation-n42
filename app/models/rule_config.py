@@ -60,14 +60,49 @@ class CorrelationRule(_ConfigModel):
         return fields
 
 
+class LinkFlapParameters(_ConfigModel):
+    window_seconds: WindowSeconds
+    min_transitions: CountThreshold
+    interface_layer: Literal["physical", "protocol"]
+
+
+class LinkFlapRecovery(_ConfigModel):
+    mode: Literal["quiet_period"]
+    quiet_seconds: WindowSeconds
+
+
+class LinkFlapDefinition(_ConfigModel):
+    subscribed_event_types: list[Literal["interface_state_change"]] = Field(min_length=1, max_length=1)
+    group_by: list[Literal["device_id", "interface_name"]] = Field(min_length=2, max_length=2)
+    parameters: LinkFlapParameters
+    recovery: LinkFlapRecovery
+
+    @model_validator(mode="after")
+    def validate_group_by(self) -> "LinkFlapDefinition":
+        if self.group_by != ["device_id", "interface_name"]:
+            raise ValueError("LinkFlap group_by must be [device_id, interface_name]")
+        return self
+
+
+class LinkFlapRule(_ConfigModel):
+    rule_key: Literal["interface_link_flap"]
+    version: Annotated[int, Field(gt=0)]
+    name: NonEmptyText = Field(max_length=120)
+    handler_key: Literal["link_flap"]
+    handler_revision: NonEmptyText
+    enabled: Literal[False]
+    alert_severity: Annotated[int, Field(ge=0, le=7)]
+    definition: LinkFlapDefinition
+
+
 class RuleConfiguration(_ConfigModel):
     version: NonEmptyText = Field(max_length=64)
-    rules: list[CorrelationRule] = Field(min_length=1)
+    rules: list[CorrelationRule | LinkFlapRule] = Field(min_length=1)
 
     @field_validator("rules")
     @classmethod
-    def validate_rule_ids(cls, rules: list[CorrelationRule]) -> list[CorrelationRule]:
-        rule_ids = [rule.rule_id for rule in rules]
+    def validate_rule_ids(cls, rules: list[CorrelationRule | LinkFlapRule]) -> list[CorrelationRule | LinkFlapRule]:
+        rule_ids = [rule.rule_id if isinstance(rule, CorrelationRule) else rule.rule_key for rule in rules]
         if len(rule_ids) != len(set(rule_ids)):
             raise ValueError("rule_id values must be unique")
         return rules

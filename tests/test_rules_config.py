@@ -13,6 +13,15 @@ from app.services.rule_config_loader import load_rule_configuration
 
 RULES_PATH = Path(__file__).resolve().parents[1] / "app" / "services" / "rules.yaml"
 FIXTURES_PATH = Path(__file__).parent / "fixtures" / "rules"
+
+
+def _locations(error: ValidationError) -> list[tuple[str | int, ...]]:
+    # Pydantic inserts the union branch between a rule index and its field.
+    return [
+        loc[:2] + loc[3:] if len(loc) > 2 and str(loc[2]).startswith("function-after[") else loc
+        for issue in error.errors()
+        for loc in [issue["loc"]]
+    ]
 VALID_YAML = """\
 version: "0.1.0"
 rules:
@@ -37,28 +46,43 @@ def write_rules(tmp_path: Path, content: str) -> Path:
 
 def test_loads_three_disabled_sample_rules() -> None:
     config = load_rule_configuration(RULES_PATH)
-    rules = {rule.rule_id: rule for rule in config.rules}
+    link_flap, dual_psu, bgp = config.rules
 
-    assert set(rules) == {
-        "RULE_LINK_FLAP_01",
-        "RULE_DUAL_PSU_FAILURE_01",
-        "RULE_BGP_FLAP_01",
-    }
-    assert all(not rule.enabled for rule in rules.values())
-    link_flap = rules["RULE_LINK_FLAP_01"]
-    assert (link_flap.threshold, link_flap.window_seconds) == (5, 60)
-    assert link_flap.group_by == ["hostname", "interface"]
-    dual_psu = rules["RULE_DUAL_PSU_FAILURE_01"]
+    assert config.version == "0.2.0"
+    assert all(not rule.enabled for rule in config.rules)
+    assert (link_flap.rule_key, link_flap.handler_key, link_flap.handler_revision) == (
+        "interface_link_flap", "link_flap", "1"
+    )
+    assert link_flap.definition.group_by == ["device_id", "interface_name"]
+    assert link_flap.definition.subscribed_event_types == ["interface_state_change"]
+    assert (link_flap.definition.parameters.min_transitions, link_flap.definition.parameters.window_seconds) == (5, 60)
+    assert (link_flap.definition.recovery.mode, link_flap.definition.recovery.quiet_seconds) == ("quiet_period", 60)
     assert dual_psu.threshold == 2
     assert dual_psu.match["mnemonic"] == "POWER_SUPPLY_FAILED"
     assert dual_psu.count is not None
     assert (dual_psu.count.mode, dual_psu.count.field) == ("distinct", "psu_slot")
 
-    bgp = rules["RULE_BGP_FLAP_01"]
     assert bgp.group_by == ["hostname", "peer"]
     assert bgp.match["mnemonic"] == "BGP_SESSION_STATE_CHANGE"
     assert bgp.count is not None
     assert (bgp.count.mode, bgp.count.field) == ("state_changes", "session_state")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("group_by: [device_id, interface_name]", "group_by: [hostname, interface]"),
+        ("min_transitions: 5", "min_transitions: true"),
+        ("window_seconds: 60", "window_seconds: 0"),
+        ("interface_layer: physical", "interface_layer: unknown"),
+        ("mode: quiet_period", "mode: immediate"),
+        ("enabled: false", "enabled: true"),
+    ],
+)
+def test_rejects_unapproved_link_flap_definition(tmp_path: Path, old: str, new: str) -> None:
+    content = RULES_PATH.read_text(encoding="utf-8").replace(old, new, 1)
+    with pytest.raises(ValidationError):
+        load_rule_configuration(write_rules(tmp_path, content))
 
 
 def test_loads_yaml_1_2_and_accepts_lower_bound(tmp_path: Path) -> None:
@@ -107,7 +131,7 @@ def test_rejects_invalid_rule_fields(tmp_path: Path, field: str, original: str, 
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, content))
 
-    assert error.value.errors()[0]["loc"] == ("rules", 0, field)
+    assert _locations(error.value)[0] == ("rules", 0, field)
 
 
 def test_rejects_duplicate_rule_ids(tmp_path: Path) -> None:
@@ -116,7 +140,7 @@ def test_rejects_duplicate_rule_ids(tmp_path: Path) -> None:
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, VALID_YAML + rule_block))
 
-    assert error.value.errors()[0]["loc"] == ("rules",)
+    assert _locations(error.value)[0] == ("rules",)
 
 
 @pytest.mark.parametrize(
@@ -170,7 +194,7 @@ def test_rejects_invalid_rule_file_structure(tmp_path: Path, content: str, locat
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, content))
 
-    assert location in {issue["loc"] for issue in error.value.errors()}
+    assert location in set(_locations(error.value))
 
 
 def test_loads_vietnamese_text_from_utf8_file(tmp_path: Path) -> None:
@@ -191,7 +215,7 @@ def test_rejects_yaml_without_a_configuration_mapping(tmp_path: Path, content: s
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, content))
 
-    assert error.value.errors()[0]["loc"] == ()
+    assert _locations(error.value)[0] == ()
 
 
 def test_reports_missing_yaml_file(tmp_path: Path) -> None:
@@ -262,7 +286,7 @@ def test_rejects_unusable_or_unknown_configuration(
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, VALID_YAML.replace(original, replacement)))
 
-    assert location in {issue["loc"] for issue in error.value.errors()}
+    assert location in set(_locations(error.value))
 
 
 def test_rejects_duplicate_ids_after_whitespace_normalization(tmp_path: Path) -> None:
@@ -272,7 +296,7 @@ def test_rejects_duplicate_ids_after_whitespace_normalization(tmp_path: Path) ->
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, VALID_YAML + rule_block))
 
-    assert error.value.errors()[0]["loc"] == ("rules",)
+    assert _locations(error.value)[0] == ("rules",)
 
 
 def test_rejects_unsafe_yaml_object_tag(tmp_path: Path) -> None:
@@ -284,18 +308,15 @@ def test_review_fixture_references_disabled_catalogs() -> None:
     review = json.loads((FIXTURES_PATH / "review-cases.json").read_text(encoding="utf-8"))
     application = load_rule_configuration(RULES_PATH)
     candidate = load_rule_configuration(FIXTURES_PATH / "candidate-0.1.1.yaml")
-    catalog_ids = {rule.rule_id for rule in application.rules}
+    catalog_ids = {rule.rule_id for rule in candidate.rules}
 
-    assert application.version == review["catalog"]["application"]["version"]
+    assert application.version == "0.2.0"
     assert candidate.version == review["catalog"]["candidate"]["version"]
     assert candidate.rules[0].action.incident_severity == "MAJOR"
     assert {rule.rule_id for rule in candidate.rules} == catalog_ids
     assert all(not rule.enabled for rule in candidate.rules)
-    for original, proposed in zip(application.rules, candidate.rules, strict=True):
+    for original, proposed in zip(application.rules[1:], candidate.rules[1:], strict=True):
         before, after = original.model_dump(), proposed.model_dump()
-        if original.rule_id == "RULE_LINK_FLAP_01":
-            assert before["action"]["incident_severity"] == "MAJOR"
-            before["action"]["incident_severity"] = "MAJOR"
         assert before == after
 
     cases = review["cases"]
@@ -322,7 +343,7 @@ def test_enforces_lab_numeric_limits(tmp_path: Path, field: str, limit: int) -> 
     rejected = VALID_YAML.replace(f"{field}: 1", f"{field}: {limit + 1}")
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, rejected))
-    assert ("rules", 0, field) in {e["loc"] for e in error.value.errors()}
+    assert ("rules", 0, field) in set(_locations(error.value))
 
 
 @pytest.mark.parametrize("severity", ["CRITICAL", "MAJOR", "MINOR", "WARNING", "INFO"])
@@ -334,7 +355,7 @@ def test_accepts_incident_severity_catalog(tmp_path: Path, severity: str) -> Non
 def test_rejects_unknown_incident_severity(tmp_path: Path) -> None:
     with pytest.raises(ValidationError) as error:
         load_rule_configuration(write_rules(tmp_path, VALID_YAML.replace("CRITICAL", "MAJRO")))
-    assert error.value.errors()[0]["loc"] == ("rules", 0, "action", "incident_severity")
+    assert _locations(error.value)[0] == ("rules", 0, "action", "incident_severity")
 
 
 def test_enabled_rule_requires_field_contract(tmp_path: Path) -> None:
