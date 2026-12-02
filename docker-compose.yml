@@ -13,11 +13,22 @@ services:
       context: .
       dockerfile: Dockerfile.qa
     init: true
+    stop_grace_period: 2m
     ports:
       - "127.0.0.1:8091:8091"
     environment:
       QA_UDP_HOST: ${QA_UDP_HOST:-host.docker.internal}
       QA_API_URL: ${QA_API_URL:-http://host.docker.internal:8080/api/v1/events/ingest}
+      QA_CONTROL_HOST: ${QA_CONTROL_HOST:-}
+      QA_CONTROL_PORT: ${QA_CONTROL_PORT:-}
+      QA_CONTROL_USERNAME: ${QA_CONTROL_USERNAME:-}
+      QA_CONTROL_PASSWORD: ${QA_CONTROL_PASSWORD:-}
+      QA_CONTROL_BGP_PEER: ${QA_CONTROL_BGP_PEER:-}
+      QA_CONTROL_BGP_AS: ${QA_CONTROL_BGP_AS:-}
+      QA_CONTROL_RELAY_HOST: ${QA_CONTROL_RELAY_HOST:-}
+      QA_CONTROL_RELAY_PORT: ${QA_CONTROL_RELAY_PORT:-5514}
+      QA_CONTROL_SYSLOG_TAG: ${QA_CONTROL_SYSLOG_TAG:-}
+      QA_CONTROL_REST_URL: ${QA_CONTROL_REST_URL:-}
     volumes:
       - ./logs/generator:/results
     extra_hosts:

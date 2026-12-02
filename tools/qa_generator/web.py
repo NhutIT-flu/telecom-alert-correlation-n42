@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .engine import RunConfig, catalog, execute, prepare, preview
+from .control import ControlJobs
 
 STATIC = Path(__file__).parent / "static"
 FILES = {"generated.log", "expected.jsonl", "run.json"}
@@ -98,6 +99,9 @@ class Jobs:
 
 
 def handler_for(jobs):
+    control = ControlJobs(jobs.root)
+    jobs.control = control
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -122,6 +126,12 @@ def handler_for(jobs):
             try:
                 if path == "/health":
                     self.reply(200, {"status": "ok"})
+                elif path == "/api/control/catalog":
+                    self.reply(200, control.catalog())
+                elif path == "/api/control/runs":
+                    self.reply(200, control.history())
+                elif match := re.fullmatch(r"/api/control/runs/([a-f0-9]{32})/syslog\.log", path):
+                    self.reply(200, control.log_file(match[1]), "text/plain; charset=utf-8", f"n42-xrv-{match[1]}.log")
                 elif path == "/api/catalog":
                     self.reply(
                         200,
@@ -147,9 +157,15 @@ def handler_for(jobs):
                         return
                     data = (jobs.root / match[1] / match[2]).read_bytes()
                     self.reply(200, data, "application/octet-stream", match[2])
-                elif path in ("/", "/app.js", "/style.css"):
-                    filename = "index.html" if path == "/" else path[1:]
-                    mime = {"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}[filename]
+                elif path in ("/", "/generator", "/app.js", "/style.css", "/control.js"):
+                    filename = "control.html" if path == "/" else ("index.html" if path == "/generator" else path[1:])
+                    mime = {
+                        "control.html": "text/html",
+                        "index.html": "text/html",
+                        "app.js": "text/javascript",
+                        "control.js": "text/javascript",
+                        "style.css": "text/css",
+                    }[filename]
                     self.reply(200, (STATIC / filename).read_bytes(), mime + "; charset=utf-8")
                 else:
                     self.reply(404, {"error": "Không tìm thấy"})
@@ -173,7 +189,12 @@ def handler_for(jobs):
                 body = json.loads(self.rfile.read(size))
                 if not isinstance(body, dict):
                     raise ValueError("Request phải là JSON object")
-                if self.path == "/api/preview":
+                if self.path == "/api/control/runs":
+                    self.reply(202, control.start(body))
+                elif match := re.fullmatch(r"/api/control/runs/([a-f0-9]{32})/stop", self.path):
+                    control.cancel(match[1])
+                    self.reply(200, {"status": "stopping"})
+                elif self.path == "/api/preview":
                     self.reply(200, preview(RunConfig(**body)))
                 elif self.path == "/api/runs":
                     self.reply(202, jobs.start(RunConfig(**body)))
@@ -199,6 +220,7 @@ def main():
 
     def shutdown(*_):
         jobs.stop.set()
+        jobs.control.stop.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, shutdown)
@@ -208,8 +230,11 @@ def main():
         server.serve_forever()
     finally:
         jobs.stop.set()
+        jobs.control.stop.set()
         if jobs.worker:
             jobs.worker.join(timeout=5)
+        if jobs.control.worker:
+            jobs.control.worker.join(timeout=5)
         server.server_close()
 
 

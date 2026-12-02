@@ -17,6 +17,11 @@ def lab_address(value):
     return any(address in ipaddress.ip_network(net) for net in networks)
 
 
+def shared_ipv4_address(address):
+    """ipaddress classifies RFC 6598 shared space as neither private nor global."""
+    return isinstance(address, ipaddress.IPv4Address) and not (address.is_private or address.is_global)
+
+
 def resolve_lab(host, port):
     """Resolve once and pin the address; reject any answer outside the lab."""
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -81,6 +86,7 @@ class Output:
                 raise HTTPOutcomeUnknown("Mất phản hồi; không tự gửi lại POST") from exc
             if not 200 <= status < 300:
                 raise RuntimeError(f"HTTP {status}")
+            return status
 
     def close(self):
         if self.sock:

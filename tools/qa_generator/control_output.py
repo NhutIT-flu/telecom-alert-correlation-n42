@@ -1,0 +1,178 @@
+"""Collect IOS XR datagrams during one control run and deliver the chosen output."""
+
+from contextlib import contextmanager
+from http.client import HTTPException
+from ipaddress import IPv4Address
+import os
+import re
+import socket
+from threading import Event, Thread
+from time import monotonic
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from .transport import HTTPOutcomeUnknown, Output, lab_address, shared_ipv4_address
+
+HELLO_ACK = b"DA_KET_NOI_SYSLOG_THANH_CONG"
+MAX_MESSAGES = 64
+TAIL_SECONDS = 2
+
+
+def output_settings(channel):
+    if channel == "udp":
+        return None
+    host = os.getenv("QA_CONTROL_RELAY_HOST", "")
+    tag = os.getenv("QA_CONTROL_SYSLOG_TAG", "")
+    if not host or not tag:
+        raise ValueError("Cần IP relay và dấu nhận diện syslog riêng của XRv để chạy REST hoặc File")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,62}", tag):
+        raise ValueError(
+            "Dấu nhận diện syslog phải dài 3–63 ký tự, chỉ dùng chữ, số, dấu chấm, gạch ngang hoặc gạch dưới"
+        )
+    try:
+        address = IPv4Address(host)
+        port = int(os.getenv("QA_CONTROL_RELAY_PORT") or "5514")
+    except ValueError:
+        raise ValueError("Cấu hình IP hoặc cổng relay không hợp lệ") from None
+    if not 1 <= port <= 65535 or not (lab_address(address) or shared_ipv4_address(address)):
+        raise ValueError("Relay phải là địa chỉ nội bộ lab hoặc Tailscale với cổng UDP hợp lệ")
+    url = ""
+    if channel == "rest":
+        url = os.getenv("QA_CONTROL_REST_URL", "")
+        try:
+            parts = urlsplit(url)
+            port_valid = parts.port is None or parts.port > 0
+        except ValueError:
+            raise ValueError("URL REST của BE1 không hợp lệ") from None
+        if (
+            not port_valid
+            or parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.path != "/api/v1/events/ingest"
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError("Cần URL REST nội bộ của BE1 kết thúc bằng /api/v1/events/ingest")
+    return (str(address), port), tag, url
+
+
+def matching_state(payload, tag, target, bgp):
+    """Match the configured header identifier and only the requested interface or peer."""
+    if not re.match(r"^<\d{1,3}>", payload) or "\n" in payload or "\r" in payload or "\0" in payload:
+        return None
+    header, sep, message = payload.partition("%")
+    if not sep or not re.search(rf"(?<![\w.-]){re.escape(tag)}(?![\w.-])", header):
+        return None
+    if bgp:
+        pattern = rf"ROUTING-BGP-5-ADJCHANGE\s*:\s*neighbor\s+{re.escape(target)}\s+(Down|Up)\b"
+    else:
+        pattern = (
+            rf"PKT_INFRA-(?:LINK|LINEPROTO)-\d+-(?:CHANGED|UPDOWN)\s*:\s*"
+            rf"(?:Line protocol on )?Interface\s+{re.escape(target)},\s*"
+            r"changed state to (?:Administratively )?(Down|Up)\b"
+        )
+    match = re.match(pattern, message, re.IGNORECASE)
+    return match[1].lower() if match else None
+
+
+class RelayCapture:
+    def __init__(self, sock, tag, target, bgp):
+        self.sock = sock
+        self.tag = tag
+        self.target = target
+        self.bgp = bgp
+        self.stop = Event()
+        self.messages = {}
+        self.error = False
+        self.overflow = False
+        self.worker = Thread(target=self.collect, daemon=True)
+
+    def collect(self):
+        next_hello = monotonic() + 20
+        try:
+            while not self.stop.is_set():
+                if monotonic() >= next_hello:
+                    self.sock.send(b"HELLO")
+                    next_hello = monotonic() + 20
+                try:
+                    data = self.sock.recv(65535)
+                except TimeoutError:
+                    continue
+                try:
+                    payload = data.decode("utf-8").rstrip("\r\n")
+                except UnicodeDecodeError:
+                    continue
+                state = matching_state(payload, self.tag, self.target, self.bgp)
+                if state is None or payload in self.messages:
+                    continue
+                if len(self.messages) >= MAX_MESSAGES:
+                    self.overflow = True
+                    return
+                self.messages[payload] = state
+        except OSError:
+            self.error = True
+
+    def finish(self):
+        self.stop.set()
+        self.worker.join()
+
+
+@contextmanager
+def capture_output(settings, target, bgp):
+    relay, tag, url = settings
+    transport = Output(SimpleNamespace(mode="http", api_url=url)) if url else None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(relay)
+            sock.settimeout(0.2)
+            sock.send(b"HELLO")
+            deadline = monotonic() + 4
+            while monotonic() < deadline:
+                try:
+                    if sock.recv(65535).strip() == HELLO_ACK:
+                        break
+                except TimeoutError:
+                    continue
+            else:
+                raise ValueError("Relay chưa xác nhận HELLO")
+            capture = RelayCapture(sock, tag, target, bgp)
+            capture.worker.start()
+            try:
+                yield capture, transport
+            finally:
+                capture.finish()
+    finally:
+        if transport:
+            transport.close()
+
+
+def deliver(capture, transport, file_path, cancelled):
+    messages = list(capture.messages)
+    result = {
+        "captured": len(messages),
+        "accepted": 0,
+        "failed": 0,
+        "unknown": 0,
+        "complete": {"down", "up"}.issubset(capture.messages.values()) and not capture.error and not capture.overflow,
+        "file_ready": False,
+    }
+    if transport:
+        for message in messages:
+            if cancelled.is_set():
+                break
+            try:
+                status = transport.send(message)
+            except HTTPOutcomeUnknown:
+                result["unknown"] += 1
+            except (OSError, RuntimeError, HTTPException):
+                result["failed"] += 1
+            else:
+                result["accepted" if status == 201 else "failed"] += 1
+    elif messages:
+        temp = file_path.with_suffix(".log.tmp")
+        temp.write_text("\n".join(messages) + "\n", encoding="utf-8", newline="\n")
+        temp.replace(file_path)
+        result["file_ready"] = True
+    return result
