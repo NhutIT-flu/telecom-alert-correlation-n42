@@ -63,7 +63,7 @@ Các kiểu, `NOT NULL`, mặc định, CHECK và index dưới đây mô tả D
 | `raw_id` | UUID, PK, `gen_random_uuid()` | ID riêng cho mỗi lượt nhận, kể cả lần truyền lại. |
 | `raw_payload` | TEXT, `NOT NULL`, — | Nội dung gốc. DDL hiện lưu text, chưa phải byte array. |
 | `received_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Giờ nhận lượt raw này. |
-| `ingest_source` | VARCHAR(10), `NOT NULL`, — | Một trong `udp`, `api`, `file`. |
+| `ingest_source` | VARCHAR(10), `NOT NULL`, — | `udp`, `api`, `file`; `unknown` chỉ cho raw dựng từ dữ liệu cũ có `source_metadata.migration=n42-storage-v2`. |
 | `correlation_scope` | VARCHAR(100), `NOT NULL`, `live` | Phạm vi live hoặc replay do upstream quản lý. |
 | `source_metadata` | JSONB, `NOT NULL`, `{}` | Metadata tại thời điểm tiếp nhận; CHECK là object. |
 | `processing_metadata` | JSONB, `NOT NULL`, `{}` | Căn cứ parse/dedup và dấu vết migration; CHECK là object, được cập nhật sau tiếp nhận. |
@@ -223,6 +223,8 @@ PK `(component,correlation_scope)` bảo đảm một dòng runtime cho mỗi co
 ## Nâng cấp từ N42-16 và tương thích API
 
 DB cũ có `events.event_timestamp` làm cột phân vùng và `events.raw_payload`. Migration tạo hypertable mới theo `received_at`, chuyển locator raw/evidence/checkpoint, đối soát số hàng và rollback nếu lỗi. Không tự coi `normalization_status=NULL` là `success`: fallback lịch sử chuyển `partial`, `time_status=unknown`, `event_time=NULL`, `correlation_status=skipped` nếu còn pending; hàng khác chưa phân loại làm migration dừng. Dấu vết parser cũ được giữ trong `raw_syslogs.processing_metadata.legacy_event`. Xem [hướng dẫn migration và ca lab](../docs/N42_STORAGE_V2.md).
+
+Khi event cũ không có hàng raw, migration dựng raw creator để bảo toàn payload và gắn `ingest_source=unknown` cùng marker migration. Không gán kênh `api` nếu lịch sử không chứng minh điều đó. Hàng raw cũ đã có kênh được giữ nguyên.
 
 API/parser hiện vẫn dùng DTO `event_timestamp`, `raw_payload`, `parse_status`, còn API ingest đang xác nhận vào queue RAM; chưa có writer/reader TimescaleDB trong repo. BE2 phải rà adapter để raw được commit trước, không lấy giờ nhận làm giờ nguồn, dùng locator tổ hợp và thử luồng API–DB–worker trên bản sao trước cutover. PR schema và CI xanh chưa chứng minh tương thích API. Contract projection vào engine 001 (trong workspace specs chung) vẫn là nguồn cho shape worker.
 

@@ -117,6 +117,10 @@ FROM public.events_legacy_n42;
 
 ALTER TABLE public.raw_syslogs ADD COLUMN event_received_at TIMESTAMPTZ;
 ALTER TABLE public.raw_syslogs ADD COLUMN processing_metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE public.raw_syslogs DROP CONSTRAINT raw_syslogs_ingest_source_check;
+ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_ingest_source_v2 CHECK
+ (ingest_source IN ('udp','api','file') OR
+  (ingest_source='unknown' AND source_metadata->>'migration'='n42-storage-v2'));
 ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_processing_metadata_v2
  CHECK(jsonb_typeof(processing_metadata)='object');
 UPDATE public.raw_syslogs r SET event_received_at=e.received_at
@@ -126,7 +130,7 @@ UPDATE public.raw_syslogs r SET event_received_at=e.received_at
 INSERT INTO public.raw_syslogs
  (raw_payload,received_at,ingest_source,correlation_scope,source_metadata,
   parse_status,parse_error,event_id,event_timestamp)
-SELECT e.raw_payload,e.received_at,'api',e.correlation_scope,
+SELECT e.raw_payload,e.received_at,'unknown',e.correlation_scope,
  jsonb_build_object('migration','n42-storage-v2','original_event_timestamp',e.event_timestamp),
  CASE WHEN e.parse_status='fallback' OR e.normalization_status='partial'
       THEN 'partial' ELSE 'success' END,

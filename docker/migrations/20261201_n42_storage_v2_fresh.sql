@@ -36,7 +36,7 @@ CREATE INDEX idx_events_hostname_time_v2 ON public.events(hostname,event_time DE
 CREATE TABLE public.raw_syslogs (
  raw_id UUID PRIMARY KEY DEFAULT gen_random_uuid(), raw_payload TEXT NOT NULL,
  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
- ingest_source VARCHAR(10) NOT NULL CHECK(ingest_source IN ('udp','api','file')),
+ ingest_source VARCHAR(10) NOT NULL,
  correlation_scope VARCHAR(100) NOT NULL DEFAULT 'live',
  source_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
  processing_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -44,6 +44,9 @@ CREATE TABLE public.raw_syslogs (
    CHECK(parse_status IN ('pending','success','partial','failed','reused')),
  parse_error TEXT, event_id UUID, event_received_at TIMESTAMPTZ,
  CHECK(jsonb_typeof(source_metadata)='object'),
+ CONSTRAINT ck_raw_ingest_source_v2 CHECK
+   (ingest_source IN ('udp','api','file') OR
+    (ingest_source='unknown' AND source_metadata->>'migration'='n42-storage-v2')),
  CONSTRAINT ck_raw_processing_metadata_v2 CHECK(jsonb_typeof(processing_metadata)='object'),
  CONSTRAINT ck_raw_event_locator_v2 CHECK((event_id IS NULL)=(event_received_at IS NULL)),
  CONSTRAINT ck_raw_parse_link_v2 CHECK

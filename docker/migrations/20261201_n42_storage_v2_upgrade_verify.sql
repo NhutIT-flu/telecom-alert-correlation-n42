@@ -4,6 +4,19 @@ BEGIN
  IF (SELECT count(*) FROM public.events) <> 4 THEN
    RAISE EXCEPTION 'legacy event count changed';
  END IF;
+ IF (SELECT count(*) FROM public.raw_syslogs
+   WHERE event_id IN ('00000000-0000-4000-8000-000000000202',
+                      '00000000-0000-4000-8000-000000000203')
+     AND ingest_source='unknown'
+     AND source_metadata->>'migration'='n42-storage-v2') <> 2 THEN
+   RAISE EXCEPTION 'reconstructed raw source was invented';
+ END IF;
+ IF (SELECT count(*) FROM public.raw_syslogs
+   WHERE event_id IN ('00000000-0000-4000-8000-000000000201',
+                      '00000000-0000-4000-8000-000000000204')
+     AND ingest_source='udp') <> 3 THEN
+   RAISE EXCEPTION 'known raw source changed';
+ END IF;
  IF EXISTS (SELECT 1 FROM public.events
    WHERE id IN ('00000000-0000-4000-8000-000000000203',
                 '00000000-0000-4000-8000-000000000204')
