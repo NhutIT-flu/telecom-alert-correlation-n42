@@ -9,38 +9,35 @@ Căn cứ:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-try:
-    from psycopg2.extensions import connection as PgConnection
-except ImportError:
-    PgConnection = Any  # type: ignore
 
 INIT_DB_PATH = Path(__file__).resolve().parents[2] / "docker" / "init-db.sql"
 
 
 def parse_sql_statements(sql_content: str) -> List[str]:
-    """Tách nội dung tệp SQL thành danh sách các câu lệnh độc lập để thực thi."""
-    raw_statements = sql_content.split(";")
-    cleaned: List[str] = []
-    for stmt in raw_statements:
-        stmt = stmt.strip()
-        if not stmt:
-            continue
-        cleaned.append(stmt)
-    return cleaned
+    """Tách SQL, loại comment dòng/block và statement rỗng."""
+    without_block_comments = re.sub(r"/\*.*?\*/", "", sql_content, flags=re.DOTALL)
+    executable_lines = [
+        line.split("--", 1)[0].strip()
+        for line in without_block_comments.splitlines()
+    ]
+    executable_sql = "\n".join(executable_lines)
+
+    statements: List[str] = []
+    for raw in executable_sql.split(";"):
+        statement = raw.strip()
+        if statement:
+            statements.append(statement)
+    return statements
 
 
-def apply_init_ddl(conn: PgConnection, sql_path: Optional[Path] = None) -> int:
-    """Thực thi toàn bộ kịch bản DDL docker/init-db.sql vào CSDL TimescaleDB.
+def apply_init_ddl(conn: Any, sql_path: Optional[Path] = None) -> int:
+    """Áp dụng toàn bộ DDL nghiệp vụ trong một transaction duy nhất.
 
-    Args:
-        conn: Kết nối psycopg2 đang mở tới CSDL đích.
-        sql_path: Đường dẫn tệp DDL (mặc định trỏ tới docker/init-db.sql).
-
-    Returns:
-        Số câu lệnh SQL đã thực thi thành công.
+    Mọi câu lệnh thành công hoặc cùng rollback khi có lỗi. Không dùng
+    autocommit để tránh để lại bảng/index được tạo trước câu lệnh lỗi.
     """
     if sql_path is None:
         sql_path = INIT_DB_PATH
@@ -49,29 +46,27 @@ def apply_init_ddl(conn: PgConnection, sql_path: Optional[Path] = None) -> int:
     content = sql_path.read_text(encoding="utf-8")
     statements = parse_sql_statements(content)
 
-    executed_count = 0
     old_autocommit = conn.autocommit
-    conn.autocommit = True
+    if conn.status != 0:
+        conn.rollback()
+    conn.autocommit = False
+    executed_count = 0
     try:
         with conn.cursor() as cur:
+            cur.execute("BEGIN")
             for stmt in statements:
-                # Xử lý meta-command của psql (\gexec) nếu có
-                if r"\gexec" in stmt:
-                    cur.execute("SELECT 1 FROM pg_database WHERE datname = 'sonarqube';")
-                    if not cur.fetchone():
-                        cur.execute("CREATE DATABASE sonarqube;")
-                    executed_count += 1
-                    continue
-
                 cur.execute(stmt)
                 executed_count += 1
+        conn.commit()
+        return executed_count
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.autocommit = old_autocommit
 
-    return executed_count
 
-
-def get_hypertable_info(conn: PgConnection, table_name: str = "alert_events") -> Optional[Dict[str, Any]]:
+def get_hypertable_info(conn: Any, table_name: str = "events") -> Optional[Dict[str, Any]]:
     """Truy vấn thông tin Hypertable từ view hệ thống TimescaleDB."""
     with conn.cursor() as cur:
         cur.execute(
@@ -96,7 +91,7 @@ def get_hypertable_info(conn: PgConnection, table_name: str = "alert_events") ->
         }
 
 
-def get_table_indexes(conn: PgConnection, table_name: str) -> List[str]:
+def get_table_indexes(conn: Any, table_name: str) -> List[str]:
     """Lấy danh sách các chỉ mục đã được tạo trên bảng."""
     with conn.cursor() as cur:
         cur.execute(
@@ -109,7 +104,7 @@ def get_table_indexes(conn: PgConnection, table_name: str) -> List[str]:
         return [row[0] for row in cur.fetchall()]
 
 
-def check_table_constraints(conn: PgConnection, table_name: str) -> List[Dict[str, str]]:
+def check_table_constraints(conn: Any, table_name: str) -> List[Dict[str, str]]:
     """Truy vấn danh sách ràng buộc (Constraints) của bảng."""
     with conn.cursor() as cur:
         cur.execute(

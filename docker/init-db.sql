@@ -1,17 +1,13 @@
 -- ============================================================
 -- N4.2 - TELECOM ALERT CORRELATION SYSTEM
 -- Module M3/M4: TimescaleDB Schema Initialization
--- Ticket: N42-16 (Phạm Tấn Thành - BE2)
+-- Ticket: N42-16 / N42-30 (Phạm Tấn Thành - BE2)
 -- Căn cứ: docs/DECISIONS.md (D-02), docs/INTERFACES.md, DATA_AND_API_DESIGN.md
 -- ============================================================
 
 -- 1. Kích hoạt phần mở rộng TimescaleDB và Pgcrypto
 CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
--- Tạo database riêng cho SonarQube trên cùng PostgreSQL server (tránh cảnh báo Embedded H2)
-SELECT 'CREATE DATABASE sonarqube'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'sonarqube')\gexec;
 
 -- ============================================================
 -- 2. BẢNG DỮ LIỆU CẢNH BÁO VIỄN THÔNG (M2/M4 - events)
@@ -126,17 +122,12 @@ COMMENT ON TABLE alert_events IS 'Bảng liên kết các cảnh báo thành ph�
 -- ============================================================
 -- 8. ĐỀ XUẤT CHÍNH SÁCH NÉN DỮ LIỆU & LƯU TRỮ (Chờ phê duyệt)
 -- ============================================================
--- Trạng thái: ĐỀ XUẤT CHỜ DUYỆT (PROPOSED - PENDING FORMAL APPROVAL)
--- Căn cứ: docs/N42-16_DESIGN.md, DATA_AND_API_DESIGN.md Mục 2
---
--- Tuyệt đối KHÔNG kích hoạt tự động các lệnh nén và xóa retention trong
--- quá trình khởi tạo (bootstrap) CSDL. Các lệnh dưới đây chỉ là template
--- tham chiếu cho DBA sau khi có phê duyệt và bằng chứng phục hồi dữ liệu.
---
+-- Tuyệt đối KHÔNG kích hoạt retention/compression trong bootstrap.
+-- ALTER TABLE events SET (...);
+-- SELECT add_compression_policy('events', INTERVAL '7 days', if_not_exists => TRUE);
+-- SELECT add_retention_policy('events', INTERVAL '30 days', if_not_exists => TRUE);
 -- ALTER TABLE events SET (
 --     timescaledb.compress,
 --     timescaledb.compress_segmentby = 'hostname, vendor',
 --     timescaledb.compress_orderby = 'event_timestamp DESC'
 -- );
--- SELECT add_compression_policy('events', INTERVAL '7 days', if_not_exists => TRUE);
--- SELECT add_retention_policy('events', INTERVAL '30 days', if_not_exists => TRUE);

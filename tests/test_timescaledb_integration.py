@@ -20,19 +20,19 @@ from __future__ import annotations
 import subprocess
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Generator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 
 import pytest
 
 try:
     import psycopg2
     import psycopg2.errors
-    from psycopg2.extensions import connection as PgConnection
 
     HAS_PSYCOPG2 = True
 except ImportError:
     psycopg2 = None
-    PgConnection = Any  # type: ignore
     HAS_PSYCOPG2 = False
 
 from app.store.database import (
@@ -59,21 +59,19 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="module")
-def timescale_container() -> Generator[PgConnection, None, None]:
+def timescale_context():
     """Bước 2, 3, 4 & 6: Quản lý vòng đời container TimescaleDB bằng Testcontainers."""
     import os
-    from testcontainers.postgres import PostgresContainer
+    from testcontainers.community.postgres import PostgresContainer
 
     db_auth_secret = os.getenv("POSTGRES_PASSWORD", "n42_local_dev")
 
-    # Bước 2 & 3: Khởi chạy Docker container với port động
     with PostgresContainer(
         "timescale/timescaledb:latest-pg16",
         dbname="n42",
         username="n42",
         password=db_auth_secret,
     ) as postgres:
-        # Bước 4: Lấy URL kết nối động và thực thi migration DDL
         conn_url = postgres.get_connection_url().replace("+psycopg2", "")
         conn = psycopg2.connect(conn_url)
         conn.autocommit = False
@@ -81,10 +79,20 @@ def timescale_container() -> Generator[PgConnection, None, None]:
         # Thực thi kịch bản DDL chuẩn docker/init-db.sql
         apply_init_ddl(conn)
 
-        yield conn
+        yield postgres, conn
 
         conn.close()
         # Bước 6: Container tự động stop & remove khi thoát context manager
+
+
+@pytest.fixture(scope="module")
+def timescale_container(timescale_context):
+    """Adapter tương thích cho các ca TC-DB cũ chỉ cần connection."""
+    return timescale_context[1]
+
+
+def _conn_from_context(timescale_context):
+    return timescale_context[1]
 
 
 # ==============================================================================
@@ -92,26 +100,22 @@ def timescale_container() -> Generator[PgConnection, None, None]:
 # ==============================================================================
 
 
-def test_timescaledb_extension_and_hypertable(timescale_container: PgConnection) -> None:
-    """Xác thực Extension TimescaleDB hoạt động và alert_events là Hypertable 1 ngày."""
-    conn = timescale_container
+def test_timescaledb_extension_and_hypertable(timescale_context) -> None:
+    conn = _conn_from_context(timescale_context)
 
-    # 1. Kiểm tra Extension
     with conn.cursor() as cur:
         cur.execute("SELECT extname, extversion FROM pg_extension WHERE extname = 'timescaledb';")
         ext = cur.fetchone()
         assert ext is not None, "Extension timescaledb chưa được kích hoạt"
         assert ext[0] == "timescaledb"
 
-    # 2. Kiểm tra Hypertable từ view hệ thống
-    info = get_hypertable_info(conn, "alert_events")
-    assert info is not None, "Bảng alert_events không tồn tại trong timescaledb_information.hypertables"
-    assert info["hypertable_name"] == "alert_events"
+    info = get_hypertable_info(conn, "events")
+    assert info is not None, "Bảng events không tồn tại trong timescaledb_information.hypertables"
+    assert info["hypertable_name"] == "events"
     assert info["dimension_column"] == "event_timestamp"
-    assert "1 day" in info["chunk_time_interval"], f"Sai chu kỳ chunk: {info['chunk_time_interval']}"
+    assert "1 day" in info["chunk_time_interval"]
 
-    # 3. Kiểm tra các chỉ mục B-tree
-    indexes = get_table_indexes(conn, "alert_events")
+    indexes = get_table_indexes(conn, "events")
     expected_indexes = [
         "idx_alerts_ts_sev",
         "idx_alerts_host_ts",
@@ -122,7 +126,7 @@ def test_timescaledb_extension_and_hypertable(timescale_container: PgConnection)
         assert idx in indexes, f"Thiếu chỉ mục {idx} trên TimescaleDB"
 
 
-def test_tc_db_001_primary_key_uniqueness(timescale_container: PgConnection) -> None:
+def test_tc_db_001_primary_key_uniqueness(timescale_container) -> None:
     """TC-DB-001: Ràng buộc Unique trên (id, event_timestamp) - Primary Key Integrity.
 
     Kỳ vọng: Chèn trùng (id, event_timestamp) trên PostgreSQL ném lỗi UniqueViolation.
@@ -135,7 +139,7 @@ def test_tc_db_001_primary_key_uniqueness(timescale_container: PgConnection) -> 
         # Chèn lần 1 thành công
         cur.execute(
             """
-            INSERT INTO alert_events (
+            INSERT INTO events (
                 id, event_timestamp, received_at, source_ip, hostname,
                 facility, severity, vendor, message, raw_payload
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
@@ -149,7 +153,7 @@ def test_tc_db_001_primary_key_uniqueness(timescale_container: PgConnection) -> 
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO alert_events (
+                INSERT INTO events (
                     id, event_timestamp, received_at, source_ip, hostname,
                     facility, severity, vendor, message, raw_payload
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
@@ -159,7 +163,7 @@ def test_tc_db_001_primary_key_uniqueness(timescale_container: PgConnection) -> 
     conn.rollback()
 
 
-def test_tc_db_002_not_null_constraints(timescale_container: PgConnection) -> None:
+def test_tc_db_002_not_null_constraints(timescale_container) -> None:
     """TC-DB-002: Ràng buộc NOT NULL trên các trường bắt buộc trên PostgreSQL thật.
 
     Kỳ vọng: Chèn bản ghi thiếu raw_payload ném lỗi NotNullViolation.
@@ -173,7 +177,7 @@ def test_tc_db_002_not_null_constraints(timescale_container: PgConnection) -> No
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO alert_events (
+                INSERT INTO events (
                     id, event_timestamp, received_at, source_ip, hostname,
                     facility, severity, vendor, message, raw_payload
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL);
@@ -183,7 +187,7 @@ def test_tc_db_002_not_null_constraints(timescale_container: PgConnection) -> No
     conn.rollback()
 
 
-def test_tc_db_003_check_constraints_and_explain(timescale_container: PgConnection) -> None:
+def test_tc_db_003_check_constraints_and_explain(timescale_container) -> None:
     """TC-DB-003: Kiểm tra ràng buộc CHECK miền giá trị và Query Plan EXPLAIN.
 
     Kỳ vọng:
@@ -200,7 +204,7 @@ def test_tc_db_003_check_constraints_and_explain(timescale_container: PgConnecti
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO alert_events (
+                INSERT INTO events (
                     id, event_timestamp, received_at, source_ip, hostname,
                     facility, severity, vendor, message, raw_payload
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
@@ -214,7 +218,7 @@ def test_tc_db_003_check_constraints_and_explain(timescale_container: PgConnecti
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO alert_events (
+                INSERT INTO events (
                     id, event_timestamp, received_at, source_ip, hostname,
                     facility, severity, vendor, message, raw_payload
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
@@ -227,7 +231,7 @@ def test_tc_db_003_check_constraints_and_explain(timescale_container: PgConnecti
     with conn.cursor() as cur:
         cur.execute("""
             EXPLAIN
-            SELECT * FROM alert_events
+            SELECT * FROM events
             WHERE hostname = 'r-core-01'
             ORDER BY event_timestamp DESC;
             """)
@@ -241,11 +245,11 @@ def test_tc_db_003_check_constraints_and_explain(timescale_container: PgConnecti
         ), f"Plan không tối ưu theo Index: {plan_str}"
 
 
-def test_tc_db_004_cascade_referential_integrity(timescale_container: PgConnection) -> None:
+def test_tc_db_004_cascade_referential_integrity(timescale_container) -> None:
     """TC-DB-004: Kiểm tra tính toàn vẹn tham chiếu và cơ chế Cascade khi xóa Incident.
 
     Kỳ vọng:
-      1. Xóa Incident khỏi bảng incidents thì các liên kết trong incident_events tự động bị xóa (CASCADE).
+      1. Xóa Incident khỏi bảng alerts thì các liên kết trong alert_events tự động bị xóa (CASCADE).
       2. Các bản ghi sự kiện trong alert_events vẫn tồn tại nguyên vẹn.
     """
     conn = timescale_container
@@ -256,7 +260,7 @@ def test_tc_db_004_cascade_referential_integrity(timescale_container: PgConnecti
         # 1. Tạo 1 Incident
         cur.execute(
             """
-            INSERT INTO incidents (
+            INSERT INTO alerts (
                 id, incident_name, rule_key, hostname, root_cause_type,
                 severity, status, first_seen, last_seen, event_count
             ) VALUES (%s, 'Link Flap Storm', 'RULE_LINK_FLAP_01', 'r-agg-02', 'LINK_FLAP', 1, 'OPEN', %s, %s, 3);
@@ -264,12 +268,12 @@ def test_tc_db_004_cascade_referential_integrity(timescale_container: PgConnecti
             (incident_id, ts, ts),
         )
 
-        # 2. Tạo 3 cảnh báo và liên kết vào incident_events
+        # 2. Tạo 3 cảnh báo và liên kết vào alert_events
         for i in range(3):
             alert_id = str(uuid.uuid4())
             cur.execute(
                 """
-                INSERT INTO alert_events (
+                INSERT INTO events (
                     id, event_timestamp, received_at, source_ip, hostname,
                     facility, severity, vendor, message, raw_payload
                 ) VALUES (%s, %s, %s, %s, 'r-agg-02', 16, 3, 'cisco', %s, %s);
@@ -278,7 +282,7 @@ def test_tc_db_004_cascade_referential_integrity(timescale_container: PgConnecti
             )
             cur.execute(
                 """
-                INSERT INTO incident_events (incident_id, alert_id, event_timestamp)
+                INSERT INTO alert_events (incident_id, alert_id, event_timestamp)
                 VALUES (%s, %s, %s);
                 """,
                 (incident_id, alert_id, ts),
@@ -287,20 +291,101 @@ def test_tc_db_004_cascade_referential_integrity(timescale_container: PgConnecti
 
     # Xác nhận trước khi xóa
     with conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM incident_events WHERE incident_id = %s;", (incident_id,))
+        cur.execute("SELECT COUNT(*) FROM alert_events WHERE incident_id = %s;", (incident_id,))
         assert cur.fetchone()[0] == 3
 
     # 3. Xóa Incident
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM incidents WHERE id = %s;", (incident_id,))
+        cur.execute("DELETE FROM alerts WHERE id = %s;", (incident_id,))
     conn.commit()
 
-    # 4. Xác nhận CASCADE: incident_events bị xóa hết
+    # 4. Xác nhận CASCADE: alert_events bị xóa hết
     with conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM incident_events WHERE incident_id = %s;", (incident_id,))
-        assert cur.fetchone()[0] == 0, "incident_events không được xóa tự động qua CASCADE"
+        cur.execute("SELECT COUNT(*) FROM alert_events WHERE incident_id = %s;", (incident_id,))
+        assert cur.fetchone()[0] == 0, "alert_events không được xóa tự động qua CASCADE"
 
     # 5. Xác nhận alert_events gốc vẫn còn nguyên vẹn
     with conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM alert_events WHERE hostname = 'r-agg-02';")
+        cur.execute("SELECT COUNT(*) FROM events WHERE hostname = 'r-agg-02';")
         assert cur.fetchone()[0] >= 3, "Dữ liệu cảnh báo gốc trong alert_events bị xóa mất"
+
+
+def test_migration_rolls_back_if_later_statement_fails(timescale_context) -> None:
+    conn = _conn_from_context(timescale_context)
+
+    with TemporaryDirectory() as temp_dir:
+        bad_migration = Path(temp_dir) / "bad-migration.sql"
+        bad_migration.write_text(
+            "CREATE TABLE n42_migration_probe (id INTEGER);\n"
+            "CREATE TABLE n42_migration_probe (id INTEGER);\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(psycopg2.errors.DuplicateTable):
+            apply_init_ddl(conn, bad_migration)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'n42_migration_probe');"
+        )
+        assert cur.fetchone()[0] is False, "Migration lỗi đã để lại object sau câu lệnh trước đó"
+
+
+def test_restart_and_read_same_event_locator(timescale_context) -> None:
+    postgres, conn = timescale_context
+    event_id = str(uuid.uuid4())
+    event_ts = datetime.now(timezone.utc)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO events (
+                id, event_timestamp, received_at, source_ip, hostname,
+                facility, severity, vendor, message, raw_payload
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+            """,
+            (event_id, event_ts, event_ts, "192.0.2.10", "sw-restart-01", 16, 3, "cisco", "Synthetic restart event", "<187>Synthetic restart event"),
+        )
+    conn.commit()
+
+    conn.close()
+    wrapped = postgres.get_wrapped_container()
+    wrapped.restart(timeout=30)
+
+    import time
+    import psycopg2 as pg
+
+    reopened = None
+    conn_url = postgres.get_connection_url().replace("+psycopg2", "")
+    last_error = None
+    for _ in range(30):
+        try:
+            reopened = pg.connect(conn_url)
+            with reopened.cursor() as cur:
+                cur.execute("SELECT 1;")
+            break
+        except Exception as exc:
+            last_error = exc
+            if reopened is not None:
+                reopened.close()
+                reopened = None
+            time.sleep(1)
+
+    if reopened is None:
+        pytest.fail(
+            f"TimescaleDB không sẵn sàng sau container restart: {last_error}; "
+            f"container={wrapped.status}"
+        )
+
+    try:
+        with reopened.cursor() as cur:
+            cur.execute(
+                "SELECT id, event_timestamp, message FROM events WHERE id = %s AND event_timestamp = %s;",
+                (event_id, event_ts),
+            )
+            row = cur.fetchone()
+            assert row is not None
+            assert str(row[0]) == event_id
+            assert row[2] == "Synthetic restart event"
+    finally:
+        reopened.close()
