@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-VendorType = Literal["cisco", "huawei", "fortinet", "linux", "unknown"]
+VendorType = Literal["cisco", "juniper", "huawei", "fortinet", "linux", "unknown"]
 ParseStatusType = Literal["parsed", "partial", "fallback"]
 NormalizedSeverityType = Literal["CRITICAL", "MAJOR", "WARNING", "INFO", "DEBUG", "UNKNOWN"]
 PortStateType = Literal["UP", "DOWN"]
@@ -166,6 +166,66 @@ class CiscoAlertEvent(AlertEvent):
             raise ValueError("Boolean values are not allowed for vendor_severity")
         if not isinstance(v, int):
             raise ValueError("vendor_severity must be an integer")
+        return v
+
+    def to_alert_event(self) -> AlertEvent:
+        """Chuyển về thực thể AlertEvent chuẩn 17 trường để lưu xuống bảng events."""
+        base_data = {name: getattr(self, name) for name in AlertEvent.model_fields}
+        return AlertEvent(**base_data)
+
+
+class JuniperAlertEvent(AlertEvent):
+    """Mô hình mở rộng của AlertEvent cho kết quả bóc tách cảnh báo Juniper vMX và vJunos (N42-68)."""
+
+    timestamp_origin: Optional[TimestampOriginType] = Field(
+        default=None,
+        description="Nguồn gốc thời gian sự kiện (PARSED, INFERRED, RECEIVED_FALLBACK)",
+    )
+    vendor_severity: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=7,
+        description="Mức độ nghiêm trọng gốc do hãng ghi trong mã cảnh báo (0-7)",
+    )
+    normalized_severity: Optional[NormalizedSeverityType] = Field(
+        default=None,
+        description="Mức độ nghiệp vụ chuẩn hóa (CRITICAL/MAJOR/WARNING/INFO/DEBUG/UNKNOWN)",
+    )
+    severity_conflict: bool = Field(
+        default=False,
+        description="True nếu mức từ PRI mâu thuẫn với mức gốc của hãng",
+    )
+    severity_source: Optional[SeveritySourceType] = Field(
+        default=None,
+        description="Nguồn xác định mức độ nghiêm trọng chuẩn hóa (PRI, VENDOR, UNKNOWN)",
+    )
+    interface: Optional[str] = Field(
+        default=None,
+        description="Tên cổng/giao diện mạng trích từ ifName (ví dụ ge-3/2/4, ge-2/2/5)",
+    )
+    state: Optional[PortStateType] = Field(
+        default=None,
+        description="Trạng thái vận hành của cổng trích từ ifOperStatus (UP hoặc DOWN)",
+    )
+    if_admin_status: Optional[str] = Field(
+        default=None,
+        description="Trạng thái quản trị tách riêng từ ifAdminStatus (UP, DOWN, TESTING...)",
+    )
+    if_index: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Chỉ số giao diện SNMP trích từ ifIndex",
+    )
+
+    @field_validator("vendor_severity", "if_index", mode="before")
+    @classmethod
+    def validate_strict_optional_ints(cls, v: object) -> Optional[int]:
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("Boolean values are not allowed for integer fields")
+        if not isinstance(v, int):
+            raise ValueError("Value must be an integer")
         return v
 
     def to_alert_event(self) -> AlertEvent:
