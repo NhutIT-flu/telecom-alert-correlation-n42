@@ -63,13 +63,20 @@ Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp gi�
 
 ## 3. Quyết định Kỹ thuật 02: Hợp đồng Tiếp nhận REST API (DEC-02 - N42-14)
 
-### 3.1. Đặc tả Endpoint Tiếp nhận
-- **Đường dẫn chuẩn:** `POST /api/v1/events` (Hỗ trợ alias tương thích ngược: `POST /api/v1/events/ingest`).
+### 3.1. Phân biệt route hiện hành và route đích
+
+`POST /api/v1/events` là **route đích của hợp đồng v1.0.0** trong tài liệu/OpenAPI này; tại HEAD đang rà soát, route này chưa được expose bởi ứng dụng. Việc triển khai route và ánh xạ DTO/ACK thuộc **N42-14 (BE1)**; điều kiện ghi bền vững cho nhánh `201 persisted` phụ thuộc **N42-31**. Vì vậy, tài liệu này không coi contract là bằng chứng route đích đã chạy.
+
+`POST /api/v1/events/ingest` là **route hiện hành riêng của M1/BE1**, không phải alias tương thích của route đích. Mã hiện tại chỉ `put_nowait` `RawEvent` vào RAM queue rồi trả HTTP `201` với body `{"status":"SUCCESS","event_id":"<uuid>","received_at":"<UTC>"}`. Route này không parse, không ghi TimescaleDB, không trả `event_timestamp`; UUID trong phản hồi không phải locator `(event_id, event_timestamp)` của bản ghi đã lưu. Khi queue đầy, route hiện hành trả `503` và không trả ID thành công.
+
+Chỉ khi N42-14/N42-31 triển khai đúng contract đích thì `POST /api/v1/events` mới dùng các ACK ở mục 3.4. FE/QA không được suy diễn HTTP `201` của `/api/v1/events/ingest` là xác nhận persisted hoặc dùng UUID đó để gọi GET chi tiết.
+
+### 3.2. Đặc tả route đích `POST /api/v1/events`
 - **Headers:**
   - `Content-Type: application/json` (Bắt buộc).
   - `Idempotency-Key: <UUIDv4>` (Khuyến nghị): Mã định danh idempotency để chống gửi trùng lặp bản tin khi client retry mạng.
 
-### 3.2. Cấu trúc Request Body (`EventIngestRequest`)
+### 3.3. Cấu trúc Request Body (`EventIngestRequest`)
 Hỗ trợ cả gửi bản tin thô (Syslog Raw String) và gửi bản tin có metadata:
 `raw_message` giữ nguyên giá trị chuỗi Unicode sau JSON decode, kể cả space đầu/cuối, tab và CRLF; không trim hoặc normalize. Chuỗi rỗng bị từ chối; 1..65535 ký tự (không phải byte), chuỗi chỉ whitespace được giữ để parser xử lý. Chỉ `source_ip` được chuẩn hóa riêng. Không tuyên bố giữ nguyên cách escape hay whitespace của cả JSON HTTP body.
 ```json
@@ -88,7 +95,7 @@ Hoặc dạng nhận theo lô (Batch Ingest):
 }
 ```
 
-### 3.3. Phân định Ngữ nghĩa Trả về (ACK Semantics), Ràng buộc ID & Mã lỗi HTTP
+### 3.4. Phân định Ngữ nghĩa Trả về (ACK Semantics), Ràng buộc ID & Mã lỗi HTTP
 Request đơn trả `EventIngestResponse`; request có `items` luôn trả `EventIngestBatchResponse`, kể cả lô chỉ một phần tử. Quy tắc ACK từng phần tử và tính toàn lô ở mục 8; không dùng ACK đơn để đại diện cho cả lô.
 - **Quy tắc ràng buộc hành vi ACK sau commit trong hợp đồng:**
   - Việc hiện thực hóa luồng ghi bền vững thuộc các ticket triển khai ([N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14), [N42-31](https://nhutp2945-1793259952237.atlassian.net/browse/N42-31)), nhưng **hợp đồng N42-62 bắt buộc phân tách rõ điều kiện phản hồi**:

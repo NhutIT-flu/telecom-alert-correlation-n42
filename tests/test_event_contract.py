@@ -39,6 +39,7 @@ from app.schemas.event_contract import (
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FIXTURES_DIR = ROOT_DIR / "tests" / "fixtures" / "contract_v1"
 OPENAPI_PATH = ROOT_DIR / "docs" / "openapi-v1.yaml"
+DESIGN_PATH = ROOT_DIR / "docs" / "N42-62_DESIGN.md"
 
 
 def test_event_view_from_fixture() -> None:
@@ -135,6 +136,19 @@ def test_event_ingest_responses() -> None:
     assert queued_resp.status == "queued"
     assert queued_resp.receipt_id is not None
     assert queued_resp.event_id is None
+
+
+def test_contract_separates_current_ingest_route_from_target_route() -> None:
+    """CONTRACT-09: HTTP 201 enqueue hiện hành không được mô tả như ACK persisted."""
+    spec = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+    design = DESIGN_PATH.read_text(encoding="utf-8")
+
+    assert "/api/v1/events" in spec["paths"]
+    assert "/api/v1/events/ingest" not in spec["paths"]
+    assert "route đích `POST /api/v1/events`" in design
+    assert "không phải alias tương thích" in design
+    assert "không parse, không ghi TimescaleDB" in design
+    assert "N42-14" in design and "N42-31" in design
 
 
 def test_event_ingest_response_rejects_missing_ack_id() -> None:

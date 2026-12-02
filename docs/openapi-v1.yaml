@@ -3,7 +3,10 @@ info:
   title: N4.2 Telecom Alert Correlation — Event & Ingest API Contract
   version: "1.0.0"
   description: |
-    Hợp đồng API chính thức v1.0.0 (Ticket N42-62), đồng bộ với lược đồ TimescaleDB N42-16:
+    Hợp đồng API đích v1.0.0 (Ticket N42-62), đồng bộ với lược đồ TimescaleDB N42-16:
+    - Chỉ mô tả route đích `POST /api/v1/events`; route này chưa được expose ở build hiện hành.
+    - Route hiện hành riêng `POST /api/v1/events/ingest` chỉ enqueue RAM và trả `201` với `status: SUCCESS`, UUID và `received_at`; không phải alias, không phải ACK persisted và UUID đó không phải locator event.
+    - N42-14 triển khai route/DTO; `201 persisted` còn phụ thuộc N42-31 hoàn tất ghi bền vững.
     - ACK bền vững (`201 persisted`) CHỈ trả sau commit TimescaleDB và BẮT BUỘC đủ `event_id`, `event_timestamp`.
     - ACK hàng đợi RAM (`202 queued`) BẮT BUỘC có `receipt_id`.
     - Bộ lọc danh sách chuẩn hóa dùng cặp tham số `from` và `to` (ISO-8601 timezone-aware, `from <= to`).

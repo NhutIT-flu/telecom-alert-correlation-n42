@@ -811,6 +811,14 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **CONTRACT-02 input:** ACK persisted có event_id và event_timestamp timezone-aware; thử thiếu key, NULL, timestamp naive/sai định dạng; ACK queued có receipt_id. **Expected:** persisted chỉ hợp lệ với đủ locator, timestamp quy UTC và dùng được cho `EventLocatorQuery`; queued không cần locator. Từ chối trộn event locator với ACK queued hoặc receipt_id với persisted, theo OpenAPI hiện có.
 - **Evidence:** test `tests/test_event_contract.py`, fixture `tests/fixtures/contract_v1/`, kết quả thực thi và SHA/hash tại mục review 30/11 trong `docs/N42-62_DESIGN.md`. Đặc tả không phải kết quả chạy; QA/TL sign-off chờ review.
 
+#### N42-62-CONTRACT-09: Phân biệt ACK route hiện hành và route đích
+
+- **Truy vết/owner:** FR-02/AC-01; BE2 kiểm thử contract/tài liệu, BE1 triển khai route đích tại N42-14, điều kiện persisted phụ thuộc N42-31. QA Lead review, TL sign-off. Không thay TC-ING-007 của route M1.
+- **Input/bước:** đối chiếu `app/api/ingest.py` của build hiện hành với `docs/openapi-v1.yaml` và mục 3.1–3.4 `docs/N42-62_DESIGN.md`.
+- **Expected:** route hiện hành `POST /api/v1/events/ingest` chỉ enqueue RAM, trả `201` body `status=SUCCESS`, UUID và `received_at`; không có `event_timestamp`, không parse/commit TimescaleDB và không là alias của route đích. Contract chỉ mô tả `POST /api/v1/events`: `201 persisted` phải có locator `(event_id, event_timestamp)` sau durable commit, `202 queued` phải có `receipt_id`. Route đích chưa được xác nhận chạy ở ca này.
+- **Boundary/negative:** tài liệu/OpenAPI không được khai báo `/ingest` là alias hoặc diễn giải `201 SUCCESS` là persisted; UUID của route hiện hành không được dùng làm locator GET.
+- **Evidence/dependency:** kiểm tra chống hồi quy trong `tests/test_event_contract.py`; endpoint/TimescaleDB E2E là evidence riêng của N42-14/N42-31, không suy PASS từ test contract.
+
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
 #### Bổ sung N42-62 adapter mặc định ngày 02/12/2026
