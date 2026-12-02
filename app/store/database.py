@@ -19,10 +19,7 @@ INIT_DB_PATH = Path(__file__).resolve().parents[2] / "docker" / "init-db.sql"
 def parse_sql_statements(sql_content: str) -> List[str]:
     """Tách SQL, loại comment dòng/block và statement rỗng."""
     without_block_comments = re.sub(r"/\*.*?\*/", "", sql_content, flags=re.DOTALL)
-    executable_lines = [
-        line.split("--", 1)[0].strip()
-        for line in without_block_comments.splitlines()
-    ]
+    executable_lines = [line.split("--", 1)[0].strip() for line in without_block_comments.splitlines()]
     executable_sql = "\n".join(executable_lines)
 
     statements: List[str] = []

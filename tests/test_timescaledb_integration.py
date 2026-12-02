@@ -316,8 +316,7 @@ def test_migration_rolls_back_if_later_statement_fails(timescale_context) -> Non
     with TemporaryDirectory() as temp_dir:
         bad_migration = Path(temp_dir) / "bad-migration.sql"
         bad_migration.write_text(
-            "CREATE TABLE n42_migration_probe (id INTEGER);\n"
-            "CREATE TABLE n42_migration_probe (id INTEGER);\n",
+            "CREATE TABLE n42_migration_probe (id INTEGER);\n" "CREATE TABLE n42_migration_probe (id INTEGER);\n",
             encoding="utf-8",
         )
 
@@ -344,7 +343,18 @@ def test_restart_and_read_same_event_locator(timescale_context) -> None:
                 facility, severity, vendor, message, raw_payload
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
             """,
-            (event_id, event_ts, event_ts, "192.0.2.10", "sw-restart-01", 16, 3, "cisco", "Synthetic restart event", "<187>Synthetic restart event"),
+            (
+                event_id,
+                event_ts,
+                event_ts,
+                "192.0.2.10",
+                "sw-restart-01",
+                16,
+                3,
+                "cisco",
+                "Synthetic restart event",
+                "<187>Synthetic restart event",
+            ),
         )
     conn.commit()
 
@@ -372,10 +382,7 @@ def test_restart_and_read_same_event_locator(timescale_context) -> None:
             time.sleep(1)
 
     if reopened is None:
-        pytest.fail(
-            f"TimescaleDB không sẵn sàng sau container restart: {last_error}; "
-            f"container={wrapped.status}"
-        )
+        pytest.fail(f"TimescaleDB không sẵn sàng sau container restart: {last_error}; " f"container={wrapped.status}")
 
     try:
         with reopened.cursor() as cur:
