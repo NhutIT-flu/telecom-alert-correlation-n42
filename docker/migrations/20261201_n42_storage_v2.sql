@@ -13,6 +13,12 @@ BEGIN
  IF EXISTS (SELECT 1 FROM public.events GROUP BY id,received_at HAVING count(*)>1) THEN
    RAISE EXCEPTION 'duplicate new event locator (id,received_at)';
  END IF;
+ -- A NULL status has no evidence of successful normalization. The one legacy
+ -- case we can classify is an explicit parser fallback, quarantined below.
+ IF EXISTS (SELECT 1 FROM public.events
+   WHERE normalization_status IS NULL AND parse_status IS DISTINCT FROM 'fallback') THEN
+   RAISE EXCEPTION 'unclassified legacy normalization: reconcile before upgrade';
+ END IF;
  IF EXISTS (SELECT 1 FROM public.raw_syslogs r LEFT JOIN public.events e
    ON e.id=r.event_id AND e.event_timestamp=r.event_timestamp
    WHERE r.event_id IS NOT NULL AND e.id IS NULL) THEN
@@ -92,12 +98,21 @@ INSERT INTO public.events
   normalization_status,correlation_status,attributes,source_metadata,correlation_details)
 SELECT id,received_at,source_ip,hostname,facility,severity,vendor,
  program,mnemonic,category,message,
- CASE WHEN time_status IN ('parsed','inferred') AND event_time IS NOT NULL THEN event_time
+ CASE WHEN parse_status='fallback' THEN NULL
+      WHEN time_status IN ('parsed','inferred') AND event_time IS NOT NULL THEN event_time
       WHEN timestamp_inferred IS FALSE THEN event_timestamp ELSE NULL END,
- CASE WHEN time_status IN ('parsed','inferred') AND event_time IS NOT NULL THEN time_status
+ CASE WHEN parse_status='fallback' THEN 'unknown'
+      WHEN time_status IN ('parsed','inferred') AND event_time IS NOT NULL THEN time_status
       WHEN timestamp_inferred IS FALSE THEN 'parsed' ELSE 'unknown' END,
  device_id,event_type,correlation_scope,
- COALESCE(normalization_status,'success'),correlation_status,attributes,source_metadata,correlation_details
+ CASE WHEN parse_status='fallback' THEN 'partial' ELSE normalization_status END,
+ CASE WHEN parse_status='fallback' AND correlation_status='pending' THEN 'skipped'
+      ELSE correlation_status END,
+ attributes,source_metadata,
+ CASE WHEN parse_status='fallback' AND correlation_status='pending'
+      THEN jsonb_set(correlation_details,'{migration_skip_reason}',
+        '"LEGACY_FALLBACK_UNVERIFIED"'::jsonb,true)
+      ELSE correlation_details END
 FROM public.events_legacy_n42;
 
 ALTER TABLE public.raw_syslogs ADD COLUMN event_received_at TIMESTAMPTZ;
@@ -110,19 +125,34 @@ UPDATE public.raw_syslogs r SET event_received_at=e.received_at
 -- Legacy events may have no raw row: retain the old raw as a creator record.
 INSERT INTO public.raw_syslogs
  (raw_payload,received_at,ingest_source,correlation_scope,source_metadata,
-  parse_status,event_id,event_timestamp)
+  parse_status,parse_error,event_id,event_timestamp)
 SELECT e.raw_payload,e.received_at,'api',e.correlation_scope,
  jsonb_build_object('migration','n42-storage-v2','original_event_timestamp',e.event_timestamp),
- CASE WHEN e.normalization_status='partial' THEN 'partial' ELSE 'success' END,
- e.id,e.event_timestamp
+ CASE WHEN e.parse_status='fallback' OR e.normalization_status='partial'
+      THEN 'partial' ELSE 'success' END,
+ e.parse_error,e.id,e.event_timestamp
 FROM public.events_legacy_n42 e
 WHERE NOT EXISTS (SELECT 1 FROM public.raw_syslogs r
   WHERE r.event_id=e.id AND r.event_timestamp=e.event_timestamp
     AND r.parse_status IN ('success','partial'));
+-- A legacy fallback may already have a creator raw incorrectly labelled success.
+UPDATE public.raw_syslogs r SET parse_status='partial'
+ FROM public.events_legacy_n42 e
+ WHERE r.event_id=e.id AND r.event_timestamp=e.event_timestamp
+   AND e.parse_status='fallback' AND r.parse_status='success';
 UPDATE public.raw_syslogs r SET event_received_at=e.received_at
  FROM public.events_legacy_n42 e
  WHERE r.event_id=e.id AND r.event_timestamp=e.event_timestamp
    AND r.event_received_at IS NULL;
+-- Keep the old parser contract for a future API adapter without putting raw
+-- content or compatibility columns back into the normalized events hypertable.
+UPDATE public.raw_syslogs r SET processing_metadata = jsonb_set(
+ r.processing_metadata,'{legacy_event}',jsonb_build_object(
+   'parse_status',e.parse_status,'parse_error',e.parse_error,
+   'timestamp_inferred',e.timestamp_inferred,
+   'schema_version',e.schema_version,'event_timestamp',e.event_timestamp),true)
+ FROM public.events_legacy_n42 e
+ WHERE r.event_id=e.id AND r.event_timestamp=e.event_timestamp;
 ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_event_locator;
 ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_parse_link;
 DROP INDEX public.uq_raw_creator_per_event;

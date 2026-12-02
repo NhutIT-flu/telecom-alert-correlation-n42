@@ -22,7 +22,26 @@ psql -X -v ON_ERROR_STOP=1 -d n42 -f docker/migrations/20261201_n42_storage_v2_v
 
 Migration khóa các bảng liên quan, kiểm tra locator và job retention, dựng hypertable mới, chuyển raw/evidence/checkpoint, đối chiếu số event rồi mới xóa hypertable cũ trong cùng transaction. Event cũ thiếu raw creator được tạo raw từ `events.raw_payload` với dấu vết migration. Dữ liệu `event_time` chỉ giữ khi có căn cứ; fallback cũ chuyển thành `unknown/NULL`. Correction cũ thiếu lý do nhận mã `LEGACY_CORRECTION_REASON_UNKNOWN` để không giả lập nguyên nhân.
 
+**Bảo vệ dữ liệu lịch sử:** Hàng cũ có `parse_status=fallback` được giữ để tra cứu nhưng chuyển thành `normalization_status=partial`, `time_status=unknown`, `event_time=NULL`; nếu còn `correlation_status=pending` thì chuyển `skipped` và ghi `correlation_details.migration_skip_reason=LEGACY_FALLBACK_UNVERIFIED`. Raw creator của hàng này cũng là `partial`, kể cả khi DDL cũ từng ghi `success`. Đây là cách ly dữ liệu lịch sử chưa đủ căn cứ khỏi worker, không phải kết luận parser mới đã chuẩn hóa thành công. Hàng khác có `normalization_status=NULL` làm migration dừng để BE2/owner dữ liệu phân loại bằng bằng chứng; không dùng mặc định `success`. Sau khi đối soát, nếu cần xử lý lại thì tạo luồng replay riêng theo contract, không tự đổi hàng lịch sử thành `pending` trong scope live.
+
+Migration giữ `parse_status`, `parse_error`, `timestamp_inferred`, `schema_version` và `event_timestamp` cũ trong `raw_syslogs.processing_metadata.legacy_event`. Cột `raw_syslogs.parse_error` của creator tạo từ event cũ cũng giữ mã lỗi gốc. Adapter API có thể đọc nguồn truy vết này; không đặt lại các cột tương thích vào hypertable `events`.
+
 Migration dừng nếu có receipt đang xử lý, history chứa locator JSONB, hoặc checkpoint/diagnostic JSONB chứa tham chiếu `event_id` chưa thể chuyển tự động. Cần giải quyết các hàng đó bằng migration dữ liệu riêng trước khi chạy lại. Rollback của transaction SQL tự phục hồi schema cũ nếu lỗi; sau commit phải restore backup nếu cần quay lại, không dùng hai migration 20261130 để downgrade.
+
+### Tương thích API và điều kiện cutover
+
+`app/api/ingest.py` hiện chỉ trả kết quả đưa vào queue RAM; `app/store` chưa có writer hoặc API đọc TimescaleDB. Vì vậy CI HTTP hiện tại không chứng minh producer đã ghi raw trước hoặc API đọc được schema v2. `app/models/alert_event.py` vẫn là DTO parser v1 với `event_timestamp`, `raw_payload`, `parse_status`; không ghi trực tiếp object đó vào `events` v2 và không dùng `event_timestamp` làm locator mới.
+
+Trước khi chuyển DB dùng chung, BE2 cần xác nhận và kiểm thử adapter theo bảng sau cùng BE1/API và worker:
+
+| Dữ liệu/luồng cũ | Contract lưu trữ v2 | Kiểm tra cutover |
+| --- | --- | --- |
+| `raw_payload`, nguồn, giờ nhận | Commit vào `raw_syslogs` trước chuẩn hóa, giữ `raw_id` riêng mỗi lượt | HTTP 201 hiện chỉ xác nhận vào RAM; không công bố là đã lưu DB |
+| `event_timestamp`/`timestamp_inferred` | `events.event_time` và `time_status` chỉ khi có căn cứ nguồn; `received_at` là partition/locator | Fallback không lấy giờ nhận làm giờ nguồn |
+| `parse_status=parsed/fallback` | Raw `success/partial/failed/reused`; event `success/partial` khi tạo mới | Parser fallback/thiếu field không được giả thành `success` |
+| ID và FK event | `(events.id,events.received_at)` | Đọc alert/evidence/checkpoint và API mới join đủ hai cột |
+
+Chỉ cutover sau khi test luồng ingest → raw → event → API/worker trên bản sao DB, kiểm tra DTO đọc và rollback cùng BE2. `docker/init-db.sql` dùng v2 cho volume **mới**; volume cũ không tự chạy lại script này. Không suy ra đã có tích hợp API/worker chỉ từ kiểm thử DDL.
 
 ## Ví dụ ghi và đọc bằng chứng
 
@@ -65,8 +84,8 @@ ORDER BY ae.matched_at,ae.alert_id;
 Kiểm chứng ngày 01/12/2026 trên PostgreSQL 16.15 / TimescaleDB 2.31.0, container `n42-33-schema-lab`, database lab cô lập:
 
 - Bootstrap sạch tạo trực tiếp schema v2; bài [`20261201_n42_storage_v2_verify.sql`](../docker/migrations/20261201_n42_storage_v2_verify.sql) trả `BEGIN`, `DO`, `ROLLBACK`.
-- Nâng cấp dữ liệu giả từ [`20261201_n42_storage_v2_legacy_fixture.sql`](../docker/migrations/20261201_n42_storage_v2_legacy_fixture.sql) giữ 2 event, 1 evidence, 1 checkpoint; raw tăng từ 2 lên 3 vì event cũ thứ hai thiếu raw creator. Bài verify sau nâng cấp cũng qua.
-- Chưa thử DB dùng chung, tải lớn, tích hợp producer/API/worker hay xóa chunk. Test SQLite N42-16 trong `tests/test_database_schema.py` là kiểm thử lịch sử của schema cũ, không xác nhận TimescaleDB v2.
+- Nâng cấp dữ liệu giả ban đầu giữ 2 event, 1 evidence, 1 checkpoint; raw tăng từ 2 lên 3 vì event cũ thứ hai thiếu raw creator. Bài verify sau nâng cấp cũng qua.
+- Chưa thử DB dùng chung, tải lớn, tích hợp producer/API/worker hay xóa chunk. Test SQLite trong `tests/test_database_schema.py` chỉ kiểm tra các ràng buộc quan hệ có thể mô phỏng; SQL verify trên TimescaleDB là bằng chứng cho DDL thật.
 
 ### Rà đầu ra N42-33 sau bootstrap trực tiếp
 
@@ -74,4 +93,4 @@ Ngày 01/12/2026, container lab cô lập `n42-33-v2-review-lab` chạy image Ti
 
 Đọc riêng DB ứng dụng `n42-db` cùng ngày: hypertable `events` phân vùng `received_at`, có `raw_syslogs.event_received_at`; `events`, `raw_syslogs`, `alert_events` đều có 0 hàng và không có retention/compression job. Đây là kiểm tra schema hiện tại, không là bằng chứng đã nâng cấp dữ liệu thật hoặc đã tích hợp producer/worker.
 
-Chưa có commit/PR cho thay đổi v2 trong working tree, xác nhận rà cùng BE2, kết luận QA hoặc phê duyệt chính sách thời hạn lưu/xóa. Không ghi N42-33 là Done cho đến khi các bằng chứng bàn giao này được bổ sung.
+PR #28 đã mở trên branch `feature/N42-33-incidents-schema`; CI của commit `008c2c8` xanh. Vòng review tiếp theo bổ sung thử nâng cấp 4 event giả, gồm 2 fallback lịch sử, trên DB lab riêng cùng [`20261201_n42_storage_v2_upgrade_verify.sql`](../docker/migrations/20261201_n42_storage_v2_upgrade_verify.sql): giữ 4 event, 1 evidence, 1 checkpoint; 2 fallback thành `partial/skipped/unknown`, không lọt hàng đợi worker. Cần BE2 xác nhận adapter và khóa ngoại, QA kết luận, thử tích hợp producer/worker và duyệt thời hạn giữ/xóa trước khi coi task Done.

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "docker" / "init-db.sql"
 SCHEMA = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
 UPGRADE = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2.sql"
+UPGRADE_VERIFY = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_upgrade_verify.sql"
 
 
 @pytest.fixture(scope="module")
@@ -137,6 +138,17 @@ def test_no_retention_job_in_bootstrap(ddl: str) -> None:
     active = "\n".join(line for line in ddl.splitlines() if not line.lstrip().startswith("--"))
     assert "add_retention_policy" not in active
     assert "add_compression_policy" not in active
+
+
+def test_upgrade_quarantines_legacy_fallback() -> None:
+    upgrade = UPGRADE.read_text(encoding="utf-8")
+    verify = UPGRADE_VERIFY.read_text(encoding="utf-8")
+    assert "COALESCE(normalization_status,'success')" not in upgrade
+    assert "unclassified legacy normalization: reconcile before upgrade" in upgrade
+    assert "WHEN parse_status='fallback' THEN NULL" in upgrade
+    assert "WHEN parse_status='fallback' THEN 'partial'" in upgrade
+    assert "WHEN parse_status='fallback' AND correlation_status='pending' THEN 'skipped'" in upgrade
+    assert "fallback entered the worker queue" in verify
 
 
 def test_raw_first_and_confirmed_reuse(db: sqlite3.Connection) -> None:
