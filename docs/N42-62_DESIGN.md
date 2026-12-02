@@ -1,6 +1,6 @@
 # N42-62 - Đặc tả Thiết kế Hợp đồng API và Sự kiện v1.0.0 (API & Event Contract v1)
 
-- **Phiên bản:** `1.0.0`, Cập nhật ngày 01/12/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
+- **Phiên bản:** `1.0.0`, Cập nhật ngày 02/12/2026 (đồng bộ OpenAPI [`docs/openapi-v1.yaml`](openapi-v1.yaml), Pydantic schemas [`app/schemas/event_contract.py`](../app/schemas/event_contract.py) và fixtures [`tests/fixtures/contract_v1/`](../tests/fixtures/contract_v1/)).
 - **Trạng thái:** UPDATED PER TL REVIEW — nullable PRI, locator bắt buộc, giữ raw nguyên trạng và ACK theo từng phần tử batch; chờ TL review lại, chưa ghi nhận sign-off.
 - **Kỹ sư phụ trách:** Phạm Tấn Thành (Backend Engineer 2 - BE2).
 - **Thẻ Jira:** [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62).
@@ -289,8 +289,8 @@ SHA-256 nguồn thực thi vòng raw/batch:
 Theo Request Changes TL do chủ task cung cấp tại HEAD `c0368e7`: giữ mức hãng, nguồn thời gian và cổng/trạng thái qua DTO; sửa SQL phân trang; không để OverflowError thoát khỏi query validation. Đối chiếu [mẫu mentor, Confluence 7602179 v7](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/7602179), [từ điển API 3408022 v19](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/3408022) và Jira N42-62. Không thay toàn bộ review.2 hoặc đổi locator về received_at; locator hiện hành vẫn `(id,event_timestamp)`.
 
 - Fixture `tests/fixtures/contract_v1/event_view_ios_xr.json` gồm hai mẫu DOWN/UP, ngữ cảnh synthetic năm 2026 và IP 192.0.2.10. Không lấy LC/0/1/CPU0 làm hostname. Log có +07 nhưng thiếu năm nên timestamp_origin=INFERRED; UTC lần lượt `2026-11-13T02:06:45.781Z` và `.832Z`. TenGigE0/1/0/4, state DOWN/UP và vendor_severity=3 được giữ qua DTO/list/JSON. Không có PRI nên facility/severity vẫn null, severity_label UNKNOWN; không tự dùng vendor_severity để suy mức nghiệp vụ hoặc filter severity trước khi N42-26 chốt mapping.
-- Bốn field bổ sung là nullable/default null để tương thích fixture/producer cũ; null nghĩa chưa có dữ liệu, không tự bịa. `from_alert_event` nhận metadata qua keyword vendor_severity/interface/state do producer cung cấp; timestamp_origin được suy từ parse_status và timestamp_inferred: fallback → RECEIVED_FALLBACK, parsed+inferred → INFERRED, parsed không suy ra → PARSED. Không dùng phép phủ định cờ inferred để bỏ mất trường hợp fallback.
-- AlertEvent/parser hiện chưa sản xuất đủ metadata XR; fixture là **expected DTO**, không phải kết quả chạy parser. Model/parser mở rộng, lưu các field này trong DB và query API runtime phải được owner xử lý tại các ticket triển khai. Không ALTER DB hoặc tuyên bố pipeline đã trả đủ field từ bản sửa contract này.
+- Bốn field bổ sung là nullable/default null để tương thích fixture/producer cũ; null nghĩa chưa có dữ liệu, không tự bịa. Quy tắc adapter mặc định đã được sửa tiếp tại mục 10: kế thừa metadata và origin từ event, chỉ suy origin theo cờ cũ khi producer chưa có. Không dùng phép phủ định cờ inferred để bỏ mất trường hợp fallback.
+- Fixture ở vòng 01/12 chỉ kiểm tra **expected DTO**, chưa kiểm chứng parser → DTO. Mục 10 bổ sung kiểm thử thật với CiscoAlertEvent/parser hiện có, không sửa parser hoặc model. Lưu các field này trong DB và query API runtime vẫn phải được owner xử lý tại các ticket triển khai; không ALTER DB hoặc suy từ test Python rằng API/DB đã chạy đầu cuối.
 - SQL mục 4.3 đọc `events`; test thực thi đúng đoạn SQL tài liệu trên SQLite synthetic với bảng nối không có cột id. Cùng timestamp khác id được phân trang đúng thứ tự, dùng limit+1, không trùng/mất dòng. Đây không phải bằng chứng hiệu năng/TimescaleDB hoặc triển khai endpoint.
 - Helper UTC chuyển OverflowError của astimezone thành ValueError để Pydantic trả ValidationError. Hồi quy chuỗi/datetime ở year 1 offset +01 và year 9999 offset -01 cho EventListQuery/EventLocatorQuery, đồng thời ACK/EventView dùng chung helper. Biên UTC min/max và offset chuyển về UTC hợp lệ vẫn được chấp nhận. Không tự clamp thời gian sai thành ngày hợp lệ.
 
@@ -318,4 +318,38 @@ SHA-256 nguồn thực thi:
 | `tests/test_event_contract.py` | `ed37ca0a7004e2ac0afef78da1fe895a9ff2f6f3ee093d961b68a9b0b5f4cd55` |
 | `docs/openapi-v1.yaml` | `a7e9f6652fa95894c36c91e5867a3636cc9e08bee05e60a5da9951b347fd02aa` |
 | `tests/fixtures/contract_v1/event_view_ios_xr.json` | `a358aad1457f5803787fbd7426c3bfdb9e204e94ec890cdfea1ff5323b4edcd9` |
+
+## 10. Review 02/12/2026: adapter mặc định giữ metadata parser
+
+Request Changes TL tại 2c99e2c chỉ ra luồng gọi thật `EventView.from_alert_event(event)` làm mất vendor_severity/interface/state. Các test vòng trước dùng DTO fixture hoặc truyền metadata bằng tay nên không bắt được lỗi này. Ca bổ sung `N42-62-CONTRACT-08` trong Test Case Specification/RTM dùng raw mentor hiện có → parse_cisco_syslog → adapter mặc định → JSON/list.
+
+- Nguyên nhân: keyword metadata mặc định None được gán trực tiếp vào DTO, bỏ qua thuộc tính đã có trên CiscoAlertEvent. Sửa ba ánh xạ để ưu tiên keyword **khác None**, nếu None/bỏ qua thì lấy thuộc tính từ event bằng getattr; base AlertEvent không có thuộc tính đó vẫn nhận null. Kiểm tra `is not None` để giữ mức hãng 0, không dùng truthiness.
+- timestamp_origin có sẵn trên producer được giữ nguyên; thiếu/null mới suy từ parse_status/timestamp_inferred theo ba nguồn PARSED/INFERRED/RECEIVED_FALLBACK. Không tự bóc message ở adapter và không thay dữ liệu event nguồn.
+- Hai mẫu DOWN/UP chạy qua **parser Cisco thật trên nhánh hiện tại**, không truyền lại metadata thủ công. DTO/JSON/list giữ vendor_severity=3, TenGigE0/1/0/4, state DOWN/UP và origin INFERRED; timestamp, received_at, id và PRI nullable giữ nguyên. Mức hãng 0, nguồn null, explicit origin và ưu tiên override có test riêng; các ca base model/UTC/SQL/raw/batch cũ vẫn chạy.
+- Không đổi wire schema, OpenAPI, parser, model hoặc fixture trong vòng này. API và TimescaleDB chưa được kiểm thử đầu cuối. Nhánh còn thiếu commit từ ref origin/main hiện có; chưa tự rebase/commit/push và không coi bản sửa adapter là đã giải quyết yêu cầu đồng bộ main trước merge.
+
+Evidence thực thi vòng này ghi dưới đây, QA/TL sign-off chờ review.
+
+Run **02/12/2026 khoảng 07:05 UTC (14:05 Việt Nam)**, Windows/Python **3.14.3**, Pydantic **2.14.3**. SHA nền thực `45583bbab0b2957275ef871ad8d496af37db6648` trên checkout hiện tại (lịch sử đã khác SHA 2c99e2c trong review TL); thay đổi adapter đang là working tree chưa commit. Nguồn parser/model/test và fixture được hash bên dưới để đối chiếu đúng bản đã chạy.
+
+Trước sửa: **4 test mới FAIL**, gồm raw DOWN/UP mất vendor_severity, None không kế thừa ba field và nguồn vendor_severity=0 bị mất. Sau sửa: raw DOWN/UP qua parser thật → adapter không kwargs → JSON/list giữ đủ ba field và origin; id/timestamp/received_at, PRI null và raw của event giữ nguyên. Keyword khác None override, None kế thừa, nguồn 0/null và explicit origin được giữ; base AlertEvent vẫn đi qua test tương thích cũ. Không có HTTP/DB trong run này.
+
+| Lệnh | Actual |
+|---|---|
+| `python -m pytest tests/test_event_contract.py tests/parsers/test_cisco.py -q -p no:cacheprovider` | `111 passed in 0.38s`, exit 0 |
+| `python -m flake8 app tests tools --count --max-line-length=120 --statistics` | `0`, exit 0 |
+| `python -m black --workers 1 --check --line-length 120 app/schemas/event_contract.py tests/test_event_contract.py` | 2 files would be left unchanged, exit 0 |
+| `python tools/check_sensitive.py .` | 215 tệp, không phát hiện từ khóa nhạy cảm, exit 0 |
+| `git diff --check` | Không lỗi whitespace, exit 0 |
+
+SHA-256 nguồn thực thi (parser/model/fixture chỉ đọc, không sửa trong vòng này):
+
+| File | SHA-256 |
+|---|---|
+| `app/schemas/event_contract.py` | `699b7850be2d8ab5387f70454055ea219b56200ac822391018be43eba702a1f2` |
+| `tests/test_event_contract.py` | `1b73962e6a949705dff633beac6d4604e3134ce570f34dc8bc4c2aeaeeacf169` |
+| `app/models/alert_event.py` | `4680bc030cc85516deda829b80008ad5615c9525fa2f811e1f06b1409eb004c3` |
+| `app/services/cisco_parser.py` | `60c266feba776fc786455ece108be5186124097ac536fbb272436c3f36db52dc` |
+| `tests/parsers/test_cisco.py` | `4a1034b9415a0887b85471a285dc246e910cb16c3a26ad17091dc430d6edd076` |
+| `tests/fixtures/contract_v1/event_view_ios_xr.json` | `161ce0e6a042bcdaacae234f9c6f8708bf1db253e26ea41fbfae9352ccd4dd3d` |
 

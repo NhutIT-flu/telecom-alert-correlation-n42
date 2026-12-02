@@ -21,6 +21,7 @@ import yaml
 from pydantic import ValidationError
 
 from app.models.alert_event import AlertEvent
+from app.services.cisco_parser import parse_cisco_syslog
 from app.schemas.event_contract import (
     CONTRACT_VERSION,
     EventIngestBatchRequest,
@@ -600,3 +601,59 @@ def test_ios_xr_metadata_openapi_parity() -> None:
             expected = set(props[field]["enum"]) - {None}
             assert set(model[field]["anyOf"][0]["enum"]) == expected
     assert (props["vendor_severity"]["minimum"], props["vendor_severity"]["maximum"]) == (0, 7)
+
+
+@pytest.fixture
+def parsed_mentor_xr_events() -> list:
+    fixture = json.loads((FIXTURES_DIR / "event_view_ios_xr.json").read_text(encoding="utf-8"))
+    return [
+        (
+            sample,
+            parse_cisco_syslog(
+                sample["raw_message"],
+                source_ip=fixture["context"]["source_ip"],
+                received_at=datetime(2026, 11, 13, 2, 6, 46, tzinfo=timezone.utc),
+            ),
+        )
+        for sample in fixture["samples"]
+    ]
+
+
+@pytest.mark.parametrize("index", [0, 1], ids=["down", "up"])
+def test_default_adapter_preserves_cisco_parser_fields(parsed_mentor_xr_events: list, index: int) -> None:
+    sample, event = parsed_mentor_xr_events[index]
+    assert event.parse_status == "parsed"
+    assert event.raw_payload == sample["raw_message"]
+    assert event.facility is event.severity is None
+    view = EventView.from_alert_event(event)
+    payload = json.loads(view.model_dump_json())
+    for field in ("vendor_severity", "interface", "state", "timestamp_origin"):
+        assert getattr(event, field) == sample["expected"][field]
+        assert payload[field] == getattr(event, field)
+    assert view.event_timestamp == event.event_timestamp
+    assert view.received_at == event.received_at
+    assert view.id == event.id
+    assert view.facility is view.severity is None
+    assert view.severity_label == "UNKNOWN"
+    listed = EventListResponse(items=[view]).model_dump(mode="json")["items"][0]
+    assert listed == payload
+
+
+def test_adapter_source_metadata_and_override_precedence(parsed_mentor_xr_events: list) -> None:
+    _, event = parsed_mentor_xr_events[0]
+    overridden = EventView.from_alert_event(event, vendor_severity=0, interface="lab-port", state="UP")
+    assert (overridden.vendor_severity, overridden.interface, overridden.state) == (0, "lab-port", "UP")
+    inherited = EventView.from_alert_event(event, vendor_severity=None, interface=None, state=None)
+    assert (inherited.vendor_severity, inherited.interface, inherited.state) == (3, event.interface, "DOWN")
+    assert (event.vendor_severity, event.state) == (3, "DOWN")
+
+
+def test_adapter_preserves_zero_null_and_explicit_time_origin(parsed_mentor_xr_events: list) -> None:
+    _, event = parsed_mentor_xr_events[0]
+    source = event.model_copy(update={"vendor_severity": 0, "timestamp_origin": "PARSED"})
+    view = EventView.from_alert_event(source)
+    assert view.vendor_severity == 0
+    assert view.timestamp_origin == "PARSED"
+    empty = event.model_copy(update={"vendor_severity": None, "interface": None, "state": None})
+    view = EventView.from_alert_event(empty)
+    assert view.vendor_severity is view.interface is view.state is None

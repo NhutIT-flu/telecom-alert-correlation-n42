@@ -813,6 +813,13 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
 
+#### Bổ sung N42-62 adapter mặc định ngày 02/12/2026
+
+- **Truy vết:** FR-04/05/AC-02, TC-PAR/TC-UI → `N42-62-CONTRACT-08`; review TL tại 2c99e2c. BE2 unit/component test, QA/TL review/sign-off. Dependency: CiscoAlertEvent và parse_cisco_syslog hiện có trên nhánh, fixture event_view_ios_xr.json v1.
+- **Input/bước:** hai raw mentor DOWN/UP → parser Cisco thật với năm nhận 2026, IP synthetic 192.0.2.10 → EventView.from_alert_event(event), không truyền metadata bằng tay → JSON/list response.
+- **Expected:** vendor_severity=3, interface=TenGigE0/1/0/4, state DOWN/UP và timestamp_origin giữ đúng từ parser; PRI vẫn null, raw trong event không đổi. Base AlertEvent không có metadata vẫn null và suy nguồn thời gian theo cờ cũ. Metadata null không bịa; mức hãng 0 không bị mất vì kiểm tra truthiness. Keyword khác None có quyền override; None hoặc bỏ keyword kế thừa event. Origin hiện hữu của producer được ưu tiên, thiếu mới suy từ parse_status/timestamp_inferred.
+- **Evidence/phạm vi:** tests/test_event_contract.py và tests/parsers/test_cisco.py; actual/SHA/hash tại mục 10 docs/N42-62_DESIGN.md. Đây là raw→parser→DTO tại Python, không chứng minh HTTP API hoặc TimescaleDB đầu cuối. Không đổi schema/OpenAPI/parser trong lần sửa adapter này.
+
 #### Bổ sung N42-62 review IOS XR / SQL / UTC ngày 01/12/2026
 
 - **Truy vết:** FR-04/05/AC-02, FR-07/AC-03 → `N42-62-CONTRACT-05/06/07`; bổ sung TC-PAR/TC-UI, không đổi namespace nguồn. BE2 unit test; QA coverage/TL sign-off chờ review. Input từ Confluence 7602179 v7 (mẫu mentor), API 3408022 v19 và review TL chủ task cung cấp; năm fixture 2026, IP synthetic 192.0.2.10.

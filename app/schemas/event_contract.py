@@ -93,7 +93,7 @@ class EventView(BaseModel):
         interface: Optional[str] = None,
         state: Optional[Literal["UP", "DOWN"]] = None,
     ) -> EventView:
-        """Chuyển đổi từ AlertEvent nội bộ sang DTO EventView cho client."""
+        """Giữ metadata của event; keyword khác None ghi đè, None kế thừa producer."""
         return cls(
             id=event.id,
             event_timestamp=event.event_timestamp,
@@ -102,14 +102,15 @@ class EventView(BaseModel):
             hostname=event.hostname,
             facility=event.facility,
             severity=event.severity,
-            vendor_severity=vendor_severity,
-            timestamp_origin=(
+            vendor_severity=vendor_severity if vendor_severity is not None else getattr(event, "vendor_severity", None),
+            timestamp_origin=getattr(event, "timestamp_origin", None)
+            or (
                 "RECEIVED_FALLBACK"
                 if event.parse_status == "fallback"
                 else "INFERRED" if event.timestamp_inferred else "PARSED"
             ),
-            interface=interface,
-            state=state,
+            interface=interface if interface is not None else getattr(event, "interface", None),
+            state=state if state is not None else getattr(event, "state", None),
             severity_label=SEVERITY_LABELS.get(event.severity, "UNKNOWN"),
             vendor=event.vendor,
             program=event.program,
