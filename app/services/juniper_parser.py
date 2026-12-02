@@ -113,8 +113,11 @@ RE_JUNIPER_DAEMON_BODY = re.compile(
     re.DOTALL,
 )
 
-# Bóc từng cặp khóa-giá trị trong thân cảnh báo cổng Juniper
-RE_KV_FIELD = re.compile(r"^(?P<key>ifIndex|ifAdminStatus|ifOperStatus|ifName)(?:\s+(?P<val>\S*))?$")
+# Bóc từng cặp khóa-giá trị trong thân cảnh báo cổng Juniper (kể cả giá trị lặp sai cú pháp/chứa khoảng trắng)
+RE_KV_FIELD = re.compile(
+    r"^(?P<key>ifIndex|ifAdminStatus|ifOperStatus|ifName)(?:$|\s+(?P<val>.*)|(?P<bad>[^\w\s].*))$",
+    re.DOTALL,
+)
 RE_IFACE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:[./:_-][A-Za-z0-9]+)*$")
 
 
@@ -342,7 +345,7 @@ def _extract_optional_pri(work_raw: str) -> tuple[Optional[int], Optional[int], 
 def _normalize_admin_status(val: str) -> Optional[str]:
     """Chuẩn hóa ifAdminStatus về dạng đọc thống nhất (UP, DOWN, TESTING...), giữ riêng khỏi state."""
     cleaned = val.strip().lower()
-    if not cleaned:
+    if not cleaned or any(ch.isspace() for ch in cleaned):
         return None
     if cleaned in ("up(1)", "up"):
         return "UP"
@@ -393,7 +396,7 @@ def _extract_juniper_link_fields(
         if not kv_match:
             continue
         key = kv_match.group("key")
-        val = (kv_match.group("val") or "").strip()
+        val = "" if kv_match.group("bad") is not None else (kv_match.group("val") or "").strip()
 
         if key == "ifIndex":
             if_indices.append(int(val) if (val.isascii() and val.isdecimal()) else None)

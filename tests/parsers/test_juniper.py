@@ -1241,3 +1241,51 @@ def test_tc_jnp_26_oversize_bad_utf8_non_juniper_markers_and_iface_boundaries():
     assert ev_chan.parse_status == "parsed"
     assert ev_chan.interface == "xe-0/0/0:0"
     assert ev_chan.state == "UP"
+
+
+def test_tc_jnp_27_repeated_mandatory_fields_with_invalid_syntax():
+    rec = datetime(2026, 11, 4, 17, 0, 0, tzinfo=timezone.utc)
+    prefix = "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: "
+
+    # Lặp trường bắt buộc (ifName hoặc ifOperStatus) trong đó có giá trị sai cú pháp / chứa khoảng trắng / sai dấu tách
+    repeated_malformed_cases = [
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifName ge-3/2/4, ifName bad port",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifName bad port, ifName ge-3/2/4",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifName ge-3/2/4, ifName=ge-2/2/5",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifName ge-3/2/4, ifName:bad",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifName ge-3/2/4, ifName",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifName ge-3/2/4, ifName xe-0/0/1; extra",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifOperStatus up (1), ifName ge-3/2/4",
+        prefix + "ifIndex 1646, ifOperStatus down (2), ifOperStatus down(2), ifName ge-3/2/4",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifOperStatus=up(1), ifName ge-3/2/4",
+        prefix + "ifIndex 1646, ifOperStatus down(2), ifOperStatus, ifName ge-3/2/4",
+    ]
+    for raw_bad in repeated_malformed_cases:
+        ev = parse_juniper_syslog(raw_bad, "192.0.2.10", received_at=rec, source_timezone=TZ_PLUS_7)
+        assert ev.parse_status == "partial", raw_bad
+        assert ev.parse_error == "missing_interface_or_state", raw_bad
+        assert ev.interface is None, raw_bad
+        assert ev.state is None, raw_bad
+
+    # Khóa lạ có tiền tố giống (ifName_backup) không bị nhầm là lặp ifName
+    ev_other_key = parse_juniper_syslog(
+        prefix + "ifIndex 1646, ifName_backup xe-0/0/1, ifOperStatus down(2), ifName ge-3/2/4",
+        "192.0.2.10",
+        received_at=rec,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev_other_key.parse_status == "parsed"
+    assert ev_other_key.interface == "ge-3/2/4"
+    assert ev_other_key.state == "DOWN"
+
+    # Lặp ifIndex / ifAdminStatus với giá trị thứ hai có khoảng trắng hoặc sai dấu '=' -> hạ về None
+    ev_meta_dup = parse_juniper_syslog(
+        prefix + "ifIndex 10, ifIndex 20 extra, ifAdminStatus up(1), ifAdminStatus=down(2), "
+        "ifOperStatus down(2), ifName ge-3/2/4",
+        "192.0.2.10",
+        received_at=rec,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev_meta_dup.parse_status == "parsed"
+    assert ev_meta_dup.if_index is None
+    assert ev_meta_dup.if_admin_status is None
