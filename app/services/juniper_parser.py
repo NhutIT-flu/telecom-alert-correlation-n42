@@ -57,51 +57,53 @@ SEVERITY_NUMBER_TO_NORMALIZED: dict[int, NormalizedSeverityType] = {
 }
 
 RE_PRI_PREFIX = re.compile(r"^<(?P<pri_str>[^>]*)>(?P<rest>.*)$", re.DOTALL)
-RE_VALID_PRI = re.compile(r"^(?:0|[1-9]\d{0,2})$")
+RE_VALID_PRI = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
 
 # Chặn nhận nhầm định dạng của các hãng khác (Cisco IOS XR/IOS/Nexus, Huawei VRP, Linux...)
 RE_NON_JUNIPER_MARKER = re.compile(
-    r"(?:^(?:LC|RP|SP|RSP|DRP)/\d+/[A-Za-z0-9]+/CPU\d+:"
-    r"|^%%01[A-Za-z0-9_-]+/[0-7]/"
-    r"|%(?:PKT_INFRA-)?(?:LINK|LINEPROTO|ETHPORT|IP|OSPF|BGP|SYS)-[0-7]-)",
+    r"(?:(?:^|\s)(?:LC|RP|SP|RSP|DRP)/[0-9]+/[A-Za-z0-9]+/CPU[0-9]+:"
+    r"|(?:^|\s)%%01[A-Za-z0-9_-]+/[0-7]/"
+    r"|(?:^|\s)%(?:PKT_INFRA-)?(?:LINK|LINEPROTO|ETHPORT|IP|OSPF|BGP|SYS)-[0-7]-)",
     re.IGNORECASE,
 )
+RE_DAEMON_TAG_BOUNDARY = re.compile(r"%DAEMON-[0-7]-[A-Za-z0-9_.-]+[ \t]*:")
 
 # Cho phép tối đa 1 xuống dòng logic giữa process[pid]: và %DAEMON-... (Confluence 7602179)
 RE_LOGICAL_WRAP = re.compile(
-    r"^(?P<head>[^\r\n]+:)[ \t]*\r?\n[ \t]*(?P<body>%DAEMON-[0-7]-[A-Za-z0-9_.-]+:[^\r\n]*)$",
+    r"^(?P<head>[^\r\n]+:)[ \t]*\r?\n[ \t]*(?P<body>%DAEMON-[0-7]-[A-Za-z0-9_.-]+[ \t]*:[^\r\n]*)$",
     re.DOTALL,
 )
 
 # Nhận diện chuỗi bắt đầu giống ngày tháng để phân biệt invalid_timestamp với unsupported_format
-RE_STARTS_WITH_MONTH_DAY = re.compile(r"^(?P<month>[A-Za-z]{3})\s+\d{1,2}\b")
-RE_STARTS_WITH_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T")
+RE_STARTS_WITH_MONTH_DAY = re.compile(r"^(?P<month>[A-Za-z]{3})\s+[0-9]{1,2}\b")
+RE_STARTS_WITH_ISO_DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T")
 
 # Thời gian dạng Syslog: hỗ trợ năm đứng sau giờ (Juniper: Mmm d HH:MM:SS.fff YYYY [TZ]) hoặc trước giờ
 RE_SYSLOG_TS = re.compile(
-    r"^(?P<month>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
-    r"(?:(?P<year_pre>\d{4})\s+)?"
-    r"(?P<hour>\d{2}):(?P<min>\d{2}):(?P<sec>\d{2})"
-    r"(?:\.(?P<frac>\d{1,6}))?"
-    r"(?:\s+(?P<year_post>(?:19|20)\d{2})(?=\s|:|$))?"
-    r"(?:\s+(?P<tz>[+-]\d{2}(?::?\d{2})?|UTC|GMT|Z)(?=\s|:|$))?"
-    r"(?:\s*:)?\s*(?P<rest>.*)$",
+    r"^(?P<month>[A-Za-z]{3})\s+(?P<day>[0-9]{1,2})\s+"
+    r"(?:(?P<year_pre>[0-9]{4})\s+)?"
+    r"(?P<hour>[0-9]{2}):(?P<min>[0-9]{2}):(?P<sec>[0-9]{2})"
+    r"(?:\.(?P<frac>[0-9]{1,6}))?"
+    r"(?=\s|:|$)"
+    r"(?:\s+(?P<year_post>[0-9]{4})(?=\s|:|$))?"
+    r"(?:\s+(?P<tz>[+-][0-9]{2}(?::?[0-9]{2})?|UTC|GMT|Z)(?=\s|:|$))?"
+    r"(?:(?:[ \t]+(?::[ \t]*)?|:[ \t]*)(?P<rest>.*)|$)$",
     re.DOTALL,
 )
 
 # Thời gian ISO-8601
 RE_ISO_TS = re.compile(
-    r"^(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T"
-    r"(?P<hour>\d{2}):(?P<min>\d{2}):(?P<sec>\d{2})"
-    r"(?:\.(?P<frac>\d{1,6}))?"
-    r"(?P<tz>Z|[+-]\d{2}(?::?\d{2})?)?"
+    r"^(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})T"
+    r"(?P<hour>[0-9]{2}):(?P<min>[0-9]{2}):(?P<sec>[0-9]{2})"
+    r"(?:\.(?P<frac>[0-9]{1,6}))?"
+    r"(?P<tz>Z|[+-][0-9]{2}(?::?[0-9]{2})?)?"
     r"\s+(?P<rest>.*)$",
     re.DOTALL,
 )
 
 # Tách hostname + process[pid]: + body Juniper sau dấu thời gian
 RE_JUNIPER_HOST_PROC = re.compile(
-    r"^(?P<host>[A-Za-z0-9_.-]+)\s+(?P<proc>[A-Za-z0-9_.-]+)(?:\[(?P<pid>\d+)\])?:\s*(?P<body>%.*)$",
+    r"^(?P<host>[A-Za-z0-9_.-]+)\s+(?P<proc>[A-Za-z0-9_.-]+)(?:\[(?P<pid>[0-9]+)\])?:\s*(?P<body>%.*)$",
     re.DOTALL,
 )
 
@@ -112,8 +114,16 @@ RE_JUNIPER_DAEMON_BODY = re.compile(
 )
 
 # Bóc từng cặp khóa-giá trị trong thân cảnh báo cổng Juniper
-RE_KV_FIELD = re.compile(r"^(?P<key>ifIndex|ifAdminStatus|ifOperStatus|ifName)\s+(?P<val>\S*)$")
-RE_IFACE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9./:_-]*$")
+RE_KV_FIELD = re.compile(r"^(?P<key>ifIndex|ifAdminStatus|ifOperStatus|ifName)(?:\s+(?P<val>\S*))?$")
+RE_IFACE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:[./:_-][A-Za-z0-9]+)*$")
+
+
+def _has_non_juniper_marker(work_raw: str) -> bool:
+    """Chỉ quét marker hãng khác ở phần header/tag (tránh quét nhầm mô tả ifAlias sau %DAEMON-...:)."""
+    daemon_tag = RE_DAEMON_TAG_BOUNDARY.search(work_raw)
+    scan_prefix = work_raw[: daemon_tag.end()] if daemon_tag else work_raw
+    return bool(RE_NON_JUNIPER_MARKER.search(scan_prefix))
+
 
 LINK_STATUS_MNEMONICS: dict[str, PortStateType] = {
     "SNMP_TRAP_LINK_DOWN": "DOWN",
@@ -269,18 +279,19 @@ def _parse_juniper_timestamp(
         tz = source_timezone
         tz_missing = True
 
+    rest = sys_match.group("rest") or ""
     if year_str is not None:
         utc_dt = _build_utc_datetime(int(year_str), month_num, day, hour, minute, second, microsecond, tz)
         if utc_dt is None:
             return None
         inferred = tz_missing
         origin = "INFERRED" if inferred else "PARSED"
-        return utc_dt, inferred, origin, sys_match.group("rest")
+        return utc_dt, inferred, origin, rest
 
     utc_dt_inferred = _infer_year_timestamp(month_num, day, hour, minute, second, microsecond, tz, received_at)
     if utc_dt_inferred is None:
         return None
-    return utc_dt_inferred, True, "INFERRED", sys_match.group("rest")
+    return utc_dt_inferred, True, "INFERRED", rest
 
 
 def _normalize_control_chars(raw: str) -> Optional[str]:
@@ -369,8 +380,8 @@ def _extract_juniper_link_fields(
         return "unknown", None, None, None, None, "parsed", None
 
     expected_state = LINK_STATUS_MNEMONICS[code]
-    if_index: Optional[int] = None
-    if_admin_status: Optional[str] = None
+    if_indices: list[Optional[int]] = []
+    admin_statuses: list[Optional[str]] = []
     oper_states: list[Optional[PortStateType]] = []
     ifaces: list[Optional[str]] = []
 
@@ -382,24 +393,21 @@ def _extract_juniper_link_fields(
         if not kv_match:
             continue
         key = kv_match.group("key")
-        val = kv_match.group("val").strip()
+        val = (kv_match.group("val") or "").strip()
 
         if key == "ifIndex":
-            if val.isdigit():
-                if_index = int(val)
+            if_indices.append(int(val) if (val.isascii() and val.isdecimal()) else None)
         elif key == "ifAdminStatus":
-            if_admin_status = _normalize_admin_status(val)
+            admin_statuses.append(_normalize_admin_status(val))
         elif key == "ifOperStatus":
             oper_states.append(_normalize_oper_status(val))
         elif key == "ifName":
             ifaces.append(val if (val and RE_IFACE_NAME.match(val)) else None)
 
-    unique_ifaces = {x for x in ifaces if x is not None}
-    unique_opers = {x for x in oper_states if x is not None}
-    iface = next(iter(unique_ifaces)) if len(ifaces) == 1 and len(unique_ifaces) == 1 else None
-    oper_state: Optional[PortStateType] = (
-        next(iter(unique_opers)) if len(oper_states) == 1 and len(unique_opers) == 1 else None
-    )
+    if_index = if_indices[0] if len(if_indices) == 1 else None
+    if_admin_status = admin_statuses[0] if len(admin_statuses) == 1 else None
+    iface = ifaces[0] if len(ifaces) == 1 else None
+    oper_state: Optional[PortStateType] = oper_states[0] if len(oper_states) == 1 else None
 
     # Thiếu ifName hoặc thiếu/không hợp lệ ifOperStatus -> không sinh khóa rỗng cho Link Flap
     if iface is None or oper_state is None:
@@ -513,7 +521,7 @@ def parse_juniper_syslog(
     if work_raw is None:
         return _make_juniper_fallback(raw, source_ip, received_at, "malformed_header")
 
-    if RE_NON_JUNIPER_MARKER.search(work_raw):
+    if _has_non_juniper_marker(work_raw):
         return _make_juniper_fallback(raw, source_ip, received_at, "unsupported_format")
 
     facility, pri_severity, after_pri, pri_err = _extract_optional_pri(work_raw)
@@ -617,7 +625,7 @@ class JuniperNormalizer:
         work_raw = _normalize_control_chars(text)
         if not work_raw:
             return False
-        if RE_NON_JUNIPER_MARKER.search(work_raw):
+        if _has_non_juniper_marker(work_raw):
             return False
 
         _, _, after_pri, pri_err = _extract_optional_pri(work_raw)
@@ -637,7 +645,10 @@ class JuniperNormalizer:
         return bool(body_match and body_match.group("code") in LINK_STATUS_MNEMONICS)
 
     def parse(self, raw: RawEvent) -> JuniperAlertEvent:
-        """Giải mã RawEvent an toàn; không ném exception khi payload có byte lỗi."""
+        """Giải mã RawEvent an toàn; không ném exception khi payload có byte lỗi hoặc vượt ngưỡng."""
+        if len(raw.payload) > MAX_JUNIPER_PAYLOAD_BYTES:
+            safe_raw = raw.payload[:MAX_JUNIPER_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+            return _make_juniper_fallback(safe_raw, raw.source_ip, raw.received_at, "payload_too_large")
         try:
             text = raw.payload.decode("utf-8")
         except UnicodeDecodeError:

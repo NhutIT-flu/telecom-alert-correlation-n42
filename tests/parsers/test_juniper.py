@@ -1075,3 +1075,169 @@ def test_tc_jnp_24_n42_44_and_n42_71_q13b_flap_sequences_over_udp():
     events_steady = asyncio.run(_send_sequence(steady_seq))
     assert len(events_steady) == 6
     assert all(e.parse_status == "parsed" and e.interface == "xe-0/0/2" and e.state == "DOWN" for e in events_steady)
+
+
+# ---------------------------------------------------------------------------
+# 9. Kiểm thử hồi quy 7 lỗi "test phá" (TC-JNP-25..26)
+# ---------------------------------------------------------------------------
+
+
+def test_tc_jnp_25_adversarial_unicode_ts_wrap_and_duplicate_keys():
+    rec = datetime(2026, 11, 4, 17, 0, 0, tzinfo=timezone.utc)
+    normalizer = JuniperNormalizer(source_timezone=TZ_PLUS_7)
+
+    # 1) ifIndex chứa ký tự số Unicode ('²', '³', '٢') không được làm crash parse()
+    for bad_idx in ("²", "³", "٢"):
+        raw_uni = (
+            "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+            f"%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex {bad_idx}, ifAdminStatus up(1), "
+            "ifOperStatus down(2), ifName ge-3/2/4"
+        )
+        raw_ev = RawEvent(payload=raw_uni.encode("utf-8"), source_ip="192.0.2.10", received_at=rec, channel="udp")
+        assert normalizer.can_parse(raw_ev) is True
+        ev_uni = normalizer.parse(raw_ev)
+        assert ev_uni.parse_status == "parsed"
+        assert ev_uni.if_index is None
+        assert ev_uni.interface == "ge-3/2/4"
+        assert ev_uni.state == "DOWN"
+
+    # 2) Cắt dở phần thập phân > 6 chữ số hoặc timestamp dính liền hostname -> fail invalid_timestamp
+    for bad_frac_or_glued in (
+        "Nov 4 23:55:38.5221234 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 1, ifOperStatus down(2), ifName ge-0/0/1",
+        "Nov 4 23:55:38.5221234 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 1, ifOperStatus down(2), ifName ge-0/0/1",
+        "Nov 4 23:55:38.522MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 1, ifOperStatus down(2), ifName ge-0/0/1",
+        "Nov 4 23:55:38MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 1, ifOperStatus down(2), ifName ge-0/0/1",
+    ):
+        ev_frac = parse_juniper_syslog(bad_frac_or_glued, "192.0.2.10", received_at=rec, source_timezone=TZ_PLUS_7)
+        assert ev_frac.parse_status == "fallback", bad_frac_or_glued
+        assert ev_frac.parse_error == "invalid_timestamp", bad_frac_or_glued
+        assert ev_frac.hostname == "192.0.2.10"
+
+    # 3) Năm đứng sau giờ ngoài 1900-2099: tràn UTC -> invalid_timestamp; thiếu host -> không cướp năm làm host
+    ev_0001 = parse_juniper_syslog(
+        "Jan 01 00:00:00.000 0001 +07:00 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifName ge-0/0/1, ifOperStatus down(2)",
+        "192.0.2.10",
+        received_at=rec,
+    )
+    assert ev_0001.parse_status == "fallback"
+    assert ev_0001.parse_error == "invalid_timestamp"
+
+    ev_2100_no_host = parse_juniper_syslog(
+        "Nov 4 23:55:38 2100 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: ifName ge-0/0/1, ifOperStatus down(2)",
+        "192.0.2.10",
+        received_at=rec,
+    )
+    assert ev_2100_no_host.parse_status == "fallback"
+    assert ev_2100_no_host.parse_error == "malformed_header"
+    assert ev_2100_no_host.hostname == "192.0.2.10"
+
+    ev_1899 = parse_juniper_syslog(
+        "Nov 4 23:55:38 1899 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifName ge-0/0/1, ifOperStatus down(2)",
+        "192.0.2.10",
+        received_at=rec,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev_1899.parse_status == "parsed"
+    assert ev_1899.hostname == "MX2010_RE0"
+    assert ev_1899.event_timestamp.year == 1899
+
+    # 4) Xuống dòng logic có khoảng trắng trước dấu ':' sau mnemonic
+    raw_wrap_space = (
+        "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]:\n"
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN : ifIndex 1646, ifAdminStatus up(1), ifOperStatus down(2), ifName ge-3/2/4"
+    )
+    raw_wrap_ev = RawEvent(
+        payload=raw_wrap_space.encode("utf-8"), source_ip="192.0.2.10", received_at=rec, channel="udp"
+    )
+    assert normalizer.can_parse(raw_wrap_ev) is True
+    ev_wrap = normalizer.parse(raw_wrap_ev)
+    assert ev_wrap.parse_status == "parsed"
+    assert ev_wrap.interface == "ge-3/2/4"
+    assert ev_wrap.state == "DOWN"
+
+    # 5) Lặp khóa ifIndex / ifAdminStatus không âm thầm ghi đè giá trị trước
+    raw_dup_meta = (
+        "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 10, ifIndex 20, "
+        "ifAdminStatus up(1), ifAdminStatus down(2), ifOperStatus down(2), ifName ge-0/0/1"
+    )
+    ev_dup = parse_juniper_syslog(raw_dup_meta, "192.0.2.10", received_at=rec, source_timezone=TZ_PLUS_7)
+    assert ev_dup.parse_status == "parsed"
+    assert ev_dup.if_index is None
+    assert ev_dup.if_admin_status is None
+
+    raw_dup_empty_admin = (
+        "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 10, ifAdminStatus up(1), ifAdminStatus , "
+        "ifOperStatus down(2), ifName ge-0/0/1"
+    )
+    ev_dup_empty = parse_juniper_syslog(raw_dup_empty_admin, "192.0.2.10", received_at=rec, source_timezone=TZ_PLUS_7)
+    assert ev_dup_empty.if_admin_status is None
+
+
+def test_tc_jnp_26_oversize_bad_utf8_non_juniper_markers_and_iface_boundaries():
+    rec = datetime(2026, 11, 4, 17, 0, 0, tzinfo=timezone.utc)
+    normalizer = JuniperNormalizer(source_timezone=TZ_PLUS_7)
+
+    # 6) Payload lỗi UTF-8 vượt 2048 byte phải bị chặn thành payload_too_large trước khi decode toàn bộ
+    oversized_bad_utf8 = RawEvent(payload=b"\xff" * 4096, source_ip="192.0.2.10", received_at=rec, channel="udp")
+    assert normalizer.can_parse(oversized_bad_utf8) is False
+    ev_over = normalizer.parse(oversized_bad_utf8)
+    assert ev_over.parse_status == "fallback"
+    assert ev_over.parse_error == "payload_too_large"
+    assert len(ev_over.raw_payload) <= 2048
+
+    # 7a) Huawei có timestamp phía trước & IOS XR node-id vẫn bị nhận diện là non-Juniper -> unsupported_format
+    for non_jnp in (
+        "<131>Nov 31 15:22:00 ne40e-bras-01 %%01IFNET/4/LINK_STATE(l): interface GE0/0/1 turned down",
+        "<189>Nov 4 23:55:38 2026 RP/0/RP0/CPU0: %LINK-3-UPDOWN: interface GigabitEthernet0/0/0/1, down",
+    ):
+        raw_non = RawEvent(payload=non_jnp.encode("utf-8"), source_ip="192.0.2.10", received_at=rec, channel="udp")
+        assert normalizer.can_parse(raw_non) is False
+        ev_non = normalizer.parse(raw_non)
+        assert ev_non.parse_status == "fallback"
+        assert ev_non.parse_error == "unsupported_format"
+
+    # 7b) Juniper hợp lệ có chuỗi giống %IP-4-DUPADDR bên trong mô tả ifAlias -> không bị chặn nhầm
+    raw_ifalias_trap = (
+        "<132>Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 1646, ifAlias peer-%IP-4-DUPADDR-warn, "
+        "ifAdminStatus up(1), ifOperStatus down(2), ifName ge-3/2/4"
+    )
+    raw_ifalias_ev = RawEvent(
+        payload=raw_ifalias_trap.encode("utf-8"), source_ip="192.0.2.10", received_at=rec, channel="udp"
+    )
+    assert normalizer.can_parse(raw_ifalias_ev) is True
+    ev_alias = normalizer.parse(raw_ifalias_ev)
+    assert ev_alias.parse_status == "parsed"
+    assert ev_alias.interface == "ge-3/2/4"
+    assert ev_alias.state == "DOWN"
+
+    # 7c) RE_IFACE_NAME chặn dấu chấm/gạch/slash lặp hoặc ở cuối tên cổng, vẫn nhận tên hợp lệ (xe-0/0/0:0)
+    for bad_iface in ("ge-3/2/4..///", "ge-0/0/1.", "et-0/0/0-", "ge--0/0/1", "a/"):
+        raw_bad_if = (
+            "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+            f"%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 1, ifAdminStatus up(1), ifOperStatus down(2), ifName {bad_iface}"
+        )
+        ev_bad_if = parse_juniper_syslog(raw_bad_if, "192.0.2.10", received_at=rec, source_timezone=TZ_PLUS_7)
+        assert ev_bad_if.parse_status == "partial", bad_iface
+        assert ev_bad_if.parse_error == "missing_interface_or_state", bad_iface
+        assert ev_bad_if.interface is None
+        assert ev_bad_if.state is None
+
+    ev_chan = parse_juniper_syslog(
+        "Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+        "%DAEMON-5-SNMP_TRAP_LINK_UP: ifIndex 10, ifAdminStatus up(1), ifOperStatus up(1), ifName xe-0/0/0:0",
+        "192.0.2.10",
+        received_at=rec,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev_chan.parse_status == "parsed"
+    assert ev_chan.interface == "xe-0/0/0:0"
+    assert ev_chan.state == "UP"
