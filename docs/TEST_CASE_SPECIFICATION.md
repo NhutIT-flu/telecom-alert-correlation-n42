@@ -803,7 +803,45 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ---
 
+### Bổ sung contract N42-62 theo review ngày 30/11/2026
+
+- **Truy vết:** FR-02/AC-01, FR-07/AC-03 → ca cục bộ `N42-62-CONTRACT-01/02`; bổ sung TC-ING-007..010 và TC-UI-002, không renumber TC nguồn. BE2 thực thi unit test, QA review coverage và TL nghiệm thu.
+- **Dependency/phạm vi:** DTO `EventView`, ACK `EventIngestResponse`, OpenAPI 1.0.0 và fixture synthetic; theo Request Changes TL do chủ task cung cấp. Không cần DB để kiểm thử hợp đồng; chưa xác nhận runtime ingest/query hay parser nullable đã hoàn thành.
+- **CONTRACT-01 input:** event thiếu PRI với facility/severity NULL, severity_label `UNKNOWN`; danh sách chứa cả event có và không có PRI. **Expected:** DTO chấp nhận NULL, serialize giữ NULL, OpenAPI khai báo required nhưng nullable; thiếu hẳn key vẫn bị từ chối. Số đã biết giữ miền facility 0..23, severity 0..7, giá trị ngoài miền bị từ chối.
+- **CONTRACT-02 input:** ACK persisted có event_id và event_timestamp timezone-aware; thử thiếu key, NULL, timestamp naive/sai định dạng; ACK queued có receipt_id. **Expected:** persisted chỉ hợp lệ với đủ locator, timestamp quy UTC và dùng được cho `EventLocatorQuery`; queued không cần locator. Từ chối trộn event locator với ACK queued hoặc receipt_id với persisted, theo OpenAPI hiện có.
+- **Evidence:** test `tests/test_event_contract.py`, fixture `tests/fixtures/contract_v1/`, kết quả thực thi và SHA/hash tại mục review 30/11 trong `docs/N42-62_DESIGN.md`. Đặc tả không phải kết quả chạy; QA/TL sign-off chờ review.
+
+#### N42-62-CONTRACT-09: Phân biệt ACK route hiện hành và route đích
+
+- **Truy vết/owner:** FR-02/AC-01; BE2 kiểm thử contract/tài liệu, BE1 triển khai route đích tại N42-14, điều kiện persisted phụ thuộc N42-31. QA Lead review, TL sign-off. Không thay TC-ING-007 của route M1.
+- **Input/bước:** đối chiếu `app/api/ingest.py` của build hiện hành với `docs/openapi-v1.yaml` và mục 3.1–3.4 `docs/N42-62_DESIGN.md`.
+- **Expected:** route hiện hành `POST /api/v1/events/ingest` chỉ enqueue RAM, trả `201` body `status=SUCCESS`, UUID và `received_at`; không có `event_timestamp`, không parse/commit TimescaleDB và không là alias của route đích. Contract chỉ mô tả `POST /api/v1/events`: `201 persisted` phải có locator `(event_id, event_timestamp)` sau durable commit, `202 queued` phải có `receipt_id`. Route đích chưa được xác nhận chạy ở ca này.
+- **Boundary/negative:** tài liệu/OpenAPI không được khai báo `/ingest` là alias hoặc diễn giải `201 SUCCESS` là persisted; UUID của route hiện hành không được dùng làm locator GET.
+- **Evidence/dependency:** kiểm tra chống hồi quy trong `tests/test_event_contract.py`; endpoint/TimescaleDB E2E là evidence riêng của N42-14/N42-31, không suy PASS từ test contract.
+
 ### 6.10 Phân hệ Cơ sở Dữ liệu & Tính toàn vẹn (TC-DB)
+
+#### Bổ sung N42-62 adapter mặc định ngày 02/12/2026
+
+- **Truy vết:** FR-04/05/AC-02, TC-PAR/TC-UI → `N42-62-CONTRACT-08`; review TL tại 2c99e2c. BE2 unit/component test, QA/TL review/sign-off. Dependency: CiscoAlertEvent và parse_cisco_syslog hiện có trên nhánh, fixture event_view_ios_xr.json v1.
+- **Input/bước:** hai raw mentor DOWN/UP → parser Cisco thật với năm nhận 2026, IP synthetic 192.0.2.10 → EventView.from_alert_event(event), không truyền metadata bằng tay → JSON/list response.
+- **Expected:** vendor_severity=3, interface=TenGigE0/1/0/4, state DOWN/UP và timestamp_origin giữ đúng từ parser; PRI vẫn null, raw trong event không đổi. Base AlertEvent không có metadata vẫn null và suy nguồn thời gian theo cờ cũ. Metadata null không bịa; mức hãng 0 không bị mất vì kiểm tra truthiness. Keyword khác None có quyền override; None hoặc bỏ keyword kế thừa event. Origin hiện hữu của producer được ưu tiên, thiếu mới suy từ parse_status/timestamp_inferred.
+- **Evidence/phạm vi:** tests/test_event_contract.py và tests/parsers/test_cisco.py; actual/SHA/hash tại mục 10 docs/N42-62_DESIGN.md. Đây là raw→parser→DTO tại Python, không chứng minh HTTP API hoặc TimescaleDB đầu cuối. Không đổi schema/OpenAPI/parser trong lần sửa adapter này.
+
+#### Bổ sung N42-62 review IOS XR / SQL / UTC ngày 01/12/2026
+
+- **Truy vết:** FR-04/05/AC-02, FR-07/AC-03 → `N42-62-CONTRACT-05/06/07`; bổ sung TC-PAR/TC-UI, không đổi namespace nguồn. BE2 unit test; QA coverage/TL sign-off chờ review. Input từ Confluence 7602179 v7 (mẫu mentor), API 3408022 v19 và review TL chủ task cung cấp; năm fixture 2026, IP synthetic 192.0.2.10.
+- **05:** Cisco XR DOWN/UP cùng TenGigE0/1/0/4, timestamp .781/.832 +07 thiếu năm, mức hãng 3, không PRI. Expected DTO/JSON giữ vendor_severity=3, timestamp_origin=INFERRED, interface và state DOWN/UP; UTC 02:06:45.781/.832Z; facility/severity null, không bịa mức nghiệp vụ. Metadata chưa có phải null, giá trị ngoài miền/vendor level/state sai bị từ chối. Adapter AlertEvent giữ metadata được cung cấp và phân biệt PARSED/INFERRED/RECEIVED_FALLBACK cho nguồn thời gian.
+- **06:** thực thi SQL tham chiếu phân trang trên SQLite synthetic gồm bảng events và bảng nối alert_events không có cột id, các event cùng timestamp khác id và timestamp khác. Expected: đọc events, thứ tự timestamp DESC/id DESC, lấy limit+1, dùng cursor qua các trang không trùng/mất dòng trong tập cố định. Đây là kiểm thử ví dụ SQL, không phải performance/TimescaleDB/API runtime.
+- **07:** EventListQuery và EventLocatorQuery nhận chuỗi hoặc datetime year 1 +01:00 / year 9999 -01:00. Expected: trả ValidationError, không để OverflowError thoát ra. Biên UTC min/max và offset chuyển về biên hợp lệ vẫn được nhận. Kiểm tra thêm ACK/EventView do dùng chung helper UTC.
+- **Evidence/dependency:** tests/test_event_contract.py và fixture IOS XR v1; kết quả thực/hash/SHA nền tại mục 9 docs/N42-62_DESIGN.md. Parser/model mở rộng, DB persistence metadata và API runtime vẫn thuộc ticket owner tương ứng; không suy diễn đã triển khai từ DTO.
+
+#### Bổ sung contract N42-62 vòng review raw/batch (30/11/2026)
+
+- **Truy vết:** FR-02/AC-01, FR-05/AC-02 → `N42-62-CONTRACT-03/04`, bổ sung TC-ING-007..010/TC-PAR-011. BE2 unit test; QA coverage, TL sign-off chờ review. Phạm vi chỉ DTO/OpenAPI, chưa chạy endpoint/DB.
+- **CONTRACT-03:** input JSON raw_message có space đầu/cuối, tab, CRLF, Unicode, chuỗi chỉ whitespace; thử rỗng và biên 65535/65536 ký tự. Expected: giữ nguyên giá trị chuỗi sau JSON decode ở cả request đơn/batch và serialize; không trim/normalize raw; rỗng/quá giới hạn bị từ chối; source_ip vẫn được chuẩn hóa độc lập.
+- **CONTRACT-04:** batch hai phần tử, ACK có items ánh xạ index 0..N-1 và result riêng từng phần tử. Persisted: mỗi result đủ locator; queued: mỗi result có receipt_id, không locator. Expected: cùng status toàn lô; từ chối index trùng/thiếu/đảo/ngoài miền, status trộn, locator thiếu, batch ACK rỗng/quá 1000. Đối chiếu với request phải từ chối thiếu/thừa kết quả. Batch một phần tử vẫn dùng envelope batch. Hợp đồng all-or-nothing; không trả 201/202 thành công một phần.
+- **Dependency/evidence:** review TL do chủ task cung cấp; hợp đồng mới chờ TL duyệt cho bên tích hợp. Input fixture và test tại tests/fixtures/contract_v1, tests/test_event_contract.py; kết quả thực ở mục 8 docs/N42-62_DESIGN.md, không suy từ đặc tả thành PASS.
 
 #### Bổ sung review N42-16 ngày 30/11/2026: lỗi DDL và khôi phục
 
