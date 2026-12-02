@@ -2,12 +2,18 @@ from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
-from app.api.ingest import router as ingest_router
+from app.api.ingest import ingest_queue, router as ingest_router
+from app.receiver.file_tailer import (
+    DEFAULT_ROTATION_MODE,
+    DEFAULT_ROTATION_NAMING,
+    FileTailer,
+    FileTailerConfig,
+)
 from app.receiver.server import (
     DEFAULT_UDP_HOST,
     DEFAULT_UDP_PORT,
@@ -36,9 +42,43 @@ async def lifespan(application: FastAPI):
         await receiver.start()
         application.state.syslog_receiver = receiver
 
+    # Tích hợp File Watcher / Tailer vào vòng đời ứng dụng (DoD N42-22)
+    file_tailer: Optional[FileTailer] = None
+    enable_tailer = os.getenv("N42_ENABLE_FILE_TAILER", "false").lower() in ("true", "1", "yes")
+    tailer_path = os.getenv("N42_FILE_TAILER_PATH")
+
+    if enable_tailer and tailer_path:
+        lab_dir = os.getenv("N42_LAB_LOGS_DIR")
+        rotation_mode = cast(
+            Literal["rename", "rename_or_truncate"],
+            os.getenv("N42_FILE_TAILER_ROTATION_MODE", DEFAULT_ROTATION_MODE),
+        )
+        rotation_naming = cast(
+            Literal["auto", "logrotate", "sequential"],
+            os.getenv("N42_FILE_TAILER_ROTATION_NAMING", DEFAULT_ROTATION_NAMING),
+        )
+        poll_interval_raw = os.getenv("N42_FILE_TAILER_POLL_INTERVAL", "0.1")
+        try:
+            poll_interval = float(poll_interval_raw)
+        except ValueError as err:
+            raise ValueError(f"N42_FILE_TAILER_POLL_INTERVAL không hợp lệ: '{poll_interval_raw}'") from err
+        config = FileTailerConfig(
+            file_path=tailer_path,
+            allowed_dir=lab_dir,
+            poll_interval=poll_interval,
+            from_beginning=os.getenv("N42_FILE_TAILER_FROM_BEGINNING", "false").lower() in ("true", "1", "yes"),
+            rotation_mode=rotation_mode,
+            rotation_naming=rotation_naming,
+        )
+        file_tailer = FileTailer(config=config, queue=ingest_queue)
+        await file_tailer.start()
+        application.state.file_tailer = file_tailer
+
     try:
         yield
     finally:
+        if file_tailer and file_tailer.is_running:
+            await file_tailer.stop()
         if receiver and receiver.is_running:
             await receiver.stop()
 
