@@ -1,0 +1,15 @@
+{
+  "ticket": "N42-68",
+  "schema_version": "1.0",
+  "parser_version": "0.1.0-n42-68",
+  "mapping_version": "0.9-n42-68",
+  "ip_policy": "TEST-NET (192.0.2.0/24, 198.51.100.0/24) and RFC1918 lab ranges only",
+  "minimum_per_format_ac02": 200,
+  "datasets": [
+    {
+      "file": "juniper_vmx_vjunos.jsonl",
+      "count": 210,
+      "sha256": "1e1f5ff7114fae61227e178a6be14c7cced15b423d56e7f2b24fcc4fbc9371b5"
+    }
+  ]
+}

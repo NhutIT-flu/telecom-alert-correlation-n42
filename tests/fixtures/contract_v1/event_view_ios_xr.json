@@ -1,0 +1,56 @@
+{
+  "contract_version": "1.0.0",
+  "context": {
+    "year": 2026,
+    "source_ip": "192.0.2.10",
+    "note": "Synthetic context for mentor samples; year inferred, +07 from log, not a parser execution result"
+  },
+  "samples": [
+    {
+      "raw_message": "LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down",
+      "expected": {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "event_timestamp": "2026-11-13T02:06:45.781Z",
+        "received_at": "2026-11-13T02:06:46Z",
+        "timestamp_origin": "INFERRED",
+        "source_ip": "192.0.2.10",
+        "hostname": "192.0.2.10",
+        "facility": null,
+        "severity": null,
+        "vendor_severity": 3,
+        "severity_label": "UNKNOWN",
+        "vendor": "cisco",
+        "program": "ifmgr",
+        "mnemonic": "UPDOWN",
+        "interface": "TenGigE0/1/0/4",
+        "state": "DOWN",
+        "category": "interface_status",
+        "message": "Interface TenGigE0/1/0/4, changed state to Down",
+        "parse_status": "parsed"
+      }
+    },
+    {
+      "raw_message": "LC/0/1/CPU0:Nov 13 09:06:45.832 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Up",
+      "expected": {
+        "id": "44444444-4444-4444-8444-444444444444",
+        "event_timestamp": "2026-11-13T02:06:45.832Z",
+        "received_at": "2026-11-13T02:06:46Z",
+        "timestamp_origin": "INFERRED",
+        "source_ip": "192.0.2.10",
+        "hostname": "192.0.2.10",
+        "facility": null,
+        "severity": null,
+        "vendor_severity": 3,
+        "severity_label": "UNKNOWN",
+        "vendor": "cisco",
+        "program": "ifmgr",
+        "mnemonic": "UPDOWN",
+        "interface": "TenGigE0/1/0/4",
+        "state": "UP",
+        "category": "interface_status",
+        "message": "Interface TenGigE0/1/0/4, changed state to Up",
+        "parse_status": "parsed"
+      }
+    }
+  ]
+}
