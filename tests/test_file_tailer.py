@@ -74,6 +74,37 @@ class TestFileTailerStep1To6:
         with pytest.raises(ValueError, match="overflow_policy không hợp lệ"):
             FileTailerConfig(file_path=log_file, overflow_policy="invalid_policy")  # type: ignore[arg-type]
 
+        with pytest.raises(ValueError, match="rotation_naming không hợp lệ"):
+            FileTailerConfig(file_path=log_file, rotation_naming="invalid_naming")  # type: ignore[arg-type]
+
+    def test_step1_rejects_invalid_poll_interval_source_ip_and_encoding(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Từ chối NaN/Inf/âm cho poll_interval, source_ip sai, encoding sai và env poll_interval lỗi."""
+        log_file = tmp_path / "validate.log"
+
+        for bad_poll in (-0.1, float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="poll_interval"):
+                FileTailerConfig(file_path=log_file, poll_interval=bad_poll)
+
+        for bad_ip in ("not-an-ip", "192.168.1.999", "   "):
+            with pytest.raises(ValueError, match="source_ip"):
+                FileTailerConfig(file_path=log_file, source_ip=bad_ip)
+
+        cfg_ipv6 = FileTailerConfig(file_path=log_file, source_ip=" 2001:0db8:0000:0000:0000:0000:0000:0001 ")
+        assert cfg_ipv6.source_ip == "2001:db8::1"
+
+        with pytest.raises(ValueError, match="encoding"):
+            FileTailerConfig(file_path=log_file, encoding="invalid-codec-xyz")
+
+        monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+        monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "true")
+        monkeypatch.setenv("N42_FILE_TAILER_PATH", str(log_file))
+        monkeypatch.setenv("N42_FILE_TAILER_POLL_INTERVAL", "abc")
+        with pytest.raises(ValueError, match="N42_FILE_TAILER_POLL_INTERVAL"):
+            with TestClient(app):
+                pass
+
     # --------------------------------------------------------------------------
     # BƯỚC 2: Xử lý bộ đệm dòng dở dang (Incomplete Line Buffering)
     # --------------------------------------------------------------------------
@@ -770,6 +801,113 @@ class TestFileTailerStep1To6:
         # Xác nhận handle tới tệp .99 không bị giữ lại (có thể xóa sạch trên Windows)
         stray_file.unlink()
 
+    def test_step3_sequential_rotation_reads_dot2_when_anchor_dot1_unlinked_before_poll(self, tmp_path: Path) -> None:
+        """Ở chế độ đặt tên tăng dần, nếu tệp mốc .1 bị dọn trước lượt poll thì vẫn không được bỏ qua .2."""
+        log_file = tmp_path / "seq_prune.log"
+        log_file.write_bytes(b"F0_LINE1\nF0_LINE2\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=1)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, allowed_dir=tmp_path, from_beginning=True)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"F0_LINE1"]
+        assert queue.full()
+
+        # Xoay 2 lần đặt tên tăng dần (.1 rồi .2), sau đó xóa mất tệp mốc .1 trước lượt poll
+        log_file.rename(tmp_path / "seq_prune.log.1")
+        log_file.write_bytes(b"F1_LINE1\nF1_LINE2\n")
+        log_file.rename(tmp_path / "seq_prune.log.2")
+        log_file.write_bytes(b"F2_LINE1\n")
+        (tmp_path / "seq_prune.log.1").unlink()
+
+        assert tailer.read_available() == []
+
+        collected = [queue.get_nowait().payload]
+        for _ in range(12):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+            if len(collected) == 5 and metrics.rotations_detected == 2:
+                break
+
+        assert collected == [b"F0_LINE1", b"F0_LINE2", b"F1_LINE1", b"F1_LINE2", b"F2_LINE1"]
+        assert metrics.rotations_detected == 2
+        assert metrics.dropped_lines == 0
+
+        tailer.close()
+
+    def test_step3_logrotate_naming_does_not_read_unexpected_dot2_when_anchor_is_dot1(self, tmp_path: Path) -> None:
+        """Khi chốt rotation_naming='logrotate', sự xuất hiện .2 lúc anchor là .1 không bị nhận nhầm là mới hơn."""
+        log_file = tmp_path / "strict_rot.log"
+        log_file.write_bytes(b"F0_LINE1\nF0_LINE2\n")
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=1)
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            allowed_dir=tmp_path,
+            from_beginning=True,
+            rotation_naming="logrotate",
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        assert [e.payload for e in tailer.read_available()] == [b"F0_LINE1"]
+
+        log_file.rename(tmp_path / "strict_rot.log.1")
+        (tmp_path / "strict_rot.log.2").write_bytes(b"UNRELATED_OLD_DOT2\n")
+        log_file.write_bytes(b"F1_LINE1\n")
+
+        collected = [queue.get_nowait().payload]
+        for _ in range(8):
+            tailer.read_available()
+            while not queue.empty():
+                collected.append(queue.get_nowait().payload)
+
+        assert collected == [b"F0_LINE1", b"F0_LINE2", b"F1_LINE1"]
+        assert b"UNRELATED_OLD_DOT2" not in collected
+        tailer.close()
+
+    @pytest.mark.asyncio
+    async def test_step3_start_before_files_appear_snapshots_preexisting_archive_at_first_open(
+        self, tmp_path: Path
+    ) -> None:
+        """start() lúc thư mục trống rồi mới chép cả .1 cũ + file mới trước open_file vẫn không đọc nhầm .1 -> .2."""
+        log_file = tmp_path / "late_copy.log"
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(
+            file_path=log_file,
+            allowed_dir=tmp_path,
+            poll_interval=0.2,
+            from_beginning=True,
+        )
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        await tailer.start()
+        assert queue.empty()
+
+        # Chép cả archive cũ (.1) và file chính sau khi start() nhưng trước lần mở file đầu tiên
+        (tmp_path / "late_copy.log.1").write_bytes(b"OLD_ARCHIVE_SHOULD_NOT_BE_READ\n")
+        log_file.write_bytes(b"F0_LINE1\n")
+
+        assert tailer.read_available() != []
+
+        # Xoay file chính: archive cũ bị đẩy sang .2, file chính sang .1
+        (tmp_path / "late_copy.log.1").rename(tmp_path / "late_copy.log.2")
+        log_file.rename(tmp_path / "late_copy.log.1")
+        log_file.write_bytes(b"F1_LINE1\n")
+
+        tailer.read_available()
+        await tailer.stop()
+
+        collected = []
+        while not queue.empty():
+            collected.append(queue.get_nowait().payload)
+
+        assert collected == [b"F0_LINE1", b"F1_LINE1"]
+        assert b"OLD_ARCHIVE_SHOULD_NOT_BE_READ" not in collected
+
     # --------------------------------------------------------------------------
     # BƯỚC 4: Cơ chế thử lại khi tệp chưa sẵn sàng (Retry Policy)
     # --------------------------------------------------------------------------
@@ -802,6 +940,30 @@ class TestFileTailerStep1To6:
 
         await tailer.stop()
         assert tailer.is_running is False
+
+    @pytest.mark.asyncio
+    async def test_step4_from_beginning_false_reads_initial_lines_of_file_created_after_start(
+        self, tmp_path: Path
+    ) -> None:
+        """Với from_beginning=False, tệp mới tạo sau start() phải được đọc từ đầu để không mất dòng mở đầu."""
+        log_file = tmp_path / "created_after_start.log"
+        assert not log_file.exists()
+
+        queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+        metrics = FileTailerMetrics()
+        config = FileTailerConfig(file_path=log_file, poll_interval=0.05, from_beginning=False)
+        tailer = FileTailer(config=config, queue=queue, metrics=metrics)
+
+        await tailer.start()
+        log_file.write_bytes(b"LINE_WRITTEN_AFTER_START_1\nLINE_WRITTEN_AFTER_START_2\n")
+
+        await asyncio.sleep(0.15)
+        await tailer.stop()
+
+        collected = []
+        while not queue.empty():
+            collected.append(queue.get_nowait().payload)
+        assert collected == [b"LINE_WRITTEN_AFTER_START_1", b"LINE_WRITTEN_AFTER_START_2"]
 
     # --------------------------------------------------------------------------
     # BƯỚC 5: Giới hạn bộ nhớ trước enqueue & Kiểm soát hàng đợi (NFR-08)

@@ -8,7 +8,12 @@ from fastapi import FastAPI
 
 from app.api.health import router as health_router
 from app.api.ingest import ingest_queue, router as ingest_router
-from app.receiver.file_tailer import DEFAULT_ROTATION_MODE, FileTailer, FileTailerConfig
+from app.receiver.file_tailer import (
+    DEFAULT_ROTATION_MODE,
+    DEFAULT_ROTATION_NAMING,
+    FileTailer,
+    FileTailerConfig,
+)
 from app.receiver.server import (
     DEFAULT_UDP_HOST,
     DEFAULT_UDP_PORT,
@@ -48,12 +53,22 @@ async def lifespan(application: FastAPI):
             Literal["rename", "rename_or_truncate"],
             os.getenv("N42_FILE_TAILER_ROTATION_MODE", DEFAULT_ROTATION_MODE),
         )
+        rotation_naming = cast(
+            Literal["auto", "logrotate", "sequential"],
+            os.getenv("N42_FILE_TAILER_ROTATION_NAMING", DEFAULT_ROTATION_NAMING),
+        )
+        poll_interval_raw = os.getenv("N42_FILE_TAILER_POLL_INTERVAL", "0.1")
+        try:
+            poll_interval = float(poll_interval_raw)
+        except ValueError as err:
+            raise ValueError(f"N42_FILE_TAILER_POLL_INTERVAL không hợp lệ: '{poll_interval_raw}'") from err
         config = FileTailerConfig(
             file_path=tailer_path,
             allowed_dir=lab_dir,
-            poll_interval=float(os.getenv("N42_FILE_TAILER_POLL_INTERVAL", "0.1")),
+            poll_interval=poll_interval,
             from_beginning=os.getenv("N42_FILE_TAILER_FROM_BEGINNING", "false").lower() in ("true", "1", "yes"),
             rotation_mode=rotation_mode,
+            rotation_naming=rotation_naming,
         )
         file_tailer = FileTailer(config=config, queue=ingest_queue)
         await file_tailer.start()

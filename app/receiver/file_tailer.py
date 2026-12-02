@@ -7,10 +7,13 @@ Truy vết: FR-03, AC-01/07, TC-ING-011..013, TC-SEC-006, NFR-08.
 """
 
 import asyncio
+import codecs
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import ipaddress
 import logging
+import math
 import os
 from pathlib import Path
 from typing import BinaryIO, Deque, Dict, List, Literal, Optional, Set, Tuple, Union
@@ -25,9 +28,12 @@ DEFAULT_READ_CHUNK_SIZE = 65536  # 64 KB mỗi lần đọc đĩa
 DEFAULT_MAX_BYTES_PER_POLL = 262144  # 256 KB tối đa mỗi lượt poll
 DEFAULT_SOURCE_IP = "127.0.0.1"
 DEFAULT_ROTATION_MODE: Literal["rename", "rename_or_truncate"] = "rename"
+DEFAULT_ROTATION_NAMING: Literal["auto", "logrotate", "sequential"] = "auto"
 DEFAULT_MAX_PENDING_ROTATIONS = 32
 MAX_HISTORY_ENTRIES = 128
 HEAD_PREFIX_BYTES = 256
+
+_RotationCandidate = Tuple[Path, int, int, BinaryIO, Tuple[int, int]]
 
 
 @dataclass
@@ -98,12 +104,13 @@ class FileTailerConfig:
     max_bytes_per_poll: int = DEFAULT_MAX_BYTES_PER_POLL
     overflow_policy: Literal["backpressure", "drop"] = "backpressure"
     rotation_mode: Literal["rename", "rename_or_truncate"] = DEFAULT_ROTATION_MODE
+    rotation_naming: Literal["auto", "logrotate", "sequential"] = DEFAULT_ROTATION_NAMING
     max_pending_rotations: int = DEFAULT_MAX_PENDING_ROTATIONS
 
     def __post_init__(self) -> None:
         """Thẩm định cấu hình, giới hạn bộ nhớ và chống Path Traversal (TC-SEC-006)."""
-        if self.poll_interval < 0:
-            raise ValueError("poll_interval không được âm")
+        if not math.isfinite(self.poll_interval) or self.poll_interval < 0:
+            raise ValueError("poll_interval phải là số hữu hạn không âm")
         if self.max_line_length <= 0:
             raise ValueError("max_line_length phải lớn hơn 0")
         if self.read_chunk_size <= 0:
@@ -116,6 +123,22 @@ class FileTailerConfig:
             raise ValueError(f"overflow_policy không hợp lệ: '{self.overflow_policy}'")
         if self.rotation_mode not in ("rename", "rename_or_truncate"):
             raise ValueError(f"rotation_mode không hợp lệ: '{self.rotation_mode}'")
+        if self.rotation_naming not in ("auto", "logrotate", "sequential"):
+            raise ValueError(f"rotation_naming không hợp lệ: '{self.rotation_naming}'")
+
+        if not isinstance(self.source_ip, str) or not self.source_ip.strip():
+            raise ValueError("source_ip không hợp lệ")
+        try:
+            self.source_ip = str(ipaddress.ip_address(self.source_ip.strip()))
+        except ValueError as err:
+            raise ValueError(f"source_ip không hợp lệ: '{self.source_ip}'") from err
+
+        if not isinstance(self.encoding, str) or not self.encoding.strip():
+            raise ValueError("encoding không hợp lệ")
+        try:
+            codecs.lookup(self.encoding)
+        except LookupError as err:
+            raise ValueError(f"encoding không hợp lệ: '{self.encoding}'") from err
 
         raw_path = Path(self.file_path)
 
@@ -172,9 +195,11 @@ class FileTailer:
         self._head_prefix: bytes = b""
         self._skipping_oversized_line: bool = False
         self._has_opened_once: bool = False
+        self._awaited_missing_file_on_start: bool = False
         self._siblings_snapshotted: bool = False
         self._is_running: bool = False
         self._file_id: Optional[Tuple[int, int]] = None
+        self._last_anchor_idx: Optional[int] = None
         self._task: Optional[asyncio.Task] = None
         self._pending_segments: Deque[_OpenSegment] = deque()
         self._preexisting_siblings: Set[Tuple[int, int]] = set()
@@ -254,50 +279,56 @@ class FileTailer:
         """Mở tệp tin và định vị con trỏ đọc ban đầu."""
         target_path = Path(self.config.file_path)
         if not target_path.exists() or not target_path.is_file() or not self._is_within_allowed_dir(target_path):
+            if not self._has_opened_once:
+                self._awaited_missing_file_on_start = True
             self.metrics.open_failures += 1
             return False
 
+        opened_handle: Optional[BinaryIO] = None
         try:
+            opened_handle = _open_shared_read(target_path)
+            stat_res = os.fstat(opened_handle.fileno())
             if not self._siblings_snapshotted:
                 self._snapshot_preexisting_siblings(target_path)
                 self._siblings_snapshotted = True
 
-            f = _open_shared_read(target_path)
-            stat_res = os.fstat(f.fileno())
             self._file_id = self._get_file_id(stat_res)
             self._last_mtime_ns = int(stat_res.st_mtime_ns)
 
             if seek_to_end is not None:
                 should_seek_end = seek_to_end
-            elif self._has_opened_once:
-                # Mở lại sau rotation luôn đọc từ đầu tệp mới để không bỏ sót dòng mới sinh
+            elif self._has_opened_once or self._awaited_missing_file_on_start:
+                # Mở lại sau rotation hoặc mở tệp mới tạo sau khi start đã chờ: đọc từ byte 0
                 should_seek_end = False
             else:
                 should_seek_end = not self.config.from_beginning
 
             if should_seek_end:
-                f.seek(0, os.SEEK_END)
-                file_size = f.tell()
+                opened_handle.seek(0, os.SEEK_END)
+                file_size = opened_handle.tell()
                 # Nếu tệp đang kết thúc giữa dòng (chưa có \n), bỏ qua phần nối tiếp
                 # cho tới \n đầu tiên để tránh phát mảnh dòng dở khi mở ở EOF.
                 if file_size > 0:
-                    f.seek(file_size - 1, os.SEEK_SET)
-                    self._skipping_oversized_line = f.read(1) != b"\n"
+                    opened_handle.seek(file_size - 1, os.SEEK_SET)
+                    self._skipping_oversized_line = opened_handle.read(1) != b"\n"
                 else:
                     self._skipping_oversized_line = False
                 self._last_offset = file_size
             else:
-                f.seek(0, os.SEEK_SET)
+                opened_handle.seek(0, os.SEEK_SET)
                 self._skipping_oversized_line = False
                 self._last_offset = 0
 
-            self._file = f
+            self._file = opened_handle
             self._has_opened_once = True
+            self._awaited_missing_file_on_start = False
             self._head_prefix = b""
             self._refresh_head_prefix()
             logger.info("FileTailer opened file %s at offset %d", target_path, self._last_offset)
             return True
         except (OSError, PermissionError) as err:
+            if opened_handle is not None and not opened_handle.closed:
+                opened_handle.close()
             logger.warning("FileTailer could not open %s: %s", target_path, err)
             self.metrics.open_failures += 1
             return False
@@ -313,7 +344,9 @@ class FileTailer:
         self._file = None
         self._last_offset = 0
         self._file_id = None
+        self._last_anchor_idx = None
         self._has_opened_once = False
+        self._awaited_missing_file_on_start = False
         self._siblings_snapshotted = False
         self._head_prefix = b""
         self._preexisting_siblings.clear()
@@ -418,6 +451,77 @@ class FileTailer:
             )
         self._pending_segments.append(seg)
 
+    @staticmethod
+    def _collect_decrement_chain(by_idx: Dict[int, _RotationCandidate], start_idx: int) -> List[_RotationCandidate]:
+        """Thu thập chuỗi chỉ số giảm dần liên tiếp (start_idx, start_idx - 1, ... >= 1)."""
+        chain: List[_RotationCandidate] = []
+        idx = start_idx
+        while idx >= 1 and idx in by_idx:
+            chain.append(by_idx[idx])
+            idx -= 1
+        return chain
+
+    @staticmethod
+    def _collect_increment_chain(by_idx: Dict[int, _RotationCandidate], start_idx: int) -> List[_RotationCandidate]:
+        """Thu thập chuỗi chỉ số tăng dần liên tiếp (start_idx, start_idx + 1, ...)."""
+        chain: List[_RotationCandidate] = []
+        idx = start_idx
+        while idx in by_idx:
+            chain.append(by_idx[idx])
+            idx += 1
+        return chain
+
+    def _resolve_sequential_start_idx(self, by_idx: Dict[int, _RotationCandidate]) -> Optional[int]:
+        """Xác định chỉ số khởi đầu cho chuỗi tăng dần khi tệp mốc đã bị dọn khỏi đĩa."""
+        if not by_idx:
+            return None
+        if self._last_anchor_idx is not None and (self._last_anchor_idx + 1) in by_idx:
+            return self._last_anchor_idx + 1
+        higher_candidates = [idx for idx in by_idx if self._last_anchor_idx is None or idx > self._last_anchor_idx]
+        if higher_candidates:
+            return min(higher_candidates)
+        return min(by_idx)
+
+    def _select_rotation_chain(
+        self,
+        anchor_idx: Optional[int],
+        by_idx: Dict[int, _RotationCandidate],
+    ) -> List[_RotationCandidate]:
+        """Chọn danh sách tệp xoay theo đúng quy ước đặt tên và thứ tự đọc kế tiếp."""
+        naming = self.config.rotation_naming
+        selected: List[_RotationCandidate] = []
+
+        if anchor_idx is not None:
+            self._last_anchor_idx = anchor_idx
+            if naming == "logrotate":
+                selected = self._collect_decrement_chain(by_idx, anchor_idx - 1)
+            elif naming == "sequential":
+                selected = self._collect_increment_chain(by_idx, anchor_idx + 1)
+            elif (anchor_idx - 1) in by_idx:
+                selected = self._collect_decrement_chain(by_idx, anchor_idx - 1)
+            elif (anchor_idx + 1) in by_idx:
+                selected = self._collect_increment_chain(by_idx, anchor_idx + 1)
+            return selected
+
+        # Khi tệp mốc xoay trên đĩa đã biến mất (anchor_idx is None)
+        if naming == "logrotate":
+            if 1 in by_idx:
+                selected = list(reversed(self._collect_increment_chain(by_idx, 1)))
+        elif naming == "sequential":
+            start_idx = self._resolve_sequential_start_idx(by_idx)
+            if start_idx is not None:
+                selected = self._collect_increment_chain(by_idx, start_idx)
+        elif 1 in by_idx:
+            selected = list(reversed(self._collect_increment_chain(by_idx, 1)))
+        else:
+            start_idx = self._resolve_sequential_start_idx(by_idx)
+            if start_idx is not None:
+                selected = self._collect_increment_chain(by_idx, start_idx)
+
+        if selected and (naming == "sequential" or (naming == "auto" and 1 not in by_idx)):
+            self._last_anchor_idx = selected[-1][1]
+        return selected
+
     def _discover_rotations(self) -> None:
         """Phát hiện chuỗi xoay tệp liên tiếp (kể cả khi đang tạm dừng do queue đầy)."""
         if self._file is None:
@@ -437,7 +541,7 @@ class FileTailer:
             return
 
         anchor_idx: Optional[int] = None
-        candidates: List[Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = []
+        candidates: List[_RotationCandidate] = []
 
         for sib in self._iter_rotated_sibling_paths(target_path):
             try:
@@ -476,7 +580,7 @@ class FileTailer:
 
             candidates.append((sib, rot_idx, f_mtime, f, f_id))
 
-        by_idx: Dict[int, Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = {}
+        by_idx: Dict[int, _RotationCandidate] = {}
         for item in candidates:
             rot_idx = item[1]
             if rot_idx in by_idx:
@@ -484,25 +588,7 @@ class FileTailer:
             else:
                 by_idx[rot_idx] = item
 
-        selected: List[Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = []
-        if anchor_idx is not None:
-            if (anchor_idx - 1) in by_idx:
-                idx = anchor_idx - 1
-                while idx >= 1 and idx in by_idx:
-                    selected.append(by_idx[idx])
-                    idx -= 1
-            elif (anchor_idx + 1) in by_idx:
-                idx = anchor_idx + 1
-                while idx in by_idx:
-                    selected.append(by_idx[idx])
-                    idx += 1
-        elif 1 in by_idx:
-            chain: List[Tuple[Path, int, int, BinaryIO, Tuple[int, int]]] = []
-            idx = 1
-            while idx in by_idx:
-                chain.append(by_idx[idx])
-                idx += 1
-            selected = list(reversed(chain))
+        selected = self._select_rotation_chain(anchor_idx, by_idx)
 
         selected_handles = {id(item[3]) for item in selected}
         for _, _, _, handle, _ in candidates:
@@ -842,11 +928,11 @@ class FileTailer:
         if self._is_running:
             return
         target_path = Path(self.config.file_path)
-        if not self._siblings_snapshotted:
-            self._snapshot_preexisting_siblings(target_path)
-            self._siblings_snapshotted = True
-        if self._file is None and target_path.exists() and target_path.is_file():
-            self.open_file()
+        if self._file is None:
+            if target_path.exists() and target_path.is_file():
+                self.open_file()
+            else:
+                self._awaited_missing_file_on_start = True
         self._is_running = True
         self._task = asyncio.create_task(self._run_loop())
         logger.info("FileTailer background task started for %s", self.config.file_path)
