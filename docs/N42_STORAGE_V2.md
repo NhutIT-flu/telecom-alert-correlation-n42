@@ -1,6 +1,6 @@
 # N42 storage v2 — TimescaleDB và UUID
 
-Thiết kế nguồn: [`specs/external-interfaces/storage.md`](../../specs/external-interfaces/storage.md), quyết định ngày 01/12/2026. Tài liệu N42-16 và N42-33 ngày 30/11 là lịch sử của schema trước chuyển đổi.
+Thiết kế nguồn: [từ điển database trong specs](../specs/storage-database-design.md), quyết định ngày 01/12/2026. Tài liệu N42-16 và N42-33 ngày 30/11 là lịch sử của schema trước chuyển đổi.
 
 ## Schema đích
 
