@@ -1,0 +1,24 @@
+{
+  "ticket": "N42-23",
+  "schema_version": "1.0",
+  "mapping_version": "0.9-n42-23",
+  "ip_policy": "TEST-NET (192.0.2.0/24, 198.51.100.0/24) and RFC1918 lab ranges only",
+  "minimum_per_format_ac02": 200,
+  "datasets": [
+    {
+      "file": "cisco_ios_xr.jsonl",
+      "count": 210,
+      "sha256": "44b92392e18e5a07796e29423b236cbfd2684f140c94e0bdf55aea64b1c61bfe"
+    },
+    {
+      "file": "cisco_ios.jsonl",
+      "count": 210,
+      "sha256": "06c279b985095087018b5f85c31c3c2c1eab40110982c7650cabfe996810a1aa"
+    },
+    {
+      "file": "cisco_nexus.jsonl",
+      "count": 210,
+      "sha256": "670a5e075cfa61890d9191567b183dea62eb1b8becc05bd064553763d6f79965"
+    }
+  ]
+}
