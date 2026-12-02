@@ -62,7 +62,7 @@ pytestmark = pytest.mark.skipif(
 def timescale_context():
     """Bước 2, 3, 4 & 6: Quản lý vòng đời container TimescaleDB bằng Testcontainers."""
     import os
-    from testcontainers.community.postgres import PostgresContainer
+    from testcontainers.postgres import PostgresContainer
 
     db_auth_secret = os.getenv("POSTGRES_PASSWORD", "n42_local_dev")
 
