@@ -53,9 +53,7 @@ def prepare(output: Path, case_id: str | None = None) -> None:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for case in cases:
-            payload = "".join(event["raw"] + "\n" for event in case["events"]).encode(
-                "utf-8"
-            )
+            payload = "".join(event["raw"] + "\n" for event in case["events"]).encode("utf-8")
             name = case["id"] + ".log"
             (output / name).write_bytes(payload)
             digest = hashlib.sha256(payload).hexdigest()
@@ -74,23 +72,18 @@ def prepare(output: Path, case_id: str | None = None) -> None:
                         "case_id": case["id"],
                         "layer": layer,
                         "status": "NOT_RUN",
-                        "reason": "Chưa chạy; cần xác nhận contract và dependency "
-                        + case["dependencies"],
+                        "reason": "Chưa chạy; cần xác nhận contract và dependency " + case["dependencies"],
                         "expected": case["expected_" + layer],
                         "fixture_sha256": digest,
                     }
                 )
-    (output / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    (output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Prepared {len(cases)} cases in {output}; system tests NOT_RUN.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--output", type=Path, required=True, help="New output directory"
-    )
+    parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--case", help="Export one case ID; default: all cases")
     args = parser.parse_args()
     try:
