@@ -30,3 +30,10 @@ Ticket QA `N42-12` và các ticket triển khai vẫn cần được đối chi�
 
 Xem từng KB để biết input, expected result, biên, reset, ticket/dependency và evidence cần lưu. Mọi threshold/contract còn mở phải do code owner và người có thẩm quyền xác nhận; TL ghi nhận decision vào tài liệu/Jira trước khi QA chuyển ca sang READY.
 
+## Khung N42-27 ngày 03/12/2026
+
+[Bộ chuẩn bị KB-03/KB-04](N42-27/README.md) có 22 ca, 50 lượt log tổng hợp có ID/nhãn,
+công cụ xuất log theo ca, SHA-256 và báo cáo parser/correlation trống.
+Đây là bản DRAFT theo phạm vi N42-27, chưa chạy hệ thống; ngưỡng, cửa sổ,
+grouping và chính sách thiếu trường chờ nhóm xác nhận. Không thay các snapshot lịch sử ở trên.
+
