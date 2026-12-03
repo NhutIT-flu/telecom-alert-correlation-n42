@@ -55,7 +55,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
       <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
         <div className="space-y-1 overflow-hidden pr-2">
           <div className="flex items-center space-x-2">
-            <SeverityBadge severity={event.severity} />
+            <SeverityBadge severity={event.severity} severityLabel={event.severity_label} />
             <span className="text-xs font-mono text-cyan-400 bg-cyan-950/40 px-2 py-0.5 rounded border border-cyan-500/30">
               {event.vendor}
             </span>
@@ -129,7 +129,21 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
             <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Cơ sở ghi (Facility)</span>
               <span className="font-mono text-slate-300">
-                {event.facility !== undefined ? event.facility : '—'}
+                {event.facility !== undefined && event.facility !== null && event.facility >= 0
+                  ? event.facility
+                  : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+              <span className="text-[11px] text-slate-500 block">Cổng / Trạng thái</span>
+              <span className="font-mono text-slate-300">
+                {event.interface ? `${event.interface}${event.state ? ` (${event.state})` : ''}` : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+              <span className="text-[11px] text-slate-500 block">Mã Mnemonic / Nguồn TS</span>
+              <span className="font-mono text-amber-300/90">
+                {event.mnemonic || '—'}{event.timestamp_origin ? ` · ${event.timestamp_origin}` : ''}
               </span>
             </div>
           </div>
