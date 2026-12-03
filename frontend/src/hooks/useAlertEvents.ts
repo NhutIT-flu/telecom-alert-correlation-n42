@@ -162,29 +162,30 @@ export function useAlertEvents(
   }, []);
 
   const setPageSize = useCallback((size: number) => {
+    if (loading) return;
     setLoading(true);
     setError(null);
     setPageSizeState(size);
     setCurrentCursor(null);
     setCursorStack([]);
-  }, []);
+  }, [loading]);
 
   const goToNextPage = useCallback(() => {
-    if (!hasNextPage || !nextCursor) return;
+    if (loading || !hasNextPage || !nextCursor) return;
     setLoading(true);
     setError(null);
     setCursorStack((prev) => [...prev, currentCursor]);
     setCurrentCursor(nextCursor);
-  }, [currentCursor, hasNextPage, nextCursor]);
+  }, [currentCursor, hasNextPage, loading, nextCursor]);
 
   const goToPrevPage = useCallback(() => {
-    if (cursorStack.length === 0) return;
+    if (loading || cursorStack.length === 0) return;
     const prevCursor = cursorStack[cursorStack.length - 1];
     setLoading(true);
     setError(null);
     setCursorStack((prev) => prev.slice(0, -1));
     setCurrentCursor(prevCursor ?? null);
-  }, [cursorStack]);
+  }, [cursorStack, loading]);
 
   const setSourceMode = useCallback((mode: DataSourceMode) => {
     setLoading(true);

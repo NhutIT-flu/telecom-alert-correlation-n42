@@ -118,8 +118,3 @@ export interface ApiHealthResponse {
   service: string;
   version: string;
 }
-
-/** Phản hồi đếm sự kiện (GET /api/events/count) */
-export interface AlertCountResponse {
-  count: number;
-}

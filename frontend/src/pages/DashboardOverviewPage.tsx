@@ -484,8 +484,9 @@ export const DashboardOverviewPage: React.FC = () => {
                   <select
                     id="events-page-size"
                     value={pageSize}
+                    disabled={loading}
                     onChange={(e) => setPageSize(Number(e.target.value))}
-                    className="bg-slate-950 border border-slate-800 rounded-md px-2 py-1 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500"
+                    className="bg-slate-950 border border-slate-800 rounded-md px-2 py-1 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed"
                     aria-label="Số bản ghi mỗi trang"
                   >
                     {PAGE_SIZE_OPTIONS.map((size) => (
@@ -499,11 +500,11 @@ export const DashboardOverviewPage: React.FC = () => {
                 <div className="flex items-center space-x-2">
                   <button
                     type="button"
-                    disabled={!hasPrevPage}
+                    disabled={loading || !hasPrevPage}
                     aria-label="Về trang trước"
                     onClick={goToPrevPage}
                     className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-                      !hasPrevPage
+                      loading || !hasPrevPage
                         ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
                         : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
                     }`}
@@ -521,11 +522,11 @@ export const DashboardOverviewPage: React.FC = () => {
 
                   <button
                     type="button"
-                    disabled={!hasNextPage}
+                    disabled={loading || !hasNextPage}
                     aria-label="Sang trang sau"
                     onClick={goToNextPage}
                     className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-                      !hasNextPage
+                      loading || !hasNextPage
                         ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
                         : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
                     }`}

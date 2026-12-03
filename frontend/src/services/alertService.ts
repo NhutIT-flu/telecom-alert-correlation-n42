@@ -4,7 +4,6 @@ import { filterService } from './filterService';
 import { FIXTURE_EVENTS_V1 } from '../fixtures';
 import type {
   AlertEvent,
-  AlertCountResponse,
   ApiHealthResponse,
   EventListResponse,
   EventQueryParams,
@@ -80,6 +79,11 @@ export function buildEventQueryParams(
   limit: number = 50,
   cursor?: string | null
 ): EventQueryParams {
+  const validation = filterService.validateCriteria(criteria);
+  if (!validation.isValid) {
+    throw new Error(validation.errorMessage || 'Bộ lọc thời gian không hợp lệ.');
+  }
+
   const now = new Date();
   const rawEnd = criteria.endTime?.trim();
   const rawStart = criteria.startTime?.trim();
@@ -88,6 +92,13 @@ export function buildEventQueryParams(
   const fromDate = rawStart
     ? new Date(rawStart)
     : new Date(toDate.getTime() - DEFAULT_LOOKBACK_MS);
+
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    throw new Error('Mốc thời gian truy vấn không hợp lệ (cần chuẩn ISO-8601 UTC).');
+  }
+  if (fromDate > toDate) {
+    throw new Error('Khoảng thời gian không hợp lệ: thời gian bắt đầu phải nhỏ hơn hoặc bằng thời gian kết thúc.');
+  }
 
   const params: EventQueryParams = {
     from: fromDate.toISOString(),
@@ -259,21 +270,6 @@ export const alertService = {
       return mapEventViewToAlertEvent(response.data);
     } catch (err) {
       throw new Error(formatApiErrorMessage(err), { cause: err });
-    }
-  },
-
-  /**
-   * Đếm tổng số sự kiện trong buffer/CSDL (GET /api/events/count)
-   */
-  async getEventsCount(): Promise<number> {
-    if (USE_MOCK) {
-      return FIXTURE_EVENTS_V1.length;
-    }
-    try {
-      const response = await apiClient.get<AlertCountResponse>('/events/count');
-      return response.data.count;
-    } catch {
-      return 0;
     }
   },
 };
