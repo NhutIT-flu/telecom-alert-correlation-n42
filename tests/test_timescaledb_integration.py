@@ -396,3 +396,251 @@ def test_restart_and_read_same_event_locator(timescale_context) -> None:
             assert row[2] == "Synthetic restart event"
     finally:
         reopened.close()
+
+
+def _wait_for_docker_pg(container_name: str, password: str, timeout_sec: int = 45) -> str:
+    """Chờ container TimescaleDB sẵn sàng và trả về cổng host đã map tới 5432."""
+    import time
+
+    deadline = time.monotonic() + timeout_sec
+    last_err = ""
+    while time.monotonic() < deadline:
+        inspect_res = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}:{{.State.ExitCode}}", container_name],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        state = inspect_res.stdout.strip()
+        if state.startswith("false:"):
+            logs = subprocess.run(["docker", "logs", container_name], capture_output=True, text=True, timeout=5)
+            raise RuntimeError(f"Container {container_name} exited ({state}):\n{logs.stdout}\n{logs.stderr}")
+
+        ready = subprocess.run(
+            ["docker", "exec", container_name, "pg_isready", "-h", "127.0.0.1", "-U", "n42", "-d", "n42"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if ready.returncode == 0:
+            port_res = subprocess.run(
+                ["docker", "port", container_name, "5432/tcp"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            host_port = port_res.stdout.strip().splitlines()[0].rsplit(":", 1)[-1]
+            try:
+                conn = psycopg2.connect(
+                    host="127.0.0.1",
+                    port=int(host_port),
+                    dbname="n42",
+                    user="n42",
+                    password=password,
+                )
+                conn.close()
+                return host_port
+            except psycopg2.OperationalError as exc:
+                last_err = str(exc)
+        else:
+            last_err = ready.stderr or ready.stdout
+        time.sleep(1)
+
+    raise TimeoutError(f"Container {container_name} không sẵn sàng sau {timeout_sec}s: {last_err}")
+
+
+def test_compose_bootstrap_scripts_clean_db() -> None:
+    """Xác thực đường khởi tạo Compose (/docker-entrypoint-initdb.d/10-init-n42.sql & 20-init-sonar.sql)."""
+    import os
+
+    repo_root = Path(__file__).resolve().parents[1]
+    init_n42 = (repo_root / "docker" / "init-db.sql").resolve()
+    init_sonar = (repo_root / "docker" / "init-sonar-db.sql").resolve()
+    password = os.getenv("POSTGRES_PASSWORD", "n42_local_dev")
+    container_name = f"n42-30-compose-boot-{uuid.uuid4().hex[:8]}"
+
+    try:
+        run_res = subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                container_name,
+                "-e",
+                "POSTGRES_DB=n42",
+                "-e",
+                "POSTGRES_USER=n42",
+                "-e",
+                f"POSTGRES_PASSWORD={password}",
+                "-p",
+                "127.0.0.1::5432",
+                "-v",
+                f"{init_n42}:/docker-entrypoint-initdb.d/10-init-n42.sql:ro",
+                "-v",
+                f"{init_sonar}:/docker-entrypoint-initdb.d/20-init-sonar.sql:ro",
+                "timescale/timescaledb:latest-pg16",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert run_res.returncode == 0, f"Không khởi chạy được container bootstrap: {run_res.stderr}"
+
+        host_port = _wait_for_docker_pg(container_name, password)
+        conn = psycopg2.connect(host="127.0.0.1", port=int(host_port), dbname="n42", user="n42", password=password)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM pg_database WHERE datname = 'sonarqube';")
+                assert cur.fetchone() is not None, "Database sonarqube chưa được tạo bởi 20-init-sonar.sql"
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' "
+                    "AND tablename IN ('events', 'alerts', 'alert_events');"
+                )
+                assert cur.fetchone()[0] == 3
+
+                cur.execute("SELECT COUNT(*) FROM timescaledb_information.jobs WHERE hypertable_name = 'events';")
+                assert cur.fetchone()[0] == 0
+
+            info = get_hypertable_info(conn, "events")
+            assert info is not None and info["hypertable_name"] == "events"
+        finally:
+            conn.close()
+    finally:
+        subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15)
+
+
+def test_volume_upgrade_preserves_existing_data_and_schema() -> None:
+    """Xác thực nâng cấp container trên volume đã chứa dữ liệu: bảo toàn 100% bản ghi và idempotent DDL."""
+    import os
+
+    repo_root = Path(__file__).resolve().parents[1]
+    init_n42 = (repo_root / "docker" / "init-db.sql").resolve()
+    init_sonar = (repo_root / "docker" / "init-sonar-db.sql").resolve()
+    password = os.getenv("POSTGRES_PASSWORD", "n42_local_dev")
+    suffix = uuid.uuid4().hex[:8]
+    volume_name = f"n42-30-upgrade-vol-{suffix}"
+    c1_name = f"n42-30-v1-{suffix}"
+    c2_name = f"n42-30-v2-{suffix}"
+
+    ev_id = str(uuid.uuid4())
+    ev_ts = datetime(2026, 12, 3, 7, 0, 0, tzinfo=timezone.utc)
+    alert_id = str(uuid.uuid4())
+
+    subprocess.run(["docker", "volume", "create", volume_name], check=True, capture_output=True, timeout=10)
+    try:
+        # 1. Khởi tạo volume với container v1 và chèn dữ liệu giả lập
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                c1_name,
+                "-e",
+                "POSTGRES_DB=n42",
+                "-e",
+                "POSTGRES_USER=n42",
+                "-e",
+                f"POSTGRES_PASSWORD={password}",
+                "-p",
+                "127.0.0.1::5432",
+                "-v",
+                f"{volume_name}:/var/lib/postgresql/data",
+                "-v",
+                f"{init_n42}:/docker-entrypoint-initdb.d/10-init-n42.sql:ro",
+                "-v",
+                f"{init_sonar}:/docker-entrypoint-initdb.d/20-init-sonar.sql:ro",
+                "timescale/timescaledb:latest-pg16",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        port_v1 = _wait_for_docker_pg(c1_name, password)
+        conn_v1 = psycopg2.connect(host="127.0.0.1", port=int(port_v1), dbname="n42", user="n42", password=password)
+        try:
+            with conn_v1.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO events (
+                        id, event_timestamp, received_at, source_ip, hostname,
+                        facility, severity, vendor, message, raw_payload
+                    ) VALUES (
+                        %s, %s, %s, '192.0.2.50', 'r-upgrade-01', 16, 3, 'cisco',
+                        'Pre-upgrade event', '<187>Pre'
+                    );
+                    """,
+                    (ev_id, ev_ts, ev_ts),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO alerts (
+                        id, incident_name, rule_key, hostname, root_cause_type,
+                        severity, status, first_seen, last_seen
+                    ) VALUES (%s, 'Pre-upgrade alert', 'RULE_UPG', 'r-upgrade-01', 'LINK_FLAP', 3, 'OPEN', %s, %s);
+                    """,
+                    (alert_id, ev_ts, ev_ts),
+                )
+                cur.execute(
+                    "INSERT INTO alert_events (incident_id, alert_id, event_timestamp) VALUES (%s, %s, %s);",
+                    (alert_id, ev_id, ev_ts),
+                )
+            conn_v1.commit()
+        finally:
+            conn_v1.close()
+
+        # 2. Gỡ container v1 (giữ lại volume chứa dữ liệu) và dựng container v2 gắn cùng volume
+        subprocess.run(["docker", "rm", "-f", c1_name], check=True, capture_output=True, timeout=15)
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                c2_name,
+                "-e",
+                "POSTGRES_DB=n42",
+                "-e",
+                "POSTGRES_USER=n42",
+                "-e",
+                f"POSTGRES_PASSWORD={password}",
+                "-p",
+                "127.0.0.1::5432",
+                "-v",
+                f"{volume_name}:/var/lib/postgresql/data",
+                "timescale/timescaledb:latest-pg16",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        port_v2 = _wait_for_docker_pg(c2_name, password)
+        conn_v2 = psycopg2.connect(host="127.0.0.1", port=int(port_v2), dbname="n42", user="n42", password=password)
+        try:
+            # 3. Áp lại migration DDL trên volume đã có dữ liệu (idempotent upgrade)
+            apply_init_ddl(conn_v2)
+
+            with conn_v2.cursor() as cur:
+                cur.execute(
+                    "SELECT id, event_timestamp, message FROM events WHERE id = %s AND event_timestamp = %s;",
+                    (ev_id, ev_ts),
+                )
+                row = cur.fetchone()
+                assert row is not None and str(row[0]) == ev_id and row[2] == "Pre-upgrade event"
+
+                cur.execute("SELECT COUNT(*) FROM alert_events WHERE incident_id = %s;", (alert_id,))
+                assert cur.fetchone()[0] == 1
+
+                cur.execute("SELECT 1 FROM pg_database WHERE datname = 'sonarqube';")
+                assert cur.fetchone() is not None
+
+            info = get_hypertable_info(conn_v2, "events")
+            assert info is not None and info["hypertable_name"] == "events"
+        finally:
+            conn_v2.close()
+    finally:
+        subprocess.run(["docker", "rm", "-f", c1_name], capture_output=True, timeout=15)
+        subprocess.run(["docker", "rm", "-f", c2_name], capture_output=True, timeout=15)
+        subprocess.run(["docker", "volume", "rm", "-f", volume_name], capture_output=True, timeout=15)
