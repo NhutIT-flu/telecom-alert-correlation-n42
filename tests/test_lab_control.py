@@ -110,7 +110,7 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(self.finish()["status"], "failed")
         self.assertEqual(self.device.commands, [])
 
-    def setup_output_relay(self):
+    def setup_output_relay(self, runs=1):
         relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(relay.close)
         relay.bind(("127.0.0.1", 0))
@@ -118,10 +118,11 @@ class ControlTest(unittest.TestCase):
         subscribers = []
 
         def handshake():
-            data, client = relay.recvfrom(65535)
-            if data == b"HELLO":
-                subscribers.append(client)
-                relay.sendto(HELLO_ACK, client)
+            for _ in range(runs):
+                data, client = relay.recvfrom(65535)
+                if data == b"HELLO":
+                    subscribers.append(client)
+                    relay.sendto(HELLO_ACK, client)
 
         threading.Thread(target=handshake, daemon=True).start()
         self.enterContext(
@@ -141,12 +142,12 @@ class ControlTest(unittest.TestCase):
             configure(down)
             state = "Administratively Down" if down else "Up"
             line = (
-                f"<189>{1 if down else 2}: xr-test RP/0/0/CPU0:Dec  2 14:00:00 : ifmgr[1]: "
+                f"<189>{len(expected) + 1}: xr-test RP/0/0/CPU0:Dec  2 14:00:00 : ifmgr[1]: "
                 f"%PKT_INFRA-LINK-5-CHANGED : Interface {INTERFACE}, changed state to {state} "
             )
             expected.append(line)
             for message in (line.replace("xr-test", "other-router"), line, line):
-                relay.sendto((message + "\n").encode(), subscribers[0])
+                relay.sendto((message + "\n").encode(), subscribers[-1])
 
         self.device.configure = emit
         return expected
@@ -168,6 +169,37 @@ class ControlTest(unittest.TestCase):
         with urlopen(url, timeout=2) as response:
             self.assertIn("attachment", response.headers["Content-Disposition"])
             self.assertEqual(response.read(), ("\n".join(expected) + "\n").encode())
+
+    @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
+    def test_file_group_download_combines_runs_without_changing_single_run_files(self):
+        expected = self.setup_output_relay(runs=3)
+        body = {"action": "cycle", "channel": "file", "hold_seconds": 1, "acknowledged": True}
+        first = self.jobs.start({**body, "file_group": "new"})
+        first_id = first["run_id"]
+        self.assertEqual(first["file_group"], first_id)
+        self.assertEqual(self.finish()["status"], "completed")
+        with patch.dict(os.environ, {"QA_CONTROL_PORT": "30010"}):
+            with self.assertRaisesRegex(ValueError, "thiết bị hoặc kịch bản khác"):
+                self.jobs.start({**body, "file_group": first_id})
+        second = self.jobs.start({**body, "file_group": first_id})
+        self.assertEqual(self.finish()["status"], "completed")
+        third = self.jobs.start({**body, "file_group": "new"})
+        self.assertEqual(self.finish()["status"], "completed")
+
+        with patch("tools.qa_generator.web.ControlJobs", return_value=ControlJobs(self.temp.name)):
+            handler = handler_for(Jobs(self.temp.name))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}/api/control"
+        with urlopen(f"{base}/file-groups/{first_id}/syslog.log", timeout=2) as response:
+            self.assertIn(f"n42-xrv-group-{first_id}.log", response.headers["Content-Disposition"])
+            self.assertEqual(response.read().decode().splitlines(), expected[:4])
+        with urlopen(f"{base}/file-groups/{third['run_id']}/syslog.log", timeout=2) as response:
+            self.assertEqual(response.read().decode().splitlines(), expected[4:])
+        with urlopen(f"{base}/runs/{second['run_id']}/syslog.log", timeout=2) as response:
+            self.assertEqual(response.read().decode().splitlines(), expected[2:4])
 
     @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
     def test_rest_posts_original_lines_to_be1_after_restoring_device(self):

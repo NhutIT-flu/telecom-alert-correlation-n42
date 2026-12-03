@@ -15,6 +15,7 @@ const labels = {
   stopped: "Đã dừng", failed: "Có lỗi", restore_required: "Cần khôi phục",
 };
 const channelLabels = {udp: "UDP", rest: "REST API", file: "File"};
+const fileGroups = new Map();
 
 let catalog = null;
 let records = [];
@@ -53,6 +54,11 @@ function message(text, error = false) {
 function backendMessage(text) {
   setText("backend-notice", text);
   el("backend-notice").hidden = !text;
+}
+
+function fileGroupKey(action) {
+  const bgp = action === "bgp_cycle" ? catalog?.bgp : null;
+  return JSON.stringify([catalog?.device, action, bgp?.peer, bgp?.asn]);
 }
 
 function updateControls() {
@@ -121,6 +127,15 @@ function updateControls() {
     ? (catalog?.outputs?.file?.reason || catalog?.outputs?.rest?.reason || "Router gửi syslog qua relay UDP.")
     : "Giữ riêng đường thử này bằng cách dừng tiến trình chuyển tiếp UDP vào BE1 cho lượt thử.";
   setText("channel-help", hint);
+  const fileOptions = Boolean(action?.cycle && channel.value === "file");
+  const grouping = fileOptions && el("file-mode").value === "group";
+  const group = fileGroups.get(fileGroupKey(select.value));
+  el("file-options").hidden = !fileOptions;
+  el("file-mode").disabled = blocked || !fileOptions;
+  el("new-file-group").hidden = !grouping;
+  el("new-file-group").disabled = blocked || !group;
+  el("file-group-help").hidden = !grouping;
+  setText("file-group-help", group ? "Lượt tiếp theo sẽ được thêm vào file nhóm." : "Lượt tiếp theo sẽ bắt đầu một file nhóm.");
   el("ack-field").hidden = !action?.changes;
   el("ack").disabled = blocked || !action?.changes;
   el("start").disabled = blocked || !action;
@@ -183,7 +198,12 @@ function renderRun(run) {
   el("output-state").hidden = !output;
   const download = el("download-syslog");
   download.hidden = !output?.file_ready;
-  if (output?.file_ready) download.href = `/api/control/runs/${run.run_id}/syslog.log`;
+  if (output?.file_ready) {
+    download.href = run.file_group
+      ? `/api/control/file-groups/${run.file_group}/syslog.log`
+      : `/api/control/runs/${run.run_id}/syslog.log`;
+    setText("download-syslog", run.file_group ? "Tải file log gộp" : "Tải file log");
+  }
   el("run-log").hidden = !run.events.length;
   setText("events", run.events.map(event => `${event.at}  ${event.message}`).join("\n"));
 }
@@ -279,11 +299,20 @@ el("channel").addEventListener("change", () => {
   updateControls();
 });
 
+el("file-mode").addEventListener("change", updateControls);
+el("new-file-group").addEventListener("click", () => {
+  fileGroups.delete(fileGroupKey(el("action").value));
+  updateControls();
+});
+
 el("control-form").addEventListener("submit", async event => {
   event.preventDefault();
   if (el("start").disabled) return;
   const action = el("action").value;
   const config = actions[action];
+  const channel = el("channel").value;
+  const key = fileGroupKey(action);
+  const grouping = config.cycle && channel === "file" && el("file-mode").value === "group";
   const acknowledged = config.changes && el("ack").checked;
   if (config.changes && !acknowledged) return message("Cần xác nhận quyền thao tác trên lab.", true);
   starting = true;
@@ -292,8 +321,10 @@ el("control-form").addEventListener("submit", async event => {
   try {
     const run = await request("/api/control/runs", {
       action, hold_seconds: config.cycle ? Number(el("hold").value) : 10, acknowledged: Boolean(acknowledged),
-      ...(config.cycle ? {channel: el("channel").value} : {}),
+      ...(config.cycle ? {channel} : {}),
+      ...(grouping ? {file_group: fileGroups.get(key) || "new"} : {}),
     });
+    if (run.file_group) fileGroups.set(key, run.file_group);
     revision++;
     records = [run, ...records.filter(record => record.run_id !== run.run_id)];
     selectedId = null;

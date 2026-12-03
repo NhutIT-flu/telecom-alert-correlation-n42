@@ -154,6 +154,13 @@ Web hiện có ba lựa chọn cho lượt chạy KB01 và KB05. Cả ba dùng s
 | **REST API** | Web đăng ký nhận với relay bằng `HELLO`, lọc syslog theo router và sự kiện, rồi gửi từng bản tin tới BE1 sau khi xác nhận router đã khôi phục. Đối chiếu số bản tin thu được và số HTTP `201` trong kết quả lượt chạy. |
 | **File** | Web thu theo cùng cơ chế với REST. Sau lượt chạy, bấm **Tải file log** để lấy tệp UTF-8, mỗi bản tin một dòng. Nhập tệp vào BE1 nếu cần kiểm thử đường nhận qua file. |
 
+Khi chọn **File**, mục **Cách lưu file** có hai lựa chọn:
+
+- **Mỗi lượt một file** là chế độ mặc định. Chọn một lượt trong lịch sử và bấm **Tải file log**.
+- **Gom các lượt vào một file** dùng cho chuỗi nhiều lượt trên cùng router và cùng kịch bản. Giữ cùng tab web khi chạy chuỗi, đợi mỗi lượt khôi phục xong rồi chạy lượt tiếp theo. Bấm **Tải file log gộp** ở kết quả hoặc lịch sử. File bao gồm các lượt trong nhóm đã có log, theo thứ tự chạy. Bấm **Bắt đầu nhóm mới** trước một đợt thu khác. Bạn vẫn có thể tải nhóm cũ từ lịch sử sau khi tải lại trang.
+
+File gộp giữ nguyên dòng syslog. Khi thu Link Flap, đếm số lần đổi trạng thái physical theo giờ XRv để xác định có đủ ngưỡng trong 60 giây.
+
 UDP dùng cấu hình ở mục 3. Để bật REST và File, chuẩn bị thêm trong phiên lab được phép thử. Ví dụ bên dưới dùng phiên N42_11.
 
 1. Chọn một dấu nhận diện riêng cho XRv của phiên đó, ví dụ `n42-11-xrv`. Kiểm tra khả năng cấu hình bằng `logging hostnameprefix ?` trong chế độ cấu hình IOS XR. Nếu phiên bản hỗ trợ và tên chưa được dùng cho router khác trên cùng relay, đặt `logging hostnameprefix n42-11-xrv` và `commit`. Dùng receiver để xác nhận rằng bản tin UDP thật chứa đúng tag ở phần header trước mã sự kiện `%`. Nếu header đang có sẵn một định danh riêng, dùng định danh đó.

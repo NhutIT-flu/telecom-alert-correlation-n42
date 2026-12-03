@@ -51,6 +51,16 @@
           </select>
         </label>
         <p id="channel-help" class="help-text" hidden></p>
+        <div id="file-options" hidden>
+          <label for="file-mode">Cách lưu file
+            <select id="file-mode">
+              <option value="separate">Mỗi lượt một file</option>
+              <option value="group">Gom các lượt vào một file</option>
+            </select>
+          </label>
+          <button id="new-file-group" class="button" type="button" hidden>Bắt đầu nhóm mới</button>
+          <p id="file-group-help" class="help-text" hidden></p>
+        </div>
         <label id="hold-field" for="hold" hidden>Thời gian giữ gián đoạn (giây)<input id="hold" type="number" min="1" max="30" value="10" required disabled></label>
         <label id="ack-field" class="control-consent" hidden><input id="ack" type="checkbox" disabled> Tôi được phép thực hiện thao tác này và đã phối hợp với người dùng chung lab.</label>
         <div class="action-bar"><button id="start" class="button primary" type="submit" disabled>Kiểm tra cổng</button></div>

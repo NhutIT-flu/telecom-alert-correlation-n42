@@ -132,6 +132,10 @@ def handler_for(jobs):
                     self.reply(200, control.history())
                 elif match := re.fullmatch(r"/api/control/runs/([a-f0-9]{32})/syslog\.log", path):
                     self.reply(200, control.log_file(match[1]), "text/plain; charset=utf-8", f"n42-xrv-{match[1]}.log")
+                elif match := re.fullmatch(r"/api/control/file-groups/([a-f0-9]{32})/syslog\.log", path):
+                    self.reply(
+                        200, control.grouped_log(match[1]), "text/plain; charset=utf-8", f"n42-xrv-group-{match[1]}.log"
+                    )
                 elif path == "/api/catalog":
                     self.reply(
                         200,

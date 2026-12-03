@@ -326,17 +326,24 @@ class ControlJobs:
             temp.replace(path)
 
     def start(self, body):
-        if set(body) - {"action", "hold_seconds", "acknowledged", "channel"}:
+        if set(body) - {"action", "hold_seconds", "acknowledged", "channel", "file_group"}:
             raise ValueError("Chỉ chấp nhận thao tác định sẵn")
         action = body.get("action")
         hold = body.get("hold_seconds", 10)
         channel = body.get("channel", "udp")
+        file_group = body.get("file_group")
         if not isinstance(action, str) or action not in SUPPORTED_ACTIONS:
             raise ValueError("Thao tác không hợp lệ")
         if type(hold) is not int or not 1 <= hold <= 30:
             raise ValueError("Thời gian giữ gián đoạn phải từ 1 đến 30 giây")
         if channel not in OUTPUT_CHANNELS or (channel != "udp" and action not in CYCLE_ACTIONS):
             raise ValueError("Kênh đầu ra không hợp lệ cho thao tác đã chọn")
+        if file_group is not None and (
+            channel != "file"
+            or not isinstance(file_group, str)
+            or (file_group != "new" and not re.fullmatch(r"[a-f0-9]{32}", file_group))
+        ):
+            raise ValueError("Nhóm file log không hợp lệ")
         if action not in CHECK_ACTIONS and body.get("acknowledged") is not True:
             raise ValueError("Cần xác nhận quyền thao tác trên lab")
         config = settings()
@@ -350,13 +357,28 @@ class ControlJobs:
             guard = device_lock(self.root)
             guard.__enter__()
             try:
+                run_id = uuid4().hex
+                if file_group == "new":
+                    file_group = run_id
+                elif file_group is not None:
+                    try:
+                        anchor = json.loads((self.root / (file_group + ".json")).read_text(encoding="utf-8"))
+                    except FileNotFoundError:
+                        raise ValueError("Không tìm thấy nhóm file log. Hãy bắt đầu nhóm mới.") from None
+                    if (
+                        anchor.get("file_group") != file_group
+                        or anchor["device"] != device
+                        or anchor["action"] != action
+                        or anchor.get("bgp") != bgp
+                    ):
+                        raise ValueError("Nhóm file thuộc thiết bị hoặc kịch bản khác. Hãy bắt đầu nhóm mới.")
                 pending = [r for r in self.history(limit=None) if r["status"] == "restore_required"]
                 if action not in RECOVERY_ACTIONS and pending:
                     raise ValueError("Cần khôi phục thiết bị trước khi chạy tiếp")
                 if action == "bgp_recover" and not any(r["device"] == device and r.get("bgp") == bgp for r in pending):
                     raise ValueError("Không có lần chạy KB-05 cần khôi phục cho peer này")
                 record = {
-                    "run_id": uuid4().hex,
+                    "run_id": run_id,
                     "action": action,
                     "hold_seconds": hold,
                     "started_at": now(),
@@ -370,6 +392,7 @@ class ControlJobs:
                     "after": None,
                     "be1": "Chưa đối soát",
                     "channel": channel,
+                    "file_group": file_group,
                     "events": [],
                 }
                 self.stop = threading.Event()
@@ -505,6 +528,19 @@ class ControlJobs:
             if record["status"] not in TERMINAL or not record.get("output", {}).get("file_ready"):
                 raise FileNotFoundError()
             return (self.root / (run_id + ".log")).read_bytes()
+
+    def grouped_log(self, group_id):
+        with self.lock:
+            runs = [
+                run
+                for run in reversed(self.history(limit=None))
+                if run.get("file_group") == group_id
+                and run["status"] in TERMINAL
+                and run.get("output", {}).get("file_ready")
+            ]
+            if not runs:
+                raise FileNotFoundError()
+            return b"".join(self.log_file(run["run_id"]) for run in runs)
 
     def restore(self, record, config):
         bgp = record.get("bgp")
