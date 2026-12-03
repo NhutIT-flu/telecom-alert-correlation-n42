@@ -25,7 +25,7 @@ def parse_sql_statements(sql_content: str) -> List[str]:
     statements: List[str] = []
     for raw in executable_sql.split(";"):
         statement = raw.strip()
-        if statement:
+        if statement and statement.upper() not in {"BEGIN", "COMMIT"}:
             statements.append(statement)
     return statements
 

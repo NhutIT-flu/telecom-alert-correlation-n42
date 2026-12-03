@@ -644,3 +644,114 @@ def test_volume_upgrade_preserves_existing_data_and_schema() -> None:
         subprocess.run(["docker", "rm", "-f", c1_name], capture_output=True, timeout=15)
         subprocess.run(["docker", "rm", "-f", c2_name], capture_output=True, timeout=15)
         subprocess.run(["docker", "volume", "rm", "-f", volume_name], capture_output=True, timeout=15)
+
+
+def test_compose_bootstrap_rolls_back_all_business_ddl_on_error() -> None:
+    """Xác thực đường bootstrap Compose rollback toàn bộ DDL nghiệp vụ khi có lỗi giữa chừng."""
+    import os
+    import time
+
+    repo_root = Path(__file__).resolve().parents[1]
+    ddl_content = (repo_root / "docker" / "init-db.sql").read_text(encoding="utf-8")
+    fault_marker = "CREATE TABLE IF NOT EXISTS alerts"
+    assert fault_marker in ddl_content
+    faulty_ddl = ddl_content.replace(
+        fault_marker,
+        "CREATE UNIQUE INDEX n42_fault_unique_id ON events (id);\n" + fault_marker,
+        1,
+    )
+
+    password = os.getenv("POSTGRES_PASSWORD", "n42_local_dev")
+    suffix = uuid.uuid4().hex[:8]
+    volume_name = f"n42-30-rollback-vol-{suffix}"
+    c_fail = f"n42-30-boot-fail-{suffix}"
+    c_check = f"n42-30-boot-check-{suffix}"
+
+    subprocess.run(["docker", "volume", "create", volume_name], check=True, capture_output=True, timeout=10)
+    try:
+        with TemporaryDirectory() as temp_dir:
+            faulty_sql = Path(temp_dir) / "10-init-n42.sql"
+            faulty_sql.write_text(faulty_ddl, encoding="utf-8")
+
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    c_fail,
+                    "-e",
+                    "POSTGRES_DB=n42",
+                    "-e",
+                    "POSTGRES_USER=n42",
+                    "-e",
+                    f"POSTGRES_PASSWORD={password}",
+                    "-v",
+                    f"{volume_name}:/var/lib/postgresql/data",
+                    "-v",
+                    f"{faulty_sql.resolve()}:/docker-entrypoint-initdb.d/10-init-n42.sql:ro",
+                    "timescale/timescaledb:latest-pg16",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+
+            deadline = time.monotonic() + 45
+            exit_state = ""
+            while time.monotonic() < deadline:
+                res = subprocess.run(
+                    ["docker", "inspect", "-f", "{{.State.Running}}:{{.State.ExitCode}}", c_fail],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                exit_state = res.stdout.strip()
+                if exit_state.startswith("false:"):
+                    break
+                time.sleep(1)
+
+            assert exit_state.startswith("false:") and not exit_state.endswith(
+                ":0"
+            ), f"Container bootstrap lỗi phải thoát khác 0, nhận được: {exit_state}"
+
+        # Gắn lại volume vào container mới để kiểm tra không còn bảng/hypertable nào bị commit dở dang
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                c_check,
+                "-e",
+                "POSTGRES_DB=n42",
+                "-e",
+                "POSTGRES_USER=n42",
+                "-e",
+                f"POSTGRES_PASSWORD={password}",
+                "-p",
+                "127.0.0.1::5432",
+                "-v",
+                f"{volume_name}:/var/lib/postgresql/data",
+                "timescale/timescaledb:latest-pg16",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        port_check = _wait_for_docker_pg(c_check, password)
+        conn = psycopg2.connect(host="127.0.0.1", port=int(port_check), dbname="n42", user="n42", password=password)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' "
+                    "AND tablename IN ('events', 'alerts', 'alert_events');"
+                )
+                assert cur.fetchone()[0] == 0, "DDL lỗi giữa chừng trên Compose vẫn để lại bảng chưa rollback"
+            assert get_hypertable_info(conn, "events") is None, "Hypertable events chưa được rollback hoàn toàn"
+        finally:
+            conn.close()
+    finally:
+        subprocess.run(["docker", "rm", "-f", c_fail], capture_output=True, timeout=15)
+        subprocess.run(["docker", "rm", "-f", c_check], capture_output=True, timeout=15)
+        subprocess.run(["docker", "volume", "rm", "-f", volume_name], capture_output=True, timeout=15)

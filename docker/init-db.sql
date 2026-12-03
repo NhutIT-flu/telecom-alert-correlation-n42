@@ -5,6 +5,8 @@
 -- Căn cứ: docs/DECISIONS.md (D-02), docs/INTERFACES.md, DATA_AND_API_DESIGN.md
 -- ============================================================
 
+BEGIN;
+
 -- 1. Kích hoạt phần mở rộng TimescaleDB và Pgcrypto
 CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
@@ -131,3 +133,5 @@ COMMENT ON TABLE alert_events IS 'Bảng liên kết các cảnh báo thành ph�
 --     timescaledb.compress_segmentby = 'hostname, vendor',
 --     timescaledb.compress_orderby = 'event_timestamp DESC'
 -- );
+
+COMMIT;
