@@ -51,6 +51,7 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
             # Đẩy vào queue không nghẽn (non-blocking)
             try:
                 self.queue.put_nowait(event)
+                self.metrics.udp_enqueued_total += 1
             except asyncio.QueueFull:
                 self.metrics.udp_queue_full_drops += 1
                 logger.warning(

@@ -1,11 +1,14 @@
 import asyncio
 from datetime import timezone
+import logging
+from pathlib import Path
 import socket
 import pytest
 
 from app.models.raw_event import RawEvent
 from app.receiver.metrics import ReceiverMetrics
-from app.receiver.server import SyslogReceiverServer
+from app.receiver.server import SyslogReceiverServer, expected_min_rcvbuf_readback
+from tools import udp_buffer_benchmark as bench
 
 
 def send_udp_datagram(payload: bytes, port: int, host: str = "127.0.0.1") -> None:
@@ -198,3 +201,115 @@ class TestUDPIngestion:
 
         # Khi thoát lifespan context, socket phải được đóng an toàn (Graceful Shutdown)
         assert receiver.is_running is False
+
+    async def test_metrics_track_enqueued_and_reset(self, receiver_server: SyslogReceiverServer):
+        """N42-32: Kiểm tra udp_enqueued_total tách bạch với dropped_empty và queue_full_drops."""
+        payload = b"<134>Nov 06 15:00:00 sw-01 %SYS-5-TEST: enqueue metric"
+        assert receiver_server.protocol is not None
+
+        receiver_server.protocol.datagram_received(b"", ("127.0.0.1", 5514))
+        receiver_server.protocol.datagram_received(payload, ("127.0.0.1", 5514))
+
+        snap = receiver_server.metrics.snapshot()
+        assert snap["udp_received_total"] == 2
+        assert snap["udp_enqueued_total"] == 1
+        assert snap["udp_dropped_empty"] == 1
+        assert snap["udp_queue_full_drops"] == 0
+
+        status = receiver_server.status_snapshot()
+        assert status["queue_depth"] == 1
+        assert status["requested_so_rcvbuf"] == receiver_server.so_rcvbuf
+
+        receiver_server.metrics.reset()
+        assert all(val == 0 for val in receiver_server.metrics.snapshot().values())
+
+    def test_server_validates_positive_config(self):
+        """N42-32: Từ chối cấu hình queue_size <= 0 hoặc so_rcvbuf < 0."""
+        with pytest.raises(ValueError, match="queue_size"):
+            SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=0)
+        with pytest.raises(ValueError, match="so_rcvbuf"):
+            SyslogReceiverServer(host="127.0.0.1", port=0, so_rcvbuf=-1)
+
+    async def test_server_warns_when_os_caps_rcvbuf(self, monkeypatch, caplog):
+        """N42-32: Ghi nhận WARNING khi kernel cấp SO_RCVBUF thấp hơn ngưỡng kỳ vọng."""
+        requested = 8 * 1024 * 1024
+        server = SyslogReceiverServer(host="127.0.0.1", port=0, so_rcvbuf=requested)
+        capped_value = expected_min_rcvbuf_readback(requested) // 2
+        monkeypatch.setattr(SyslogReceiverServer, "rcvbuf_size", property(lambda self: capped_value))
+
+        with caplog.at_level(logging.WARNING, logger="app.receiver.server"):
+            await server.start()
+        try:
+            assert any("OS capped SO_RCVBUF" in rec.message for rec in caplog.records)
+        finally:
+            await server.stop()
+
+    async def test_fastapi_lifespan_reads_udp_buffer_and_queue_env(self, monkeypatch):
+        """N42-32: FastAPI Lifespan nhận N42_UDP_SO_RCVBUF và N42_UDP_QUEUE_SIZE từ env."""
+        from app.main import app
+
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+        monkeypatch.setenv("N42_UDP_SO_RCVBUF", "1048576")
+        monkeypatch.setenv("N42_UDP_QUEUE_SIZE", "2500")
+
+        async with app.router.lifespan_context(app):
+            receiver = app.state.syslog_receiver
+            assert receiver.so_rcvbuf == 1048576
+            assert receiver.queue_size == 2500
+            assert receiver.queue.maxsize == 2500
+
+    async def test_fastapi_lifespan_rejects_invalid_udp_buffer_env(self, monkeypatch):
+        """N42-32: Báo ValueError rõ ràng nếu N42_UDP_SO_RCVBUF không hợp lệ."""
+        from app.main import app
+
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+        monkeypatch.setenv("N42_UDP_SO_RCVBUF", "0")
+
+        with pytest.raises(ValueError, match="N42_UDP_SO_RCVBUF"):
+            async with app.router.lifespan_context(app):
+                pass
+
+    def test_benchmark_reconcile_and_snmp_parser(self, tmp_path: Path):
+        """N42-32: Kiểm tra đối soát ID thiếu/trùng và đọc bộ đếm /proc/net/snmp."""
+        summary = bench.reconcile_received_ids(5, [0, 1, 1, 3, 4], unparsed_count=0)
+        assert summary.unique_ids_received == 4
+        assert summary.missing_ids_count == 1
+        assert summary.duplicate_ids_count == 1
+
+        snmp_file = tmp_path / "snmp"
+        snmp_file.write_text(
+            "Ip: Forwarding DefaultTTL\nIp: 1 64\n"
+            "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors\n"
+            "Udp: 1000 2 5 900 3\n",
+            encoding="ascii",
+        )
+        counters = bench.read_linux_udp_snmp_counters(snmp_file)
+        assert counters is not None
+        assert counters["InDatagrams"] == 1000
+        assert counters["RcvbufErrors"] == 3
+        assert counters["InErrors"] == 5
+
+    async def test_benchmark_single_run_end_to_end(self):
+        """N42-32: Chạy thử benchmark cỡ nhỏ và kiểm tra báo cáo Markdown."""
+        result = await bench.run_single_benchmark(
+            label="Test-256K",
+            so_rcvbuf=262144,
+            queue_size=500,
+            count=25,
+            rate_pps=0,
+            payload_bytes=0,
+            consumer_delay_ms=0.0,
+            drain_timeout_sec=1.5,
+        )
+        assert result.sent_count == 25
+        assert result.send_errors == 0
+        assert result.udp_received_total == 25
+        assert result.udp_enqueued_total == 25
+        assert result.missing_ids_count == 0
+        assert result.duplicate_ids_count == 0
+
+        report = bench.format_markdown_report([result], count=25, payload_bytes=0)
+        assert "Test-256K" in report
+        assert "Requested `SO_RCVBUF`" in report

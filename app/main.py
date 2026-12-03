@@ -15,6 +15,8 @@ from app.receiver.file_tailer import (
     FileTailerConfig,
 )
 from app.receiver.server import (
+    DEFAULT_QUEUE_SIZE,
+    DEFAULT_SO_RCVBUF,
     DEFAULT_UDP_HOST,
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
@@ -26,19 +28,40 @@ logger = logging.getLogger(__name__)
 RULES_PATH = Path(__file__).resolve().parent / "services" / "rules.yaml"
 
 
+def _parse_positive_int_env(name: str, default: int) -> int:
+    """Đọc cấu hình số nguyên dương từ biến môi trường."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if value <= 0:
+        raise ValueError(f"{name} phải lớn hơn 0, nhận được: {value}")
+    return value
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     # Khởi tạo cấu hình tập luật
     application.state.rule_configuration = load_rule_configuration(RULES_PATH)
 
-    # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13)
+    # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None
     enable_udp = os.getenv("N42_ENABLE_UDP_RECEIVER", "true").lower() in ("true", "1", "yes")
 
     if enable_udp:
         udp_host = os.getenv("N42_UDP_HOST", DEFAULT_UDP_HOST)
         udp_port = int(os.getenv("N42_UDP_PORT", str(DEFAULT_UDP_PORT)))
-        receiver = SyslogReceiverServer(host=udp_host, port=udp_port)
+        udp_so_rcvbuf = _parse_positive_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF)
+        udp_queue_size = _parse_positive_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE)
+        receiver = SyslogReceiverServer(
+            host=udp_host,
+            port=udp_port,
+            queue_size=udp_queue_size,
+            so_rcvbuf=udp_so_rcvbuf,
+        )
         await receiver.start()
         application.state.syslog_receiver = receiver
 

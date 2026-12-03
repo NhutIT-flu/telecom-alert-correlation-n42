@@ -1,7 +1,8 @@
 import asyncio
 import logging
 import socket
-from typing import Optional
+import sys
+from typing import Any, Dict, Optional
 
 from app.models.raw_event import RawEvent
 from app.receiver.metrics import ReceiverMetrics
@@ -13,6 +14,17 @@ DEFAULT_UDP_HOST = "0.0.0.0"
 DEFAULT_UDP_PORT = 5514
 DEFAULT_QUEUE_SIZE = 10_000
 DEFAULT_SO_RCVBUF = 4 * 1024 * 1024  # 4MB theo NFR-03, TDD v2 Mục 2.1 & tiêu chuẩn DoD N42-13
+
+
+def expected_min_rcvbuf_readback(requested_bytes: int) -> int:
+    """Tính ngưỡng SO_RCVBUF readback tối thiểu kỳ vọng theo hệ điều hành.
+
+    Linux nhân đôi giá trị SO_RCVBUF cho kernel bookkeeping (socket(7)),
+    trong khi Windows giữ nguyên giá trị được cấp phát.
+    """
+    if sys.platform.startswith("linux"):
+        return 2 * requested_bytes
+    return requested_bytes
 
 
 class SyslogReceiverServer:
@@ -27,9 +39,14 @@ class SyslogReceiverServer:
         metrics: Optional[ReceiverMetrics] = None,
         so_rcvbuf: int = DEFAULT_SO_RCVBUF,
     ) -> None:
+        if queue is None and queue_size <= 0:
+            raise ValueError(f"queue_size phải lớn hơn 0, nhận được: {queue_size}")
+        if so_rcvbuf < 0:
+            raise ValueError(f"so_rcvbuf không được âm, nhận được: {so_rcvbuf}")
+
         self.host = host
         self.port = port
-        self.queue_size = queue_size
+        self.queue_size = queue.maxsize if queue is not None else queue_size
         self.queue: asyncio.Queue[RawEvent] = queue if queue is not None else asyncio.Queue(maxsize=queue_size)
         self.metrics: ReceiverMetrics = metrics or ReceiverMetrics()
         self.so_rcvbuf = so_rcvbuf
@@ -82,13 +99,40 @@ class SyslogReceiverServer:
         self.transport = transport
         self.protocol = protocol
         self._is_running = True
+
+        actual_rcvbuf = self.rcvbuf_size
+        if self.so_rcvbuf > 0 and actual_rcvbuf is not None:
+            expected_min = expected_min_rcvbuf_readback(self.so_rcvbuf)
+            if actual_rcvbuf < expected_min:
+                logger.warning(
+                    "OS capped SO_RCVBUF: requested=%d, expected_min_readback=%d, actual=%d "
+                    "(on Linux check net.core.rmem_max)",
+                    self.so_rcvbuf,
+                    expected_min,
+                    actual_rcvbuf,
+                )
+
         logger.info(
-            "Syslog UDP Receiver listening on %s:%d (queue_size=%d, SO_RCVBUF=%s)",
+            "Syslog UDP Receiver listening on %s:%d (queue_size=%d, requested_SO_RCVBUF=%d, actual_SO_RCVBUF=%s)",
             self.host,
-            self.port,
+            self.bound_port,
             self.queue_size,
-            self.rcvbuf_size,
+            self.so_rcvbuf,
+            actual_rcvbuf,
         )
+
+    def status_snapshot(self) -> Dict[str, Any]:
+        """Trả về ảnh chụp cấu hình socket, độ sâu queue và metrics hiện tại (N42-32)."""
+        return {
+            "host": self.host,
+            "port": self.bound_port,
+            "is_running": self._is_running,
+            "requested_so_rcvbuf": self.so_rcvbuf,
+            "actual_so_rcvbuf": self.rcvbuf_size,
+            "queue_size": self.queue_size,
+            "queue_depth": self.queue.qsize(),
+            "metrics": self.metrics.snapshot(),
+        }
 
     async def stop(self) -> None:
         """Dừng lắng nghe UDP socket và giải phóng tài nguyên (Graceful Shutdown)."""
