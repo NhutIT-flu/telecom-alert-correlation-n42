@@ -124,7 +124,7 @@ Mở `.env` cạnh `docker-compose.yml` bằng `notepad .env` trong PowerShell �
 Ví dụ dùng phiên QA `N42_11`. Thay địa chỉ và cổng theo phiên được cấp. Chỉ thêm đích UDP hoặc REST khi cần thử với BE1.
 
 ```dotenv
-QA_CONTROL_ALLOWED_ENDPOINTS=100.72.144.96:30014=n42-11-xrv
+QA_CONTROL_ALLOWED_ENDPOINTS=<IP_PNETLAB>:30014=n42-11-xrv
 QA_CONTROL_BGP_PEER=10.10.10.2
 QA_CONTROL_BGP_AS=65001
 QA_CONTROL_RELAY_HOST=192.168.79.128

@@ -11,25 +11,27 @@ class HTTPOutcomeUnknown(RuntimeError):
     pass
 
 
-def lab_address(value):
+# RFC 6598 shared CGNAT / Tailscale range (/10 starting at 0x64400000).
+RFC6598_SHARED_NETWORK = ipaddress.IPv4Network((0x64400000, 10))
+
+
+def lab_address(value, *, allow_shared=False):
     address = ipaddress.ip_address(value)
     networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128")
-    return any(address in ipaddress.ip_network(net) for net in networks)
+    if any(address in ipaddress.ip_network(net) for net in networks):
+        return True
+    return allow_shared and shared_ipv4_address(address)
 
 
 def shared_ipv4_address(address):
-    """ipaddress classifies RFC 6598 shared space as neither private nor global."""
-    return isinstance(address, ipaddress.IPv4Address) and not (address.is_private or address.is_global)
+    """Return whether address is an IPv4 address in RFC 6598 shared space."""
+    return isinstance(address, ipaddress.IPv4Address) and address in RFC6598_SHARED_NETWORK
 
 
 def resolve_lab(host, port, *, allow_shared=False):
     """Resolve once and pin the address; reject any answer outside the lab."""
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    shared = ipaddress.ip_network("100.64.0.0/10")
-    if not addresses or any(
-        not (lab_address(row[4][0]) or (allow_shared and ipaddress.ip_address(row[4][0]) in shared))
-        for row in addresses
-    ):
+    if not addresses or any(not lab_address(row[4][0], allow_shared=allow_shared) for row in addresses):
         raise ValueError("Đích gửi phải thuộc loopback hoặc mạng lab RFC1918")
     return addresses[0][4][0]
 

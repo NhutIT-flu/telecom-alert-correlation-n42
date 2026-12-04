@@ -87,7 +87,7 @@ def browser_settings(body):
         address = IPv4Address(host.strip())
     except ValueError:
         raise ValueError("Cần địa chỉ IPv4 của PNETLab") from None
-    if not (lab_address(address) or address in IPv4Network("100.64.0.0/10")):
+    if not lab_address(address, allow_shared=True):
         raise ValueError("Chỉ hỗ trợ địa chỉ lab hoặc Tailscale")
     endpoint = f"{address}:{port}"
     default_endpoint = f'{os.getenv("QA_CONTROL_HOST", "")}:{os.getenv("QA_CONTROL_PORT", "")}'

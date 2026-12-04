@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from http.client import HTTPException
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address
 import os
 import re
 import socket
@@ -11,7 +11,7 @@ from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from .transport import HTTPOutcomeUnknown, Output, lab_address, shared_ipv4_address
+from .transport import HTTPOutcomeUnknown, Output, lab_address
 
 HELLO_ACK = b"DA_KET_NOI_SYSLOG_THANH_CONG"
 MAX_MESSAGES = 64
@@ -60,7 +60,7 @@ def udp_target(host, port):
         raise ValueError("Đích UDP của BE1 phải là IPv4") from None
     endpoint = f"{address}:{port}"
     allowed = {entry.strip() for entry in os.getenv("QA_CONTROL_UDP_ALLOWED_ENDPOINTS", "").split(",")}
-    if endpoint not in allowed or not (lab_address(address) or address in IPv4Network("100.64.0.0/10")):
+    if endpoint not in allowed or not lab_address(address, allow_shared=True):
         raise ValueError("Đích UDP chưa được phép trong QA_CONTROL_UDP_ALLOWED_ENDPOINTS")
     return SimpleNamespace(mode="udp", host=str(address), port=port)
 
@@ -91,7 +91,7 @@ def output_settings(channel, *, syslog_tag=None, rest_url=None, udp_host=None, u
         port = int(os.getenv("QA_CONTROL_RELAY_PORT") or "5514")
     except ValueError:
         raise ValueError("Cấu hình IP hoặc cổng relay không hợp lệ") from None
-    if not 1 <= port <= 65535 or not (lab_address(address) or shared_ipv4_address(address)):
+    if not 1 <= port <= 65535 or not lab_address(address, allow_shared=True):
         raise ValueError("Relay phải là địa chỉ nội bộ lab hoặc Tailscale với cổng UDP hợp lệ")
     return (str(address), port), tag, transport
 
