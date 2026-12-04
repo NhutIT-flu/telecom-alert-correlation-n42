@@ -18,6 +18,7 @@ INIT = ROOT / "docker" / "init-db.sql"
 SCHEMA = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
 UPGRADE = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2.sql"
 UPGRADE_VERIFY = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_upgrade_verify.sql"
+SOURCE_VERIFY = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_source_verify.sql"
 
 
 @pytest.fixture(scope="module")
@@ -123,7 +124,11 @@ def test_raw_creator_and_immutable_receipt_are_declared(ddl: str) -> None:
     for field in ("raw_payload", "received_at", "ingest_source", "correlation_scope", "source_metadata"):
         assert f"NEW.{field} IS DISTINCT FROM OLD.{field}" in ddl
     assert "processing_metadata JSONB NOT NULL" in ddl
-    assert "ingest_source='unknown' AND source_metadata->>'migration'='n42-storage-v2'" in ddl
+    assert "(source_metadata->>'migration'='n42-storage-v2') IS TRUE" in ddl
+    source_verify = SOURCE_VERIFY.read_text(encoding="utf-8")
+    assert "'{\"migration\":null}'::jsonb" in source_verify
+    assert "'{}'::jsonb" in source_verify
+    assert "unknown source accepted without exact migration marker" in source_verify
 
 
 def test_evidence_and_checkpoint_use_composite_locator(ddl: str) -> None:
@@ -151,6 +156,7 @@ def test_upgrade_quarantines_legacy_fallback() -> None:
     assert "WHEN parse_status='fallback' AND correlation_status='pending' THEN 'skipped'" in upgrade
     assert "fallback entered the worker queue" in verify
     assert "SELECT e.raw_payload,e.received_at,'unknown'" in upgrade
+    assert "(source_metadata->>'migration'='n42-storage-v2') IS TRUE" in upgrade
     assert "reconstructed raw source was invented" in verify
 
 

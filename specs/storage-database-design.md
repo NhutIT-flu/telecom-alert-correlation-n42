@@ -224,7 +224,7 @@ PK `(component,correlation_scope)` bảo đảm một dòng runtime cho mỗi co
 
 DB cũ có `events.event_timestamp` làm cột phân vùng và `events.raw_payload`. Migration tạo hypertable mới theo `received_at`, chuyển locator raw/evidence/checkpoint, đối soát số hàng và rollback nếu lỗi. Không tự coi `normalization_status=NULL` là `success`: fallback lịch sử chuyển `partial`, `time_status=unknown`, `event_time=NULL`, `correlation_status=skipped` nếu còn pending; hàng khác chưa phân loại làm migration dừng. Dấu vết parser cũ được giữ trong `raw_syslogs.processing_metadata.legacy_event`. Xem [hướng dẫn migration và ca lab](../docs/N42_STORAGE_V2.md).
 
-Khi event cũ không có hàng raw, migration dựng raw creator để bảo toàn payload và gắn `ingest_source=unknown` cùng marker migration. Không gán kênh `api` nếu lịch sử không chứng minh điều đó. Hàng raw cũ đã có kênh được giữ nguyên.
+Khi event cũ không có hàng raw, migration dựng raw creator để bảo toàn payload và gắn `ingest_source=unknown` cùng marker migration. CHECK chỉ chấp nhận marker đúng khi phép so sánh là `TRUE`; metadata `{}`, marker JSON `null` hoặc marker sai đều bị từ chối. Không gán kênh `api` nếu lịch sử không chứng minh điều đó. Hàng raw cũ đã có kênh được giữ nguyên.
 
 API/parser hiện vẫn dùng DTO `event_timestamp`, `raw_payload`, `parse_status`, còn API ingest đang xác nhận vào queue RAM; chưa có writer/reader TimescaleDB trong repo. BE2 phải rà adapter để raw được commit trước, không lấy giờ nhận làm giờ nguồn, dùng locator tổ hợp và thử luồng API–DB–worker trên bản sao trước cutover. PR schema và CI xanh chưa chứng minh tương thích API. Contract projection vào engine 001 (trong workspace specs chung) vẫn là nguồn cho shape worker.
 

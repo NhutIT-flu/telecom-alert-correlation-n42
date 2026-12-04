@@ -28,6 +28,8 @@ Migration giữ `parse_status`, `parse_error`, `timestamp_inferred`, `schema_ver
 
 Raw được dựng từ event cũ **không có hàng raw gốc** nhận `ingest_source=unknown` và `source_metadata.migration=n42-storage-v2`; migration không suy ra `api`, `udp` hay `file`. Ràng buộc DB chỉ cho `unknown` với dấu vết migration này. Raw đã tồn tại giữ nguyên `ingest_source` thật. `unknown` không phải giá trị hợp lệ cho writer tiếp nhận mới.
 
+Điều kiện CHECK dùng `IS TRUE` để marker vắng mặt hoặc JSON `null` không lọt qua quy tắc ba giá trị SQL. [`20261201_n42_storage_v2_source_verify.sql`](../docker/migrations/20261201_n42_storage_v2_source_verify.sql) thử cả schema tạo mới và nâng cấp: từ chối `{}`, `{"migration":null}` và marker sai; chấp nhận marker đúng.
+
 Migration dừng nếu có receipt đang xử lý, history chứa locator JSONB, hoặc checkpoint/diagnostic JSONB chứa tham chiếu `event_id` chưa thể chuyển tự động. Cần giải quyết các hàng đó bằng migration dữ liệu riêng trước khi chạy lại. Rollback của transaction SQL tự phục hồi schema cũ nếu lỗi; sau commit phải restore backup nếu cần quay lại, không dùng hai migration 20261130 để downgrade.
 
 ### Tương thích API và điều kiện cutover

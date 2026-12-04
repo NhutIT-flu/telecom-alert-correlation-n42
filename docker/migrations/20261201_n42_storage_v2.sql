@@ -120,7 +120,8 @@ ALTER TABLE public.raw_syslogs ADD COLUMN processing_metadata JSONB NOT NULL DEF
 ALTER TABLE public.raw_syslogs DROP CONSTRAINT raw_syslogs_ingest_source_check;
 ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_ingest_source_v2 CHECK
  (ingest_source IN ('udp','api','file') OR
-  (ingest_source='unknown' AND source_metadata->>'migration'='n42-storage-v2'));
+  (ingest_source='unknown' AND
+   (source_metadata->>'migration'='n42-storage-v2') IS TRUE));
 ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_processing_metadata_v2
  CHECK(jsonb_typeof(processing_metadata)='object');
 UPDATE public.raw_syslogs r SET event_received_at=e.received_at
