@@ -1,5 +1,7 @@
 # N42-16 - Thiết kế Schema TimescaleDB, Index và Đề xuất Chính sách Retention / Compression
 
+> Tài liệu lịch sử N42-16. Bootstrap hiện hành dùng Storage v2 theo [`storage-database-design.md`](../specs/storage-database-design.md). Các script nâng cấp và runner N42-16 đã được gỡ khỏi cây mã hiện hành.
+
 - **Phiên bản:** 1.0, Ngày 12/11/2026.
 - **Trạng thái:** DRAFT / PROPOSED FOR REVIEW (Chờ Team Leader và QA Lead phê duyệt).
 - **Kỹ sư phụ trách:** Phạm Tấn Thành (Backend Engineer 2 - BE2).
@@ -146,7 +148,7 @@ Toàn bộ kịch bản DDL được đóng gói trong tệp [`docker/init-db.sq
 
 ## 5. Kết quả Kiểm thử & Nghiệm thu (TC-DB-001..005)
 
-Các kiểm tra tại [`tests/test_database_schema.py`](../tests/test_database_schema.py) hiện có 18 ca static/SQLite; bổ sung một ca opt-in TimescaleDB thực trong `tests/test_database_recovery.py` (19 passed khi bật cờ Docker, xem evidence):
+Lần kiểm chứng lịch sử có 18 ca static/SQLite và một ca opt-in TimescaleDB thực (19 passed khi bật cờ Docker, xem evidence). Bộ test hiện hành đã chuyển sang Storage v2:
 
 1. **TC-DB-001 (Primary Key Integrity):** Xác thực khóa chính composite `(id, event_timestamp)` ngăn chặn trùng lặp dữ liệu theo đúng yêu cầu phân vùng của TimescaleDB Hypertable.
 2. **TC-DB-002 (NOT NULL Constraints):** Xác thực bắt buộc đối với các trường trọng yếu (`event_timestamp`, `received_at`, `source_ip`, `hostname`, `vendor`, `message`, `raw_payload`). `facility`/`severity` được phép NULL khi chưa xác định.
@@ -197,7 +199,7 @@ Các kiểm tra tại [`tests/test_database_schema.py`](../tests/test_database_s
 
 Ca bổ sung N42-16-DDL-RECOVERY-01 dùng container riêng, tiêm unique index thiếu partition key trước khi tạo alerts, xác nhận partial schema rồi tái áp dụng DDL gốc. Kiểm tra schema, constraints, locator và lần áp thứ hai không làm đổi schema.
 
-Xem [quy trình và evidence thực](evidence/N42-16/recovery-20261130/README.md), [runner](../tools/verify_n42_16_recovery.py) và [test opt-in](../tests/test_database_recovery.py). Run 30/11/2026 PASS trên PostgreSQL 16.15 / TimescaleDB 2.31.0; test tổng 19 passed khi bật cờ Docker, gồm bổ sung mục 5.4. SHA nền và hash working-tree được ghi rõ; không thay bằng SHA commit chưa tồn tại. Không sử dụng n42-db hoặc volume lab dùng chung.
+Xem [quy trình và evidence lịch sử](evidence/N42-16/recovery-20261130/README.md). Run 30/11/2026 PASS trên PostgreSQL 16.15 / TimescaleDB 2.31.0; test tổng 19 passed khi bật cờ Docker, gồm bổ sung mục 5.4. Runner N42-16 đã được loại khỏi bộ test hiện hành vì bootstrap nay là Storage v2.
 
 ## 6. Đổi tên bảng ngày 30/11/2026
 
@@ -205,14 +207,14 @@ Theo xác nhận của chủ task: `alert_events` (sự kiện) -> `events`; `in
 
 - Chỉ đổi tên ba bảng. Model `AlertEvent`, UUID, locator `(id,event_timestamp)`, hypertable 1 ngày và các ràng buộc không đổi. Chưa triển khai mô hình 8 bảng của BE3.
 - Tên index/constraint và cột bảng nối `incident_id`/`alert_id` giữ nguyên để giới hạn phạm vi. Trong bảng nối mới, `incident_id` tham chiếu `alerts.id`; `alert_id` vẫn là ID sự kiện. Đổi tên cột là thay đổi riêng.
-- DB mới dùng `docker/init-db.sql`. Với DB tên cũ: dừng writer liên quan, backup rồi áp `docker/rename-n42-16-tables.sql` bằng psql với `ON_ERROR_STOP=1`. Không dùng bootstrap để nâng cấp volume cũ; restart Compose không tự chạy lại init scripts.
+- Quy trình N42-16 cũ dùng script đổi tên bảng. DB lab hiện hành được tạo mới bằng `docker/init-db.sql`.
 - Script đổi tên trong một transaction, giải phóng tên bảng sự kiện cũ trước khi tái dùng cho bảng nối. Schema đã đổi tên là no-op; schema trộn/thiếu tên bị từ chối để kiểm tra. Không DROP bảng hoặc xóa volume.
 
 ### 5.4. Sửa toàn vẹn dữ liệu theo Request Changes tiếp theo (30/11/2026)
 
 - Theo review TL do chủ task cung cấp: log hợp lệ thiếu PRI vẫn phải lưu được; bảng nối không được chứa locator bản tin không tồn tại. `events.facility` và `events.severity` cho phép NULL, giữ CHECK miền giá trị và raw_payload nguyên trạng; `alerts.severity` vẫn bắt buộc.
 - Bootstrap mới có FK `fk_alert_events_event` theo cả `(alert_id, event_timestamp)` đến `events(id, event_timestamp)`. Xóa alert vẫn CASCADE liên kết; xóa/cập nhật bản tin đang được tham chiếu bị chặn, không tự xóa bằng chứng.
-- DB đã tồn tại: dừng writer, sao lưu, chạy script rename nếu còn tên cũ, sau đó chạy `psql -X -v ON_ERROR_STOP=1 -f docker/fix-n42-16-integrity.sql`. Chạy lại init-db.sql không nâng cấp constraint hiện hữu.
+- Script sửa toàn vẹn N42-16 đã được gỡ. DB lab Storage v2 được tạo mới từ bootstrap.
 - Migration trong transaction; nếu dữ liệu cũ có liên kết mồ côi, thêm FK thất bại (23503) và rollback cả thay đổi nullable. Không tự xóa hoặc sửa dữ liệu đó. Kiểm tra bằng truy vấn dưới đây và xử lý từng bản ghi theo quyết định owner, rồi chạy lại migration.
 
 ```sql

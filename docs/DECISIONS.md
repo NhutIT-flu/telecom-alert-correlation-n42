@@ -19,7 +19,11 @@
 
 ### Xác nhận đổi tên bảng N42-16 ngày 30/11/2026
 
-Chủ task BE2 xác nhận trong phiên làm việc rằng phần đổi tên bảng do BE3 đề xuất đã được chốt và yêu cầu thực hiện: `alert_events` (sự kiện) -> `events`, `incidents` -> `alerts`, `incident_events` -> `alert_events` (bảng nối). Phạm vi lần sửa này chỉ đổi tên ba bảng; giữ model `AlertEvent`, UUID, locator `(id,event_timestamp)`, hypertable, tên cột/index/constraint và quan hệ hiện có. Không suy xác nhận cho toàn bộ schema 8 bảng/ID BIGINT/raw-first trong tài liệu BE3. Script chuyển đổi được kiểm chứng trên lab riêng; chưa áp DB dùng chung. Chi tiết: [N42-16_DESIGN.md](N42-16_DESIGN.md), `docker/rename-n42-16-tables.sql`. Nguồn xác nhận là chủ task, không tự ghi thêm chữ ký TL hoặc trạng thái Jira/PR.
+Chủ task BE2 xác nhận trong phiên làm việc rằng phần đổi tên bảng do BE3 đề xuất đã được chốt và yêu cầu thực hiện: `alert_events` (sự kiện) -> `events`, `incidents` -> `alerts`, `incident_events` -> `alert_events` (bảng nối). Phạm vi lần sửa này chỉ đổi tên ba bảng; giữ model `AlertEvent`, UUID, locator `(id,event_timestamp)`, hypertable, tên cột/index/constraint và quan hệ hiện có. Không suy xác nhận cho toàn bộ schema 8 bảng/ID BIGINT/raw-first trong tài liệu BE3. Script chuyển đổi được kiểm chứng trên lab riêng; chưa áp DB dùng chung. Chi tiết lịch sử: [N42-16_DESIGN.md](N42-16_DESIGN.md). Nguồn xác nhận là chủ task, không tự ghi thêm chữ ký TL hoặc trạng thái Jira/PR.
+
+### Thiết kế lưu trữ v2 ngày 01/12/2026
+
+Theo yêu cầu người phụ trách task, thiết kế đích được chốt theo `specs/external-interfaces/storage.md`: TimescaleDB, UUID, hypertable `events` phân vùng `received_at`, FK locator tổ hợp, raw-first, evidence correction có lý do, FK xóa RESTRICT và chưa bật retention tự động. Đây là quyết định mới thay thế baseline vật lý N42-16 cho triển khai tiếp theo; chưa suy ra đã áp DB dùng chung hoặc đã được BE2/TL phê duyệt độc lập. Chi tiết schema hiện hành và kiểm chứng ở [N42_STORAGE_V2.md](N42_STORAGE_V2.md).
 
 | # | Ngày | Hoàn cảnh | Các phương án xét | Quyết định | Người quyết |
 |---|------|-----------|-------------------|-----------|-------------|
