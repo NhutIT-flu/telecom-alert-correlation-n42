@@ -1,4 +1,9 @@
 # ĐẶC TẢ CA KIỂM THỬ — N4.2
+
+> Bổ sung N42-27 ngày 03/12/2026: [22 ca dự thảo KB-03/KB-04](scenarios/N42-27/README.md)
+> và [ma trận input/expected/dependency](scenarios/N42-27/cases.csv), 50 lượt log tổng hợp.
+> Liên kết TC-REP-001, TC-COR-008, TC-COR-005/006, TC-PAR-003; ID fixture không thay ID baseline.
+> Kiểm thử hệ thống NOT_RUN; ngưỡng, cửa sổ, grouping, dedup và missing-field policy chờ owner xác nhận.
 ## Bản làm việc: kiểm thử hộp đen, giá trị biên và truy vết yêu cầu
 
 > **Mã văn bản:** `N42-TCS-WORKING`  
