@@ -4,11 +4,11 @@ Thiết kế chi tiết 9 bảng và quan hệ nằm trong [specs/storage-databa
 
 ## Tạo database mới
 
-`docker/init-db.sql` tạo extension TimescaleDB và nạp [`20261201_n42_storage_v2_fresh.sql`](../docker/migrations/20261201_n42_storage_v2_fresh.sql). PostgreSQL 16 cung cấp `gen_random_uuid()`. Schema tạo hypertable `events` theo `received_at` và bảng raw riêng với nguồn `udp`, `api` hoặc `file`.
+`docker/init-db.sql` nạp [`20261201_n42_storage_v2_fresh.sql`](../docker/migrations/20261201_n42_storage_v2_fresh.sql). DDL tạo extension TimescaleDB, hypertable `events` theo `received_at` và bảng raw với nguồn `udp`, `api` hoặc `file`, trong một giao dịch. PostgreSQL 16 cung cấp `gen_random_uuid()`.
 
 Schema tạo trực tiếp cả chín bảng, gồm cột, default, CHECK và index vòng đời trong `alerts`. Bootstrap dùng volume trống.
 
-Cho lần chạy lab đầu tiên, Compose khai báo volume DB là external. Tạo volume bằng `docker volume create telecom-alert-correlation-n42_n42-db-data` rồi chạy `docker compose up -d db`. Bootstrap tạo thêm DB SonarQube trong cùng instance để phục vụ lab.
+Cho lần chạy lab đầu tiên, Compose khai báo volume DB là external. Tạo volume bằng `docker volume create telecom-alert-correlation-n42_n42-db-data` rồi chạy `docker compose up -d db`. Script `docker/init-sonar-db.sql` tạo DB SonarQube riêng sau khi schema nghiệp vụ đã khởi tạo.
 
 ## Ghi raw và evidence
 

@@ -1,6 +1,8 @@
 -- Direct bootstrap for a new PostgreSQL 16 / TimescaleDB database.
 -- Design-stage baseline only; existing databases are recreated from this schema.
 BEGIN;
+CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+
 CREATE DOMAIN public.n42_correlation_scope AS VARCHAR(100) COLLATE "C"
  CHECK(VALUE ~ '^(live|replay:[A-Za-z0-9._-]+)$');
 

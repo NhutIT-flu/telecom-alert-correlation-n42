@@ -87,7 +87,8 @@ def _event(db: sqlite3.Connection, event_id: str, received_at: str, *, event_tim
 
 def test_bootstrap_uses_only_current_schema() -> None:
     init = INIT.read_text(encoding="utf-8")
-    assert "CREATE EXTENSION IF NOT EXISTS timescaledb" in init
+    assert "CREATE EXTENSION IF NOT EXISTS timescaledb" in SCHEMA.read_text(encoding="utf-8")
+    assert "CREATE DATABASE sonarqube" in INIT.with_name("init-sonar-db.sql").read_text(encoding="utf-8")
     assert "20261201_n42_storage_v2_fresh.sql" in init
     assert "20261130_n42" not in init
     assert SCHEMA.is_file()
