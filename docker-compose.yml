@@ -5,6 +5,43 @@
 # Chay toan bo (gom ca FastAPI):   docker compose --profile full up -d --build
 # ============================================================
 services:
+  # Separate Docker Desktop group: docker compose -p n42-qa up -d --build qa-generator
+  # Stop only QA: docker compose -p n42-qa stop qa-generator
+  qa-generator:
+    profiles: ["qa"]
+    build:
+      context: .
+      dockerfile: Dockerfile.qa
+    init: true
+    stop_grace_period: 2m
+    ports:
+      - "127.0.0.1:8091:8091"
+    environment:
+      QA_UDP_HOST: ${QA_UDP_HOST:-host.docker.internal}
+      QA_API_URL: ${QA_API_URL:-http://host.docker.internal:8080/api/v1/events/ingest}
+      QA_CONTROL_HOST: ${QA_CONTROL_HOST:-}
+      QA_CONTROL_PORT: ${QA_CONTROL_PORT:-}
+      QA_CONTROL_USERNAME: ${QA_CONTROL_USERNAME:-}
+      QA_CONTROL_PASSWORD: ${QA_CONTROL_PASSWORD:-}
+      QA_CONTROL_ALLOWED_ENDPOINTS: ${QA_CONTROL_ALLOWED_ENDPOINTS:-}
+      QA_CONTROL_BGP_PEER: ${QA_CONTROL_BGP_PEER:-}
+      QA_CONTROL_BGP_AS: ${QA_CONTROL_BGP_AS:-}
+      QA_CONTROL_RELAY_HOST: ${QA_CONTROL_RELAY_HOST:-}
+      QA_CONTROL_RELAY_PORT: ${QA_CONTROL_RELAY_PORT:-5514}
+      QA_CONTROL_SYSLOG_TAG: ${QA_CONTROL_SYSLOG_TAG:-}
+      QA_CONTROL_REST_URL: ${QA_CONTROL_REST_URL:-}
+      QA_CONTROL_REST_ALLOWED_URLS: ${QA_CONTROL_REST_ALLOWED_URLS:-}
+      QA_CONTROL_UDP_ALLOWED_ENDPOINTS: ${QA_CONTROL_UDP_ALLOWED_ENDPOINTS:-}
+    volumes:
+      - ./logs/generator:/results
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
   # M3/M4: TimescaleDB - luu tru canh bao theo thoi gian (BE2 thay the InMemoryEventStore)
   db:
     image: timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
