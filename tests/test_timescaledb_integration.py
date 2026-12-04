@@ -64,12 +64,12 @@ def start_database():
         mounts = {
             ROOT / "docker" / "init-db.sql": "/docker-entrypoint-initdb.d/10-init-n42.sql",
             ROOT / "docker" / "init-sonar-db.sql": "/docker-entrypoint-initdb.d/20-init-sonar.sql",
-            DDL_DIR: "/opt/n42/migrations",
         }
-        if schema_override is not None:
-            # Mount a separate schema directory so the bootstrap path remains identical.
-            del mounts[DDL_DIR]
-            mounts[schema_override] = "/opt/n42/migrations"
+        if schema_override is None:
+            mounts[DDL_DIR] = "/opt/n42/migrations"
+        else:
+            # pytest's temporary directory can be mode 0700 on Linux.
+            mounts[schema_override] = f"/opt/n42/migrations/{SCHEMA.name}"
         mount_args = []
         for source, target in mounts.items():
             mount_args.extend(("--mount", f"type=bind,source={source},target={target},readonly"))
@@ -138,10 +138,13 @@ def test_compose_bootstrap_rolls_back_business_ddl_on_error(start_database, tmp_
     broken = SCHEMA.read_text(encoding="utf-8")
     assert broken.rstrip().endswith("COMMIT;")
     broken = broken.rstrip().removesuffix("COMMIT;") + "\nCREATE TABLE public.events(id UUID);\nCOMMIT;\n"
-    (tmp_path / SCHEMA.name).write_text(broken, encoding="utf-8")
-    container = start_database(schema_override=tmp_path)
+    fixture = tmp_path / SCHEMA.name
+    fixture.write_text("\\set VERBOSITY verbose\n" + broken, encoding="utf-8")
+    fixture.chmod(0o644)
+    container = start_database(schema_override=fixture)
     assert docker("wait", container).stdout.strip() != "0"
-    assert 'relation "events" already exists' in docker("logs", container).stderr
+    log = docker("logs", container).stderr
+    assert '42P07: relation "events" already exists' in log, log
     # PostgreSQL's initialized volume skips entrypoint scripts on restart.
     docker("start", container)
     wait_for_postgres(container)
