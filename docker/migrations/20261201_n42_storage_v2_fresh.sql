@@ -1,5 +1,5 @@
 -- Direct bootstrap for a new PostgreSQL 16 / TimescaleDB database.
--- Existing databases must use 20261201_n42_storage_v2.sql instead.
+-- Design-stage baseline only; existing databases are recreated from this schema.
 BEGIN;
 CREATE TABLE public.devices (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), hostname VARCHAR(255) NOT NULL UNIQUE,
@@ -8,6 +8,7 @@ CREATE TABLE public.devices (
 );
 CREATE TABLE public.events (
  id UUID NOT NULL DEFAULT gen_random_uuid(), received_at TIMESTAMPTZ NOT NULL,
+ creator_raw_id UUID NOT NULL,
  event_time TIMESTAMPTZ, time_status VARCHAR(10) NOT NULL,
  device_id UUID REFERENCES public.devices(id) ON DELETE RESTRICT,
  event_type VARCHAR(100), correlation_scope VARCHAR(100) NOT NULL DEFAULT 'live',
@@ -21,6 +22,7 @@ CREATE TABLE public.events (
  severity SMALLINT CHECK(severity BETWEEN 0 AND 7), vendor VARCHAR(30), program VARCHAR(100),
  mnemonic VARCHAR(100), category VARCHAR(50) DEFAULT 'unknown', message TEXT,
  CONSTRAINT pk_events_v2 PRIMARY KEY(id,received_at),
+ CONSTRAINT uq_events_scope_v2 UNIQUE(id,received_at,correlation_scope),
  CONSTRAINT ck_events_v2_time CHECK((time_status='unknown' AND event_time IS NULL) OR
    (time_status IN ('parsed','inferred') AND event_time IS NOT NULL)),
  CONSTRAINT ck_events_v2_json CHECK(jsonb_typeof(attributes)='object' AND
@@ -36,7 +38,7 @@ CREATE INDEX idx_events_hostname_time_v2 ON public.events(hostname,event_time DE
 CREATE TABLE public.raw_syslogs (
  raw_id UUID PRIMARY KEY DEFAULT gen_random_uuid(), raw_payload TEXT NOT NULL,
  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
- ingest_source VARCHAR(10) NOT NULL,
+ ingest_source VARCHAR(10) NOT NULL CHECK(ingest_source IN ('udp','api','file')),
  correlation_scope VARCHAR(100) NOT NULL DEFAULT 'live',
  source_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
  processing_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -44,18 +46,23 @@ CREATE TABLE public.raw_syslogs (
    CHECK(parse_status IN ('pending','success','partial','failed','reused')),
  parse_error TEXT, event_id UUID, event_received_at TIMESTAMPTZ,
  CHECK(jsonb_typeof(source_metadata)='object'),
- CONSTRAINT ck_raw_ingest_source_v2 CHECK
-   (ingest_source IN ('udp','api','file') OR
-    (ingest_source='unknown' AND
-     (source_metadata->>'migration'='n42-storage-v2') IS TRUE)),
  CONSTRAINT ck_raw_processing_metadata_v2 CHECK(jsonb_typeof(processing_metadata)='object'),
  CONSTRAINT ck_raw_event_locator_v2 CHECK((event_id IS NULL)=(event_received_at IS NULL)),
  CONSTRAINT ck_raw_parse_link_v2 CHECK
    ((parse_status IN ('pending','failed') AND event_id IS NULL) OR
     (parse_status IN ('success','partial','reused') AND event_id IS NOT NULL)),
- CONSTRAINT fk_raw_event_v2 FOREIGN KEY(event_id,event_received_at)
-   REFERENCES public.events(id,received_at) ON DELETE RESTRICT
+ CONSTRAINT ck_raw_creator_time_v2 CHECK
+   (parse_status NOT IN ('success','partial') OR received_at=event_received_at),
+ CONSTRAINT uq_raw_creator_identity_v2 UNIQUE(raw_id,event_id,event_received_at,correlation_scope,parse_status),
+ CONSTRAINT fk_raw_event_v2 FOREIGN KEY(event_id,event_received_at,correlation_scope)
+   REFERENCES public.events(id,received_at,correlation_scope) ON DELETE RESTRICT
 );
+-- The raw receipt exists before normalization. Its link is filled in later
+-- in the same transaction, so validate the reciprocal reference at commit.
+ALTER TABLE public.events ADD CONSTRAINT fk_event_creator_v2
+ FOREIGN KEY(creator_raw_id,id,received_at,correlation_scope,normalization_status)
+ REFERENCES public.raw_syslogs(raw_id,event_id,event_received_at,correlation_scope,parse_status)
+ DEFERRABLE INITIALLY DEFERRED;
 CREATE UNIQUE INDEX uq_raw_creator_per_event ON public.raw_syslogs(event_id,event_received_at)
  WHERE parse_status IN ('success','partial');
 CREATE INDEX idx_raw_event_locator ON public.raw_syslogs(event_id,event_received_at)
@@ -89,24 +96,45 @@ CREATE TABLE public.rules (
  CHECK(jsonb_typeof(definition)='object')
 );
 CREATE UNIQUE INDEX uq_rules_one_enabled_revision ON public.rules(rule_key) WHERE enabled;
+CREATE FUNCTION public.n42_rule_revision_immutable() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+ IF ROW(NEW.id,NEW.rule_key,NEW.version,NEW.name,NEW.handler_key,NEW.handler_revision,
+        NEW.alert_severity,NEW.definition,NEW.created_at)
+    IS DISTINCT FROM
+    ROW(OLD.id,OLD.rule_key,OLD.version,OLD.name,OLD.handler_key,OLD.handler_revision,
+        OLD.alert_severity,OLD.definition,OLD.created_at) THEN
+   RAISE EXCEPTION 'create a new rule revision to change its content' USING ERRCODE='check_violation';
+ END IF;
+ RETURN NEW;
+END $fn$;
+CREATE TRIGGER trg_rule_revision_immutable BEFORE UPDATE ON public.rules
+ FOR EACH ROW EXECUTE FUNCTION public.n42_rule_revision_immutable();
 CREATE TABLE public.alerts (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), incident_name VARCHAR(255) NOT NULL,
- rule_key VARCHAR(100) NOT NULL, rule_version VARCHAR(100),
+ rule_key VARCHAR(100) NOT NULL, rule_version VARCHAR(100) NOT NULL,
  hostname VARCHAR(255) NOT NULL, root_cause_type VARCHAR(100) NOT NULL,
  root_cause_alert_id UUID, severity SMALLINT NOT NULL CHECK(severity BETWEEN 0 AND 7),
  status VARCHAR(30) NOT NULL DEFAULT 'OPEN'
    CHECK(status IN ('OPEN','INVESTIGATING','RESOLVED','CLOSED')),
+ signal_status VARCHAR(12) NOT NULL DEFAULT 'active',
+ workflow_status VARCHAR(15) NOT NULL DEFAULT 'new',
  first_seen TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL,
  event_count INTEGER NOT NULL DEFAULT 1 CHECK(event_count>=1),
  summary TEXT, evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
  evidence_review_required BOOLEAN NOT NULL DEFAULT false,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ CONSTRAINT ck_alert_seen_order CHECK(first_seen<=last_seen),
+ CONSTRAINT ck_alert_signal_status CHECK(signal_status IN ('active','recovered')),
+ CONSTRAINT ck_alert_workflow_status CHECK(workflow_status IN ('new','acknowledged','closed')),
+ CONSTRAINT ck_alert_close_requires_recovery CHECK(NOT (signal_status='active' AND workflow_status='closed')),
+ CONSTRAINT ck_alert_closed_status_consistency CHECK((status='CLOSED')=(workflow_status='closed')),
  CONSTRAINT fk_alerts_rule_revision FOREIGN KEY(rule_key,rule_version)
    REFERENCES public.rules(rule_key,version) ON UPDATE RESTRICT ON DELETE RESTRICT
 );
 CREATE INDEX idx_incidents_status_last_seen ON public.alerts(status,last_seen DESC);
 CREATE INDEX idx_incidents_host_last_seen ON public.alerts(hostname,last_seen DESC);
 CREATE INDEX idx_incidents_severity ON public.alerts(severity,last_seen DESC);
+CREATE INDEX idx_alerts_lifecycle_last_seen ON public.alerts(workflow_status,signal_status,last_seen DESC);
 CREATE TABLE public.alert_events (
  incident_id UUID NOT NULL, alert_id UUID NOT NULL,
  event_received_at TIMESTAMPTZ NOT NULL, relation_type VARCHAR(50) DEFAULT 'correlated',
@@ -119,7 +147,8 @@ CREATE TABLE public.alert_events (
    REFERENCES public.events(id,received_at) ON DELETE RESTRICT,
  CONSTRAINT ck_alert_events_effective_v2 CHECK
    ((evidence_active AND invalidated_at IS NULL AND invalidation_reason IS NULL) OR
-    (NOT evidence_active AND invalidated_at IS NOT NULL AND nullif(invalidation_reason,'') IS NOT NULL))
+    (NOT evidence_active AND invalidated_at IS NOT NULL AND invalidation_reason ~ '[^[:space:]]'
+     AND invalidation_reason IS NOT NULL))
 );
 CREATE INDEX idx_alert_events_current ON public.alert_events(incident_id,matched_at DESC)
  WHERE evidence_active;
@@ -146,8 +175,8 @@ CREATE TABLE public.rule_group_states (
  PRIMARY KEY(rule_id,correlation_scope,group_values),
  CHECK(jsonb_typeof(group_values)='object' AND jsonb_typeof(state_payload)='object'),
  CONSTRAINT ck_rule_group_locator_v2 CHECK((last_event_id IS NULL)=(last_event_received_at IS NULL)),
- CONSTRAINT fk_rule_group_event_v2 FOREIGN KEY(last_event_id,last_event_received_at)
-   REFERENCES public.events(id,received_at) ON DELETE RESTRICT
+ CONSTRAINT fk_rule_group_event_v2 FOREIGN KEY(last_event_id,last_event_received_at,correlation_scope)
+   REFERENCES public.events(id,received_at,correlation_scope) ON DELETE RESTRICT
 );
 CREATE INDEX idx_rule_group_due ON public.rule_group_states(next_check_at)
  WHERE next_check_at IS NOT NULL;

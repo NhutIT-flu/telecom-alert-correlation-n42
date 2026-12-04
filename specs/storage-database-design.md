@@ -2,7 +2,7 @@
 
 **Phạm vi:** N42-33 và các bảng chia sẻ với N42-16/30/62. **Ngày cập nhật:** 02/12/2026. **Trạng thái:** thiết kế đích theo [hướng dẫn Storage v2](../docs/N42_STORAGE_V2.md); PR #28 đang review, BE2 chưa xác nhận cutover API/worker và chính sách thời hạn giữ/xóa chưa được duyệt.
 
-Tài liệu này là bản trình bày tập trung của thiết kế database trong `specs`. DDL thực thi và kiểm chứng nằm ở [`docker/migrations/20261201_n42_storage_v2_fresh.sql`](../docker/migrations/20261201_n42_storage_v2_fresh.sql), [`20261201_n42_storage_v2.sql`](../docker/migrations/20261201_n42_storage_v2.sql) và [`20261201_n42_storage_v2_verify.sql`](../docker/migrations/20261201_n42_storage_v2_verify.sql). Bản đang chạy trên DB dùng chung có thể khác; không dùng trang này để khẳng định đã cutover.
+Tài liệu này là bản trình bày tập trung của thiết kế database trong `specs`. DDL cho database tạo mới và script kiểm chứng nằm ở [`20261201_n42_storage_v2_fresh.sql`](../docker/migrations/20261201_n42_storage_v2_fresh.sql) và [`20261201_n42_storage_v2_verify.sql`](../docker/migrations/20261201_n42_storage_v2_verify.sql). Repo chỉ duy trì schema hiện hành trong giai đoạn thiết kế; database lab cũ cần tạo lại. Bản đang chạy trên DB dùng chung có thể khác; không dùng trang này để khẳng định đã cutover.
 
 ## Quyết định nền tảng
 
@@ -63,16 +63,16 @@ Các kiểu, `NOT NULL`, mặc định, CHECK và index dưới đây mô tả D
 | `raw_id` | UUID, PK, `gen_random_uuid()` | ID riêng cho mỗi lượt nhận, kể cả lần truyền lại. |
 | `raw_payload` | TEXT, `NOT NULL`, — | Nội dung gốc. DDL hiện lưu text, chưa phải byte array. |
 | `received_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Giờ nhận lượt raw này. |
-| `ingest_source` | VARCHAR(10), `NOT NULL`, — | `udp`, `api`, `file`; `unknown` chỉ cho raw dựng từ dữ liệu cũ có `source_metadata.migration=n42-storage-v2`. |
+| `ingest_source` | VARCHAR(10), `NOT NULL`, — | Chỉ nhận `udp`, `api`, `file`; nguồn tiếp nhận phải được xác định khi ghi raw. |
 | `correlation_scope` | VARCHAR(100), `NOT NULL`, `live` | Phạm vi live hoặc replay do upstream quản lý. |
 | `source_metadata` | JSONB, `NOT NULL`, `{}` | Metadata tại thời điểm tiếp nhận; CHECK là object. |
-| `processing_metadata` | JSONB, `NOT NULL`, `{}` | Căn cứ parse/dedup và dấu vết migration; CHECK là object, được cập nhật sau tiếp nhận. |
+| `processing_metadata` | JSONB, `NOT NULL`, `{}` | Căn cứ parse/dedup; CHECK là object, được cập nhật sau tiếp nhận. |
 | `parse_status` | VARCHAR(10), `NOT NULL`, `pending` | `pending`, `success`, `partial`, `failed` hoặc `reused`. |
 | `parse_error` | TEXT, — | Mã/lý do lỗi khi có; DDL chưa bắt buộc non-NULL cho `failed`. |
 | `event_id` | UUID, — | Phần ID của event được gắn sau chuẩn hóa hoặc xác nhận trùng. |
 | `event_received_at` | TIMESTAMPTZ, — | Phần thời gian của locator event được gắn. |
 
-CHECK buộc hai phần locator cùng NULL hoặc cùng có; `pending/failed` không có locator, `success/partial/reused` phải có locator. FK `(event_id,event_received_at) → events(id,received_at)` dùng `RESTRICT`. Unique index `uq_raw_creator_per_event` trên locator với điều kiện `parse_status IN ('success','partial')` chỉ cho **tối đa** một creator/event; DDL chưa bảo đảm mọi event luôn có creator. `idx_raw_event_locator` hỗ trợ tìm mọi raw đã gắn; `idx_raw_pending_scope_time` hỗ trợ backlog `pending/failed`. Trigger `trg_raw_immutable_v2` chặn UPDATE `raw_id`, payload, giờ nhận, nguồn, scope và `source_metadata`; các cột trạng thái, locator, `processing_metadata` được phép đổi theo luồng xử lý.
+Hai phần locator cùng NULL khi `pending/failed` và cùng có khi `success/partial/reused`. FK kết hợp locator với `correlation_scope` để chặn liên kết khác scope. Raw creator phải có `received_at` bằng giờ nhận của event. Unique index `uq_raw_creator_per_event` giới hạn mỗi event có tối đa một creator. Trigger `trg_raw_immutable_v2` bảo vệ ID, payload, giờ nhận, nguồn, scope và metadata tiếp nhận.
 
 ### 3. `events` — sự kiện chuẩn hóa
 
@@ -80,6 +80,7 @@ CHECK buộc hai phần locator cùng NULL hoặc cùng có; `pending/failed` kh
 | --- | --- | --- |
 | `id` | UUID, `NOT NULL`, `gen_random_uuid()` | ID logic của một lần phát sinh. |
 | `received_at` | TIMESTAMPTZ, `NOT NULL`, — | Giờ raw creator được nhận; cột phân vùng và phần thứ hai của PK. |
+| `creator_raw_id` | UUID, `NOT NULL`, — | Raw tạo ra event. FK kiểm tra locator, scope và trạng thái chuẩn hóa khớp nhau ở cuối giao dịch. |
 | `event_time` | TIMESTAMPTZ, — | Giờ nguồn có căn cứ; NULL nếu chưa biết. |
 | `time_status` | VARCHAR(10), `NOT NULL`, — | `unknown` khi `event_time` NULL; `parsed/inferred` khi có giá trị. |
 | `device_id` | UUID, — | FK tới `devices.id`, `RESTRICT`; NULL nếu chưa nhận diện được. |
@@ -118,7 +119,7 @@ PK `(id,received_at)` đáp ứng quy tắc unique của hypertable TimescaleDB 
 | `activated_at` | TIMESTAMPTZ, — | Mốc kích hoạt khi có. |
 | `created_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc tạo revision. |
 
-UNIQUE `(rule_key,version)` chống trùng revision; unique index `uq_rules_one_enabled_revision(rule_key) WHERE enabled` giới hạn một revision đang bật cho mỗi `rule_key`. `alerts` tham chiếu cặp key/version; `rule_group_states` tham chiếu `id`. DDL hiện chưa có trigger chặn UPDATE revision đã công bố; tính bất biến revision là quy tắc writer/owner rule phải thực hiện và kiểm chứng khi tích hợp.
+UNIQUE `(rule_key,version)` chống trùng revision; unique index `uq_rules_one_enabled_revision(rule_key) WHERE enabled` giới hạn một revision đang bật cho mỗi `rule_key`. `alerts` tham chiếu cặp key/version; `rule_group_states` tham chiếu `id`. Trigger giữ nội dung revision bất biến, còn `enabled` và `activated_at` có thể cập nhật.
 
 ### 5. `alerts` — snapshot sự cố
 
@@ -127,12 +128,14 @@ UNIQUE `(rule_key,version)` chống trùng revision; unique index `uq_rules_one_
 | `id` | UUID, PK, `gen_random_uuid()` | ID sự cố. |
 | `incident_name` | VARCHAR(255), `NOT NULL`, — | Tên sự cố. |
 | `rule_key` | VARCHAR(100), `NOT NULL`, — | Luật logic tạo kết luận. |
-| `rule_version` | VARCHAR(100), — | Revision tương ứng; có thể NULL cho lịch sử chưa đối soát. |
+| `rule_version` | VARCHAR(100), `NOT NULL`, — | Revision tồn tại của rule đã tạo alert. |
 | `hostname` | VARCHAR(255), `NOT NULL`, — | Host chính trong snapshot. |
 | `root_cause_type` | VARCHAR(100), `NOT NULL`, — | Phân loại nguyên nhân gốc. |
 | `root_cause_alert_id` | UUID, — | ID tham chiếu nguyên nhân nếu có; DDL hiện **không có FK** cho cột này. |
 | `severity` | SMALLINT, `NOT NULL`, — | Mức 0–7. |
 | `status` | VARCHAR(30), `NOT NULL`, `OPEN` | `OPEN`, `INVESTIGATING`, `RESOLVED`, `CLOSED`. |
+| `signal_status` | VARCHAR(12), `NOT NULL`, `active` | Tín hiệu `active` hoặc `recovered`. |
+| `workflow_status` | VARCHAR(15), `NOT NULL`, `new` | Tiến độ `new`, `acknowledged` hoặc `closed`. |
 | `first_seen` | TIMESTAMPTZ, `NOT NULL`, — | Lần xuất hiện đầu trong snapshot. |
 | `last_seen` | TIMESTAMPTZ, `NOT NULL`, — | Lần xuất hiện cuối trong snapshot. |
 | `event_count` | INTEGER, `NOT NULL`, `1` | Số event, CHECK ≥1. |
@@ -142,7 +145,7 @@ UNIQUE `(rule_key,version)` chống trùng revision; unique index `uq_rules_one_
 | `created_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc tạo. |
 | `updated_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc cập nhật do writer quản lý. |
 
-FK `(rule_key,rule_version) → rules(rule_key,version)` dùng `ON UPDATE/DELETE RESTRICT`; khi `rule_version=NULL`, FK tổ hợp không kiểm tra revision. Index `idx_incidents_status_last_seen`, `idx_incidents_host_last_seen`, `idx_incidents_severity` phục vụ tra cứu. DDL chưa cưỡng chế `first_seen <= last_seen`, `updated_at` tự tăng, hoặc trạng thái `CLOSED` bất biến; đó là điều kiện cần kiểm tra ở writer/lifecycle.
+FK `(rule_key,rule_version) → rules(rule_key,version)` dùng `ON UPDATE/DELETE RESTRICT`. DDL buộc `first_seen <= last_seen`. `status='CLOSED'` phải đi cùng `workflow_status='closed'` và `signal_status='recovered'`. Index `idx_alerts_lifecycle_last_seen` hỗ trợ tra cứu theo workflow, tín hiệu và giờ xuất hiện cuối. Writer cập nhật `updated_at` và bảo vệ các chuyển trạng thái nghiệp vụ.
 
 ### 6. `alert_events` — liên kết bằng chứng alert–event
 
@@ -155,7 +158,7 @@ FK `(rule_key,rule_version) → rules(rule_key,version)` dùng `ON UPDATE/DELETE
 | `matched_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc ghi nhận liên kết. |
 | `evidence_active` | BOOLEAN, `NOT NULL`, `true` | Bằng chứng còn hiệu lực trong kết luận hiện hành. |
 | `invalidated_at` | TIMESTAMPTZ, — | Mốc vô hiệu hóa sau correction. |
-| `invalidation_reason` | TEXT, — | Lý do; bắt buộc không rỗng khi inactive. |
+| `invalidation_reason` | TEXT, — | Lý do; khi inactive phải có ít nhất một ký tự không phải khoảng trắng. |
 
 PK `(incident_id,alert_id,event_received_at)` chặn cùng locator event lặp trong một sự cố. FK `incident_id → alerts.id` và `(alert_id,event_received_at) → events(id,received_at)` đều `RESTRICT`. CHECK buộc evidence active không có mốc/lý do invalidation; inactive phải có cả hai. `idx_alert_events_current(incident_id,matched_at DESC) WHERE evidence_active` phục vụ màn hình hiện hành; `idx_alert_events_event_v2(alert_id,event_received_at)` phục vụ truy vết ngược. DDL cho phép một event tham gia nhiều sự cố.
 
@@ -190,7 +193,7 @@ UNIQUE `(alert_id,state_version)` bảo đảm một phiên bản cho mỗi aler
 | `next_check_at` | TIMESTAMPTZ, — | Mốc đánh giá timer kế tiếp. |
 | `updated_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc cập nhật checkpoint. |
 
-PK `(rule_id,correlation_scope,group_values)` định danh nhóm của một revision/scope. CHECK buộc hai phần locator cuối cùng cùng NULL/cùng có; FK tổ hợp tới `events` dùng `RESTRICT`. `idx_rule_group_due(next_check_at) WHERE next_check_at IS NOT NULL` phục vụ scheduler. DDL không tự ngăn checkpoint version lùi; writer dùng transaction/compare-and-swap và lưu receipt để bảo đảm thứ tự.
+PK `(rule_id,correlation_scope,group_values)` định danh nhóm của một revision/scope. CHECK buộc hai phần locator cuối cùng cùng NULL/cùng có. FK tới `events` kết hợp locator với scope và dùng `RESTRICT`. `idx_rule_group_due(next_check_at) WHERE next_check_at IS NOT NULL` phục vụ scheduler. Writer dùng transaction/compare-and-swap và lưu receipt để tránh checkpoint lùi.
 
 ### 9. `pipeline_runtime_status` — coverage và receipt runtime
 
@@ -220,16 +223,12 @@ PK `(component,correlation_scope)` bảo đảm một dòng runtime cho mỗi co
 - Correction của alert chưa đóng giữ hàng evidence cũ, đổi `evidence_active=false` và ghi thời gian/lý do. Snapshot, history, checkpoint, trạng thái event và receipt được commit cùng giao dịch. Truy vấn audit không lọc evidence inactive.
 - Không bật retention/compression tự động. `ON DELETE RESTRICT` bảo vệ thao tác xóa hàng thường; trước `drop_chunks` phải thử trên bản sao với cả FK và locator trong JSONB. Thời hạn raw/event/alert/evidence/history/checkpoint cần owner dữ liệu phê duyệt.
 
-## Nâng cấp từ N42-16 và tương thích API
-
-DB cũ có `events.event_timestamp` làm cột phân vùng và `events.raw_payload`. Migration tạo hypertable mới theo `received_at`, chuyển locator raw/evidence/checkpoint, đối soát số hàng và rollback nếu lỗi. Không tự coi `normalization_status=NULL` là `success`: fallback lịch sử chuyển `partial`, `time_status=unknown`, `event_time=NULL`, `correlation_status=skipped` nếu còn pending; hàng khác chưa phân loại làm migration dừng. Dấu vết parser cũ được giữ trong `raw_syslogs.processing_metadata.legacy_event`. Xem [hướng dẫn migration và ca lab](../docs/N42_STORAGE_V2.md).
-
-Khi event cũ không có hàng raw, migration dựng raw creator để bảo toàn payload và gắn `ingest_source=unknown` cùng marker migration. CHECK chỉ chấp nhận marker đúng khi phép so sánh là `TRUE`; metadata `{}`, marker JSON `null` hoặc marker sai đều bị từ chối. Không gán kênh `api` nếu lịch sử không chứng minh điều đó. Hàng raw cũ đã có kênh được giữ nguyên.
+## Tương thích API và triển khai
 
 API/parser hiện vẫn dùng DTO `event_timestamp`, `raw_payload`, `parse_status`, còn API ingest đang xác nhận vào queue RAM; chưa có writer/reader TimescaleDB trong repo. BE2 phải rà adapter để raw được commit trước, không lấy giờ nhận làm giờ nguồn, dùng locator tổ hợp và thử luồng API–DB–worker trên bản sao trước cutover. PR schema và CI xanh chưa chứng minh tương thích API. Contract projection vào engine 001 (trong workspace specs chung) vẫn là nguồn cho shape worker.
 
 ## Kiểm chứng và việc cần xác nhận
 
-- DDL mới và upgrade cần chạy trên PostgreSQL 16 + TimescaleDB; SQL verify kiểm tra FK, nhiều-nhiều evidence, raw bất biến, correction, RESTRICT và rollback. Fixture nâng cấp kiểm tra fallback lịch sử không lọt hàng đợi worker; ca dữ liệu chưa phân loại phải dừng và giữ schema cũ.
+- DDL tạo mới cần chạy trên PostgreSQL 16 + TimescaleDB; SQL verify kiểm tra FK, nhiều-nhiều evidence, raw bất biến, correction, RESTRICT, rollback và từ chối `ingest_source=unknown`.
 - BE2 xác nhận contract N42-16/30/62, adapter/API và khóa ngoại trước tích hợp; QA kết luận theo bằng chứng chạy. Chính sách retention phải có quyết định riêng. Trạng thái Jira/PR là nguồn cho tiến độ, không suy từ tài liệu này.
 

@@ -16,9 +16,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "docker" / "init-db.sql"
 SCHEMA = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
-UPGRADE = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2.sql"
-UPGRADE_VERIFY = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_upgrade_verify.sql"
-SOURCE_VERIFY = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_source_verify.sql"
 
 
 @pytest.fixture(scope="module")
@@ -93,7 +90,7 @@ def test_bootstrap_uses_only_current_schema() -> None:
     assert "CREATE EXTENSION IF NOT EXISTS timescaledb" in init
     assert "20261201_n42_storage_v2_fresh.sql" in init
     assert "20261130_n42" not in init
-    assert SCHEMA.is_file() and UPGRADE.is_file()
+    assert SCHEMA.is_file()
 
 
 def test_nine_tables_and_received_at_hypertable(ddl: str) -> None:
@@ -124,17 +121,14 @@ def test_raw_creator_and_immutable_receipt_are_declared(ddl: str) -> None:
     for field in ("raw_payload", "received_at", "ingest_source", "correlation_scope", "source_metadata"):
         assert f"NEW.{field} IS DISTINCT FROM OLD.{field}" in ddl
     assert "processing_metadata JSONB NOT NULL" in ddl
-    assert "(source_metadata->>'migration'='n42-storage-v2') IS TRUE" in ddl
-    source_verify = SOURCE_VERIFY.read_text(encoding="utf-8")
-    assert "'{\"migration\":null}'::jsonb" in source_verify
-    assert "'{}'::jsonb" in source_verify
-    assert "unknown source accepted without exact migration marker" in source_verify
+    assert "ingest_source IN ('udp','api','file')" in ddl
+    assert "ingest_source='unknown'" not in ddl
 
 
 def test_evidence_and_checkpoint_use_composite_locator(ddl: str) -> None:
-    assert "FOREIGN KEY(event_id,event_received_at)" in ddl
+    assert "FOREIGN KEY(event_id,event_received_at,correlation_scope)" in ddl
     assert "FOREIGN KEY(alert_id,event_received_at)" in ddl
-    assert "FOREIGN KEY(last_event_id,last_event_received_at)" in ddl
+    assert "FOREIGN KEY(last_event_id,last_event_received_at,correlation_scope)" in ddl
     assert "REFERENCES public.alerts(id) ON DELETE RESTRICT" in ddl
     assert "invalidation_reason TEXT" in ddl
     assert "row_version BIGINT NOT NULL" in ddl
@@ -144,20 +138,6 @@ def test_no_retention_job_in_bootstrap(ddl: str) -> None:
     active = "\n".join(line for line in ddl.splitlines() if not line.lstrip().startswith("--"))
     assert "add_retention_policy" not in active
     assert "add_compression_policy" not in active
-
-
-def test_upgrade_quarantines_legacy_fallback() -> None:
-    upgrade = UPGRADE.read_text(encoding="utf-8")
-    verify = UPGRADE_VERIFY.read_text(encoding="utf-8")
-    assert "COALESCE(normalization_status,'success')" not in upgrade
-    assert "unclassified legacy normalization: reconcile before upgrade" in upgrade
-    assert "WHEN parse_status='fallback' THEN NULL" in upgrade
-    assert "WHEN parse_status='fallback' THEN 'partial'" in upgrade
-    assert "WHEN parse_status='fallback' AND correlation_status='pending' THEN 'skipped'" in upgrade
-    assert "fallback entered the worker queue" in verify
-    assert "SELECT e.raw_payload,e.received_at,'unknown'" in upgrade
-    assert "(source_metadata->>'migration'='n42-storage-v2') IS TRUE" in upgrade
-    assert "reconstructed raw source was invented" in verify
 
 
 def test_raw_first_and_confirmed_reuse(db: sqlite3.Connection) -> None:
