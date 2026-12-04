@@ -22,12 +22,15 @@ except ImportError:  # Python 3.13 removed telnetlib; the QA image uses Python 3
 
 INTERFACE = "GigabitEthernet0/0/0/0"
 SHOW_INTERFACE = "show interfaces " + INTERFACE
-BGP_ACTIONS = {"bgp_check", "bgp_cycle", "bgp_recover"}
-SUPPORTED_ACTIONS = {"check", "cycle", "recover"} | BGP_ACTIONS
 CYCLE_ACTIONS = {"cycle", "bgp_cycle"}
+DOWN_ACTIONS = {"port_down", "bgp_down"}
+UP_ACTIONS = {"port_up", "bgp_up"}
+OUTPUT_ACTIONS = CYCLE_ACTIONS | DOWN_ACTIONS | UP_ACTIONS
 OUTPUT_CHANNELS = ("udp", "rest", "file")
 CHECK_ACTIONS = {"check", "bgp_check"}
 RECOVERY_ACTIONS = {"recover", "bgp_recover"}
+SUPPORTED_ACTIONS = OUTPUT_ACTIONS | CHECK_ACTIONS | RECOVERY_ACTIONS
+BGP_ACTIONS = {action for action in SUPPORTED_ACTIONS if action.startswith("bgp_")}
 PROMPT = re.compile(rb"(?:^|[\r\n])RP/[A-Za-z0-9/]+:[\w.-]+(?:\(config[^\r\n)]*\))?#\s*$")
 LOGIN_PROMPTS = [
     PROMPT,
@@ -427,11 +430,11 @@ class ControlJobs:
             raise ValueError("Thao tác không hợp lệ")
         if type(hold) is not int or not 1 <= hold <= 30:
             raise ValueError("Thời gian giữ gián đoạn phải từ 1 đến 30 giây")
-        if channel not in OUTPUT_CHANNELS or (channel != "udp" and action not in CYCLE_ACTIONS):
+        if channel not in OUTPUT_CHANNELS or (channel != "udp" and action not in OUTPUT_ACTIONS):
             raise ValueError("Kênh đầu ra không hợp lệ cho thao tác đã chọn")
         destination_fields = body.keys() & {"rest_url", "udp_host", "udp_port"}
         if destination_fields and (
-            action not in CYCLE_ACTIONS
+            action not in OUTPUT_ACTIONS
             or (channel, destination_fields) not in (("rest", {"rest_url"}), ("udp", {"udp_host", "udp_port"}))
             or any(body[key] is None for key in destination_fields)
         ):
@@ -547,6 +550,9 @@ class ControlJobs:
     def perform(self, record, config, stack, output_config):
         action = record["action"]
         bgp = record.get("bgp")
+        cycle = action in CYCLE_ACTIONS
+        manual_down = action in DOWN_ACTIONS
+        manual_up = action in UP_ACTIONS
         captured = None
         self.write(record, status="running")
         self.event(record, "Đang kết nối Cisco IOS XR")
@@ -557,9 +563,17 @@ class ControlJobs:
             with self.factory(config) as console:
                 before = console.bgp_state(bgp) if bgp else console.state()
                 self.write(record, before=before)
-                if action in CYCLE_ACTIONS:
+                if action in OUTPUT_ACTIONS:
                     expected = {"session": "established"} if bgp else {"admin": "up", "protocol": "up"}
-                    if before != expected:
+                    target_state = "Established" if bgp else "up/up"
+                    if (manual_up and before == expected) or (
+                        manual_down and not bgp and before["admin"] == "administratively down"
+                    ):
+                        state = target_state if manual_up else "admin-down"
+                        self.write(record, after=before, status="completed")
+                        self.event(record, f"Thiết bị đã ở trạng thái {state}")
+                        return
+                    if not manual_up and before != expected:
                         raise DeviceError(
                             "Peer BGP phải Established trước khi chạy" if bgp else "Cổng phải up/up trước khi chạy"
                         )
@@ -576,37 +590,74 @@ class ControlJobs:
                         self.write(record, status="stopped")
                         return
                     self.write(record, touched=True)
-                    if bgp:
-                        self.event(record, "Đang tạm dừng peer BGP thử nghiệm")
-                        console.configure_bgp(bgp, True)
-                        self.write(record, down=console.verify_bgp(bgp, down=True))
-                        self.event(record, "Phiên BGP đã xuống, đang chờ khôi phục")
+                    if manual_up:
+                        self.event(record, "Đang bật lại peer BGP" if bgp else "Đang bật lại cổng nội bộ")
+                        if bgp:
+                            console.configure_bgp(bgp, False)
+                            after = console.verify_bgp(bgp)
+                        else:
+                            console.configure(False)
+                            after = console.verify()
+                        self.write(record, after=after, device_restored=True)
                     else:
-                        self.event(record, "Đang shutdown cổng nội bộ")
-                        console.configure(True)
-                        self.write(record, down=console.verify(down=True))
-                        self.event(record, "Cổng admin-down; đang chờ khôi phục")
-                    self.stop.wait(record["hold_seconds"])
-            if record["touched"]:
+                        if bgp:
+                            self.event(record, "Đang tạm dừng peer BGP thử nghiệm")
+                            console.configure_bgp(bgp, True)
+                            down = console.verify_bgp(bgp, down=True)
+                        else:
+                            self.event(record, "Đang shutdown cổng nội bộ")
+                            console.configure(True)
+                            down = console.verify(down=True)
+                        self.write(record, **({"down": down} if cycle else {"after": down}))
+                        if cycle:
+                            self.event(
+                                record,
+                                (
+                                    "Phiên BGP đã xuống, đang chờ khôi phục"
+                                    if bgp
+                                    else "Cổng admin-down; đang chờ khôi phục"
+                                ),
+                            )
+                            self.stop.wait(record["hold_seconds"])
+            if cycle and record["touched"]:
                 self.restore(record, config)
-            else:
+            elif action in CHECK_ACTIONS:
                 self.write(record, after=before)
 
+        state_message = "Đã kiểm tra thiết bị"
+        expected_logs = ("down", "up")
+        if manual_down:
+            state_message = "Đã tạm dừng peer BGP" if bgp else "Cổng đang admin-down"
+            expected_logs = ("down",)
+        elif manual_up:
+            state_message = "Peer BGP đã Established" if bgp else "Cổng đã up/up"
+            expected_logs = ("up",)
         if captured:
-            self.finish_output(record, *captured)
+            result = self.finish_output(
+                record, *captured, "Đã khôi phục thiết bị" if cycle else state_message, expected_logs
+            )
         else:
-            self.write(record, status="stopped" if self.stop.is_set() else "completed")
-            self.event(record, "Đã kiểm tra thiết bị; BE1 chưa được đối soát")
+            phase = f"{state_message}; BE1 chưa được đối soát"
+            self.event(record, phase)
+            result = {"status": "completed", "phase": phase}
+        with self.lock:
+            if not (manual_down and self.stop.is_set()):
+                if self.stop.is_set() and result["status"] == "completed":
+                    result["status"] = "stopped"
+                self.write(record, **result)
+                return
+        self.restore(record, config)
+        result.update(status="stopped", phase="Đã dừng thao tác và khôi phục thiết bị")
+        self.write(record, **result)
 
-    def finish_output(self, record, capture, transport):
-        self.event(record, "Đã khôi phục thiết bị; đang hoàn tất thu syslog")
+    def finish_output(self, record, capture, transport, state_message, expected_logs):
+        self.event(record, f"{state_message}; đang hoàn tất thu syslog")
         self.stop.wait(TAIL_SECONDS)
         capture.finish()
         try:
-            result = deliver(capture, transport, self.root / (record["run_id"] + ".log"), self.stop)
+            result = deliver(capture, transport, self.root / (record["run_id"] + ".log"), self.stop, expected_logs)
         except OSError:
-            self.write(record, status="failed", phase="Đã khôi phục thiết bị; không ghi được file syslog")
-            return
+            return {"status": "failed", "phase": f"{state_message}; không ghi được file syslog"}
         if record["channel"] == "udp":
             result["unsent"] = result["captured"] - result["sent"] - result["failed"]
             delivered = result["sent"] == result["captured"]
@@ -619,15 +670,11 @@ class ControlJobs:
             delivered = result["file_ready"]
             be1 = "File chưa được nhập vào BE1"
         complete = delivered and result["complete"]
-        phase = (
-            "Đã khôi phục thiết bị và hoàn tất đầu ra syslog"
-            if complete
-            else "Đã khôi phục thiết bị; đầu ra syslog chưa đủ"
-        )
+        phase = f"{state_message} và hoàn tất đầu ra syslog" if complete else f"{state_message}; đầu ra syslog chưa đủ"
         status = "completed" if complete else "failed"
         if self.stop.is_set():
             status = "stopped"
-        self.write(record, output=result, be1=be1, status=status, phase=phase)
+        return {"output": result, "be1": be1, "status": status, "phase": phase}
 
     def log_file(self, run_id):
         with self.lock:
@@ -670,6 +717,6 @@ class ControlJobs:
             if not self.worker or not self.worker.is_alive():
                 raise ValueError("Không có lần chạy đang hoạt động")
             active = self.history()
-            if not active or active[0]["run_id"] != run_id:
+            if not active or active[0]["run_id"] != run_id or active[0]["status"] in TERMINAL:
                 raise ValueError("Không đúng lần chạy đang hoạt động")
             self.stop.set()

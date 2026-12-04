@@ -110,6 +110,20 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(self.finish()["status"], "failed")
         self.assertEqual(self.device.commands, [])
 
+    def test_manual_port_actions_keep_the_result_and_skip_duplicate_commands(self):
+        for action, down, commands in (
+            ("port_down", True, [True]),
+            ("port_down", True, [True]),
+            ("port_up", False, [True, False]),
+            ("port_up", False, [True, False]),
+        ):
+            with self.subTest(action=action, commands=commands):
+                self.start(action)
+                run = self.finish()
+                self.assertEqual(run["status"], "completed")
+                self.assertEqual(self.device.down, down)
+                self.assertEqual(self.device.commands, commands)
+
     def setup_output_relay(self, runs=1):
         relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         relay.bind(("127.0.0.1", 0))
@@ -222,6 +236,34 @@ class ControlTest(unittest.TestCase):
             self.assertEqual(response.read().decode().splitlines(), expected[4:])
         with urlopen(f"{base}/runs/{second['run_id']}/syslog.log", timeout=2) as response:
             self.assertEqual(response.read().decode().splitlines(), expected[2:4])
+
+    @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
+    @patch.dict(os.environ, {"QA_CONTROL_BGP_PEER": "10.10.0.2", "QA_CONTROL_BGP_AS": "65001"})
+    def test_manual_actions_capture_one_direction_and_append_to_file_group(self):
+        expected = self.setup_output_relay(runs=4)
+        group = "new"
+        for action, down in (("port_down", True), ("port_up", False), ("bgp_down", True), ("bgp_up", False)):
+            with self.subTest(action=action):
+                run = self.jobs.start({"action": action, "channel": "file", "file_group": group, "acknowledged": True})
+                group = run["file_group"]
+                result = self.finish()
+                self.assertEqual(result["status"], "completed")
+                self.assertTrue(result["output"]["complete"])
+                self.assertEqual(result["output"]["captured"], 1)
+                self.assertEqual(self.device.down, down)
+                self.assertEqual(self.jobs.log_file(run["run_id"]).decode().splitlines(), expected[-1:])
+        self.assertEqual(self.device.commands, [True, False, True, False])
+        self.assertEqual(self.jobs.grouped_log(group).decode().splitlines(), expected)
+
+    def test_stopping_manual_down_during_capture_restores_port(self):
+        self.setup_output_relay()
+        run = self.jobs.start({"action": "port_down", "channel": "file", "acknowledged": True})
+        self.assertTrue(self.device.signal.wait(5))
+        self.jobs.cancel(run["run_id"])
+        result = self.finish()
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(self.device.commands, [True, False])
+        self.assertEqual(result["after"], {"admin": "up", "protocol": "up"})
 
     @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
     def test_rest_posts_original_lines_to_be1_after_restoring_device(self):

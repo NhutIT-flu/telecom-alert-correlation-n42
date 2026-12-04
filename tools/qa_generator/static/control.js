@@ -4,9 +4,13 @@ const el = id => document.getElementById(id);
 const terminal = new Set(["completed", "stopped", "failed", "restore_required"]);
 const actions = {
   check: {title: "Kiểm tra cổng", hint: "Kiểm tra kết nối console và trạng thái cổng."},
-  cycle: {title: "Chạy KB-01", cycle: true, changes: true, hint: "Cổng phải up/up. Đóng console thủ công trước khi chạy."},
+  cycle: {title: "Chạy KB-01", cycle: true, output: true, changes: true, hint: "Cổng phải up/up. Đóng console thủ công trước khi chạy."},
+  port_down: {title: "KB-01 · Tắt cổng", output: true, changes: true, hint: "Cổng giữ trạng thái admin-down đến khi bạn chọn Bật cổng."},
+  port_up: {title: "KB-01 · Bật cổng", output: true, changes: true, hint: "Bật lại cổng và xác nhận trạng thái up/up."},
   bgp_check: {title: "Kiểm tra peer BGP", hint: "Kiểm tra peer trước khi chạy KB-05."},
-  bgp_cycle: {title: "Chạy KB-05", cycle: true, changes: true, hint: "Peer phải Established. Đóng console thủ công trước khi chạy."},
+  bgp_cycle: {title: "Chạy KB-05", cycle: true, output: true, changes: true, hint: "Peer phải Established. Đóng console thủ công trước khi chạy."},
+  bgp_down: {title: "KB-05 · Tạm dừng peer BGP", output: true, changes: true, hint: "Peer phải Established và sẽ giữ trạng thái tạm dừng đến khi bạn bật lại."},
+  bgp_up: {title: "KB-05 · Bật lại peer BGP", output: true, changes: true, hint: "Bật lại peer BGP và chờ phiên về Established."},
   recover: {title: "Khôi phục cổng", changes: true, hint: "Bật lại cổng KB-01 và kiểm tra up/up."},
   bgp_recover: {title: "Khôi phục peer BGP", changes: true, hint: "Bật lại peer KB-05 và kiểm tra Established."},
 };
@@ -127,11 +131,11 @@ function updateControls() {
     if (option.textContent !== label) option.textContent = label;
   }
   if (channel.selectedOptions[0]?.disabled) channel.value = "udp";
-  el("channel-field").hidden = !action?.cycle;
-  el("channel-help").hidden = !action?.cycle;
-  channel.disabled = blocked || !action?.cycle;
-  const udpOptions = Boolean(action?.cycle && channel.value === "udp");
-  const restOptions = Boolean(action?.cycle && channel.value === "rest");
+  el("channel-field").hidden = !action?.output;
+  el("channel-help").hidden = !action?.output;
+  channel.disabled = blocked || !action?.output;
+  const udpOptions = Boolean(action?.output && channel.value === "udp");
+  const restOptions = Boolean(action?.output && channel.value === "rest");
   const rest = catalog?.outputs?.rest;
   el("udp-destination").hidden = !udpOptions;
   el("udp-host").disabled = blocked || !udpOptions;
@@ -144,7 +148,7 @@ function updateControls() {
     : restOptions
       ? (rest?.reason || "Nhập URL BE1 được phép hoặc để trống để dùng URL đã cấu hình.")
       : "Web thu syslog qua relay để tạo file tải xuống.");
-  const fileOptions = Boolean(action?.cycle && channel.value === "file");
+  const fileOptions = Boolean(action?.output && channel.value === "file");
   const grouping = fileOptions && el("file-mode").value === "group";
   el("file-options").hidden = !fileOptions;
   el("file-mode").disabled = blocked || !fileOptions;
@@ -214,7 +218,9 @@ function renderRun(run) {
   if (output && run.channel === "udp") {
     details.push(`Đã gửi ${output.sent}`, `Lỗi ${output.failed}`, `Chưa gửi ${output.unsent}`);
   }
-  if (output && !output.complete) details.push("Chưa xác nhận đủ log xuống/lên");
+  if (output && !output.complete) details.push(actions[run.action]?.cycle
+    ? "Chưa xác nhận đủ log xuống/lên"
+    : "Chưa xác nhận đủ syslog cho thao tác");
   setText("output-state", details.join(" · "));
   el("output-state").hidden = !output;
   const download = el("download-syslog");
@@ -377,15 +383,15 @@ el("control-form").addEventListener("submit", async event => {
   const config = actions[action];
   const channel = el("channel").value;
   const destination = {};
-  if (config.cycle && channel === "udp") {
+  if (config.output && channel === "udp") {
     const host = el("udp-host").value.trim();
     const port = el("udp-port").value;
     if (port && !host) return message("Điền IP BE1 cho cổng UDP đã nhập.", true);
     if (host) Object.assign(destination, {udp_host: host, udp_port: Number(port || "5514")});
-  } else if (config.cycle && channel === "rest") {
+  } else if (config.output && channel === "rest") {
     destination.rest_url = el("rest-url").value.trim() || catalog.outputs.rest.default_url;
   }
-  const grouping = config.cycle && channel === "file" && el("file-mode").value === "group";
+  const grouping = config.output && channel === "file" && el("file-mode").value === "group";
   const acknowledged = config.changes && el("ack").checked;
   if (config.changes && !acknowledged) return message("Cần xác nhận quyền thao tác trên lab.", true);
   starting = true;
@@ -394,7 +400,7 @@ el("control-form").addEventListener("submit", async event => {
   try {
     const run = await request("/api/control/runs", {
       action, hold_seconds: config.cycle ? Number(el("hold").value) : 10, acknowledged: Boolean(acknowledged),
-      ...(config.cycle ? {channel} : {}),
+      ...(config.output ? {channel} : {}),
       ...destination,
       ...(grouping ? {file_group: fileGroup || "new"} : {}),
     });

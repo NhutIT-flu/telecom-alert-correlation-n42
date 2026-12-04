@@ -186,14 +186,14 @@ def capture_output(settings, target, bgp):
             transport.close()
 
 
-def deliver(capture, transport, file_path, cancelled):
+def deliver(capture, transport, file_path, cancelled, expected_logs):
     messages = list(capture.messages)
     result = {
         "captured": len(messages),
         "accepted": 0,
         "failed": 0,
         "unknown": 0,
-        "complete": {"down", "up"}.issubset(state for state, _ in capture.messages.values())
+        "complete": set(expected_logs).issubset(state for state, _ in capture.messages.values())
         and not capture.error
         and not capture.overflow,
         "file_ready": False,

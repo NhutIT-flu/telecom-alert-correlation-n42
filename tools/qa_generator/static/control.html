@@ -54,8 +54,12 @@
           <select id="action" aria-describedby="action-help">
             <option value="check">Kiểm tra cổng · chỉ đọc</option>
             <option value="cycle">KB-01 · Một chu kỳ tắt/bật cổng</option>
+            <option value="port_down">KB-01 · Tắt cổng</option>
+            <option value="port_up">KB-01 · Bật cổng</option>
             <option value="bgp_check" disabled>KB-05 · Kiểm tra peer BGP · chỉ đọc</option>
             <option value="bgp_cycle" disabled>KB-05 · Tạm dừng và khôi phục peer BGP</option>
+            <option value="bgp_down" disabled>KB-05 · Tạm dừng peer BGP</option>
+            <option value="bgp_up" disabled>KB-05 · Bật lại peer BGP</option>
             <optgroup label="Khôi phục thiết bị">
               <option value="recover">Khôi phục cổng về up/up</option>
               <option value="bgp_recover" hidden disabled>Khôi phục peer BGP về Established</option>
