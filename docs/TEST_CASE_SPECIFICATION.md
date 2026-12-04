@@ -491,6 +491,7 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Dữ liệu kiểm thử:** Bơm 5 event tại các mốc $t = 0s, 15s, 30s, 45s, 60s$ (Event 5 đúng mốc 60.000s).
 - **Kết quả mong đợi:**
   - **Tạo Incident thành công** (Quy ước biên thời gian inclusive $\le 60s$).
+  - Fixture `KB01-W60` có một quan sát `UP` làm baseline trước giây 0. `UP → DOWN` tại giây 0 là lần chuyển đầu. Tạo đúng một incident khi lần chuyển thứ 5 đến ở giây 60.
 
 #### TC-COR-005: Khác cổng mạng (Interface) trên cùng một thiết bị
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
@@ -514,6 +515,7 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Kết quả mong đợi:**
   - Chỉ duy nhất **1 bản ghi Incident** được tạo ra (không sinh 4 incident trùng).
   - Trường `event_count` trong Incident cập nhật tăng dần từ 5 lên 20.
+  - Biến thể `KB01-W60-CONTINUE`: khi incident còn hoạt động, nối các lần chuyển sau giây 60 vào cùng ID. Kiểm tổng số incident vẫn là một ngay cả khi số chuyển trong cửa sổ giảm dưới 5 rồi đạt lại ngưỡng.
 
 #### TC-COR-008: Phát hiện bão cảnh báo SYN Flood từ Firewall (KB-03)
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)
@@ -1006,7 +1008,8 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 #### TC-REP-001: Replay cùng scenario/seed cho kết quả tái lập
 - **Mã Jira:** `N42-11`, `N42-54`
 - **Requirement:** FR-13.
-- **Trạng thái:** `BLOCKED` — replay harness, ID strategy và schema report chưa được triển khai/chốt.
+- **Trạng thái:** KB-01/02 đã đối chiếu payload, thứ tự và kết quả parser qua hai lượt local. Tích hợp tương quan vẫn `NOT RUN`.
+- **Bằng chứng chuẩn bị QA:** [N42-12, bảng theo ca và báo cáo local](N42-12_REPLAY.md#kết-quả-local-và-truy-vết-từng-ca).
 - **Tiền điều kiện:** scenario version, seed, fixture hash, rule version và expected labels đã đóng băng.
 - **Các bước:** chạy cùng scenario/seed hai lần trên cùng commit/config; lưu input/output IDs, thứ tự phát, expected labels và correlation result.
 - **Kết quả mong đợi:** payload/order và outcome theo deterministic contract giống nhau; mọi sai khác được ghi nhận. Không so sánh timestamp wall-clock hoặc UUID random trừ khi contract quy định chúng deterministic.

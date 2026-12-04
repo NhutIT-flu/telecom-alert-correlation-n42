@@ -21,10 +21,12 @@ Xác nhận chuỗi thay đổi trạng thái của cùng thiết bị/giao di�
 Dùng rule version đã được duyệt, có `threshold_count=5`, `window_seconds=60` theo AC. Xóa dữ liệu thử hoặc dùng `run_id` riêng; đồng hồ và múi giờ được ghi nhận.
 
 ## Dữ liệu đầu vào
-Seed cố định `KB-01-v1`; thiết bị giả lập `10.10.1.10`, interface `Gi0/1`. Gửi 5 event UP/DOWN xen kẽ tại T+0, 10, 20, 30, 40 giây. Biến thể biên: chỉ 4 event; biến thể ngoài cửa sổ: event thứ 5 tại T+61 giây.
+Xem [fixture và đối soát N42-12](../N42-12_REPLAY.md). Ca cơ bản dùng một quan sát `UP` ở T−1 giây làm trạng thái ban đầu, rồi gửi 5 quan sát đổi trạng thái tại T+0, 10, 20, 30, 40 giây. Bộ fixture có biến thể 4/5/6 lần chuyển và lần chuyển thứ 5 tại T+59/60/61 giây.
 
 ## Kết quả mong đợi
-Chuỗi 5 event trong cửa sổ tạo đúng một incident, liên kết đủ 5 event IDs và lưu rule version/evidence. Bốn event không tạo incident; event ở giây 61 không bị gộp vào cửa sổ đã hết hạn.
+Kỳ vọng QA cho N42-12: lần `UP → DOWN` đầu tiên sau baseline là lần chuyển số 1. Đủ 5 lần trong `[T−60, T]` tạo đúng một incident, kể cả ở mốc đúng 60 giây. Đối soát 5 event gây chuyển trạng thái và ghi riêng ID của quan sát làm baseline. Bốn lần chuyển chưa đạt ngưỡng. Nếu chưa mở cảnh báo và lần thứ 5 đến ở giây 61, lần chuyển tại giây 0 đã ra khỏi cửa sổ.
+
+Nếu cảnh báo còn hoạt động, các lần chuyển tiếp diễn sau 60 giây được nối vào cùng incident ID. Ca `KB01-W60-CONTINUE` đối soát cả thời điểm số lần chuyển giảm dưới 5 rồi đạt lại ngưỡng.
 
 ## Thực hiện và evidence
 Replay theo seed; lưu rule/config hash, sent/accepted/persisted IDs, incident ID, matched event IDs, timestamps và log. Ghi PASS chỉ khi có run record gắn commit/môi trường.
