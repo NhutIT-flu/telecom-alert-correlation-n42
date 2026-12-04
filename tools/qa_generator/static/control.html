@@ -12,7 +12,7 @@
     <div id="backend-notice" class="message error" role="status" hidden></div>
     <div id="notice" class="message" role="status" aria-live="polite">Đang kiểm tra backend…</div>
     <div class="workbench">
-      <form id="control-form" class="configuration">
+      <div class="configuration">
         <h2>Thiết bị và thao tác</h2>
         <label for="vendor-select" class="control-vendor">Hãng
           <select id="vendor-select" aria-describedby="vendor-unavailable">
@@ -22,6 +22,27 @@
           </select>
         </label>
         <p id="vendor-unavailable" class="availability" role="status" hidden></p>
+        <form id="connection-form" method="post">
+          <h3>Kết nối router</h3>
+          <label for="console-host">IPv4 máy chủ PNETLab
+            <input id="console-host" inputmode="decimal" maxlength="15" required>
+          </label>
+          <label for="console-port">Cổng console
+            <input id="console-port" type="number" min="1" max="65535" required>
+          </label>
+          <label for="console-username">Tên đăng nhập console
+            <input id="console-username" value="cisco" autocomplete="username" maxlength="128" required>
+          </label>
+          <label for="console-password">Mật khẩu console
+            <input id="console-password" type="password" autocomplete="off" maxlength="256" required>
+          </label>
+          <div class="action-bar">
+            <button id="connect-router" class="button" type="submit" disabled>Kết nối router</button>
+            <button id="disconnect-router" class="button" type="button" hidden>Ngắt kết nối</button>
+          </div>
+          <p id="connection-status" class="help-text" role="status" hidden></p>
+        </form>
+        <form id="control-form">
         <fieldset id="vendor-controls" aria-label="Thao tác cho hãng đã chọn">
         <dl class="control-device">
           <div id="platform-field" class="wide" hidden><dt>Thiết bị và nền tảng</dt><dd id="platform"></dd></div>
@@ -33,8 +54,8 @@
           <select id="action" aria-describedby="action-help">
             <option value="check">Kiểm tra cổng · chỉ đọc</option>
             <option value="cycle">KB-01 · Một chu kỳ tắt/bật cổng</option>
-            <option value="bgp_check" hidden disabled>KB-05 · Kiểm tra peer BGP · chỉ đọc</option>
-            <option value="bgp_cycle" hidden disabled>KB-05 · Tạm dừng và khôi phục peer BGP</option>
+            <option value="bgp_check" disabled>KB-05 · Kiểm tra peer BGP · chỉ đọc</option>
+            <option value="bgp_cycle" disabled>KB-05 · Tạm dừng và khôi phục peer BGP</option>
             <optgroup label="Khôi phục thiết bị">
               <option value="recover">Khôi phục cổng về up/up</option>
               <option value="bgp_recover" hidden disabled>Khôi phục peer BGP về Established</option>
@@ -42,7 +63,7 @@
           </select>
         </label>
         <p id="action-help" class="help-text"></p>
-        <p id="bgp-help" class="help-text" hidden>Để bật KB-05, chạy lại launcher với IP peer và AS cục bộ của XRv.</p>
+        <p id="bgp-help" class="help-text" hidden>Để bật KB-05, khai báo QA_CONTROL_BGP_PEER và QA_CONTROL_BGP_AS trong .env của Docker Compose.</p>
         <label id="channel-field" class="control-vendor" for="channel" hidden>Kênh đầu ra
           <select id="channel" aria-describedby="channel-help">
             <option value="udp">UDP · Syslog trực tiếp</option>
@@ -51,11 +72,22 @@
           </select>
         </label>
         <p id="channel-help" class="help-text" hidden></p>
+        <div id="udp-destination" class="form-grid" hidden>
+          <label for="udp-host">IP BE1 (UDP)
+            <input id="udp-host" inputmode="decimal" maxlength="15">
+          </label>
+          <label for="udp-port">Cổng UDP BE1
+            <input id="udp-port" type="number" min="1" max="65535" placeholder="5514">
+          </label>
+        </div>
+        <label id="rest-destination" for="rest-url" hidden>URL ingest của BE1
+          <input id="rest-url" type="url" maxlength="2048" placeholder="http://192.0.2.10:8080/api/v1/events/ingest">
+        </label>
         <div id="file-options" hidden>
           <label for="file-mode">Cách lưu file
             <select id="file-mode">
               <option value="separate">Mỗi lượt một file</option>
-              <option value="group">Gom các lượt vào một file</option>
+              <option value="group">Gom nhiều kịch bản vào một file</option>
             </select>
           </label>
           <button id="new-file-group" class="button" type="button" hidden>Bắt đầu nhóm mới</button>
@@ -65,7 +97,8 @@
         <label id="ack-field" class="control-consent" hidden><input id="ack" type="checkbox" disabled> Tôi được phép thực hiện thao tác này và đã phối hợp với người dùng chung lab.</label>
         <div class="action-bar"><button id="start" class="button primary" type="submit" disabled>Kiểm tra cổng</button></div>
         </fieldset>
-      </form>
+        </form>
+      </div>
       <div id="control-results" class="inspection">
         <section class="preview-section" aria-labelledby="result-heading">
           <div class="section-heading"><h2 id="result-heading">Kết quả điều khiển</h2><span id="status" class="status-label" role="status">Chưa chạy</span></div>

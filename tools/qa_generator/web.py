@@ -106,6 +106,12 @@ def handler_for(jobs):
         def log_message(self, *_):
             pass
 
+        def console_connection_id(self):
+            connection_id = self.headers.get("X-N42-Console")
+            if connection_id is not None and not re.fullmatch(r"none|[a-f0-9]{32}", connection_id):
+                raise ValueError("Mã kết nối console không hợp lệ")
+            return connection_id
+
         def reply(self, status, value, content_type="application/json; charset=utf-8", attachment=None):
             payload = (
                 json.dumps(value, ensure_ascii=False).encode("utf-8") if isinstance(value, (dict, list)) else value
@@ -127,7 +133,7 @@ def handler_for(jobs):
                 if path == "/health":
                     self.reply(200, {"status": "ok"})
                 elif path == "/api/control/catalog":
-                    self.reply(200, control.catalog())
+                    self.reply(200, control.catalog(self.console_connection_id()))
                 elif path == "/api/control/runs":
                     self.reply(200, control.history())
                 elif match := re.fullmatch(r"/api/control/runs/([a-f0-9]{32})/syslog\.log", path):
@@ -180,8 +186,14 @@ def handler_for(jobs):
 
         def do_POST(self):  # noqa: N802
             origin = self.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+            host = self.headers.get("Host", "")
+            if origin and urlsplit(origin).netloc != host:
                 self.reply(403, {"error": "Chỉ nhận thao tác cùng nguồn"})
+                return
+            if self.path in ("/api/control/connect", "/api/control/disconnect") and not re.fullmatch(
+                r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?", host, re.IGNORECASE
+            ):
+                self.reply(403, {"error": "Mở web bằng địa chỉ localhost hoặc qua SSH tunnel"})
                 return
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 self.reply(415, {"error": "Cần application/json"})
@@ -193,8 +205,13 @@ def handler_for(jobs):
                 body = json.loads(self.rfile.read(size))
                 if not isinstance(body, dict):
                     raise ValueError("Request phải là JSON object")
-                if self.path == "/api/control/runs":
-                    self.reply(202, control.start(body))
+                if self.path == "/api/control/connect":
+                    self.reply(200, control.connect(body, self.console_connection_id()))
+                elif self.path == "/api/control/disconnect":
+                    control.disconnect(self.console_connection_id())
+                    self.reply(200, {"status": "disconnected"})
+                elif self.path == "/api/control/runs":
+                    self.reply(202, control.start(body, self.console_connection_id()))
                 elif match := re.fullmatch(r"/api/control/runs/([a-f0-9]{32})/stop", self.path):
                     control.cancel(match[1])
                     self.reply(200, {"status": "stopping"})

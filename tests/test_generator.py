@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """N42-11 engine, CLI, outputs and local QA API regressions using test-only templates."""
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import io
@@ -363,8 +363,6 @@ class GeneratorTests(unittest.TestCase):
                     ),
                     1,
                 )
-        with redirect_stderr(io.StringIO()):
-            self.assertEqual(main([]), 2)
         self.assertEqual(signal.getsignal(signal.SIGINT), previous)
         result = subprocess.run(
             [sys.executable, "-X", "utf8", "tools/generator.py", "--catalog"],
@@ -374,7 +372,82 @@ class GeneratorTests(unittest.TestCase):
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["version"], "N42-11-v2")
+        cli_catalog = json.loads(result.stdout)
+        self.assertEqual(cli_catalog["version"], "N42-11-v2")
+        self.assertEqual(cli_catalog["baseline_vendors"], ["cisco", "huawei", "mixed"])
+        xr = next(profile for profile in cli_catalog["platforms"] if profile["id"] == "ios-xr")
+        self.assertEqual({case["id"] for case in xr["scenarios"] if case["ready"]}, {"kb01", "kb05", "kb08"})
+
+    def test_cli_default_sends_one_datagram_to_udp_receiver(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            receiver.bind(("127.0.0.1", 0))
+            receiver.settimeout(2)
+            result = subprocess.run(
+                [sys.executable, "tools/generator.py", "--count", "1", "--port", str(receiver.getsockname()[1])],
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(receiver.recv(4096).startswith(b"<"))
+
+    def test_cli_mixed_produces_the_baseline_vendors_with_a_repeatable_seed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / fname for fname in ("run-a.log", "run-b.log"))
+            args = ["--mode", "file", "--vendor", "mixed", "--count", "24", "--seed", "42"]
+            for path in (first, second):
+                result = subprocess.run(
+                    [sys.executable, "tools/generator.py", *args, "--file-path", str(path)],
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            payload = first.read_text(encoding="utf-8")
+            self.assertEqual(payload, second.read_text(encoding="utf-8"))
+            self.assertEqual(len(payload.splitlines()), 24)
+            hostnames = [line.split()[3] for line in payload.splitlines()]
+            self.assertTrue(any(host.startswith(("RTR-", "SW-")) for host in hostnames))
+            self.assertTrue(any(host.startswith("HW-") for host in hostnames))
+            self.assertTrue(all(host.startswith(("RTR-", "SW-", "HW-")) for host in hostnames))
+
+    def test_cli_rejects_fortinet(self):
+        result = subprocess.run(
+            [sys.executable, "tools/generator.py", "--vendor", "fortinet", "--count", "1"],
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 2)
+
+    def test_cli_xr_formats_samples_without_enabling_shared_web_templates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for scenario, variant, markers in (
+                ("kb01", "standard", ["Up", "Down", "Up", "Down", "Up", "Down", "Up"]),
+                ("kb05", "below", ["00:00:00.000", "00:00:29.000"]),
+                ("kb05", "standard", ["00:00:00.000", "00:00:31.000"]),
+            ):
+                path = Path(directory) / f"{scenario}-{variant}.log"
+                command = [
+                    sys.executable,
+                    "tools/generator.py",
+                    "--vendor",
+                    "cisco",
+                    "--platform",
+                    "ios-xr",
+                    "--scenario",
+                    scenario,
+                    "--variant",
+                    variant,
+                    "--file-path",
+                    str(path),
+                ]
+                result = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = path.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(lines), len(markers))
+                for index, (line, marker) in enumerate(zip(lines, markers), 1):
+                    self.assertIn(f">{index}: qa-xr-01 RP/0/0/CPU0:", line)
+                    self.assertIn(marker, line)
+                    self.assertIn("PKT_INFRA-LINK-3-UPDOWN" if scenario == "kb01" else "ROUTING-BGP-5-ADJCHANGE", line)
+        self.assertFalse(next(profile for profile in catalog()["platforms"] if profile["id"] == "ios-xr")["ready"])
 
     def test_cli_help_works_in_windows_non_utf8_terminal(self):
         result = subprocess.run(

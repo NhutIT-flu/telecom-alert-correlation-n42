@@ -15,8 +15,7 @@ const labels = {
   stopped: "Đã dừng", failed: "Có lỗi", restore_required: "Cần khôi phục",
 };
 const channelLabels = {udp: "UDP", rest: "REST API", file: "File"};
-const fileGroups = new Map();
-
+let fileGroup = null;
 let catalog = null;
 let records = [];
 let liveRun = null;
@@ -29,11 +28,18 @@ let polling = false;
 let connected = false;
 let backendError = "";
 let revision = 0;
+let connectionId = null;
+let changingConnection = false;
 
 async function request(path, body) {
-  const options = body === undefined ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
-  };
+  const headers = {};
+  if (connectionId) headers["X-N42-Console"] = connectionId;
+  const options = {headers};
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    options.method = "POST";
+    options.body = JSON.stringify(body);
+  }
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Không thực hiện được yêu cầu");
@@ -56,16 +62,12 @@ function backendMessage(text) {
   el("backend-notice").hidden = !text;
 }
 
-function fileGroupKey(action) {
-  const bgp = action === "bgp_cycle" ? catalog?.bgp : null;
-  return JSON.stringify([catalog?.device, action, bgp?.peer, bgp?.asn]);
-}
-
 function updateControls() {
   const vendorSelect = el("vendor-select");
   const configuredVendor = catalog?.profile?.vendor?.toLowerCase() || "cisco";
   const pending = records.filter(record => record.status === "restore_required");
-  const vendorLocked = Boolean(liveRun || starting || pending.length);
+  const connectionBusy = Boolean(liveRun || starting || changingConnection);
+  const vendorLocked = connectionBusy || pending.length > 0;
   if (vendorLocked) vendorSelect.value = configuredVendor;
   vendorSelect.disabled = vendorLocked;
   for (const option of vendorSelect.options) {
@@ -74,6 +76,11 @@ function updateControls() {
     if (option.textContent !== label) option.textContent = label;
   }
   const vendorAvailable = vendorSelect.value === configuredVendor;
+  el("connection-form").hidden = !vendorAvailable;
+  for (const field of el("connection-form").querySelectorAll("input, button")) {
+    field.disabled = connectionBusy || !connected;
+  }
+  el("disconnect-router").hidden = !connectionId || connectionId === "none";
   el("vendor-controls").hidden = !vendorAvailable;
   el("control-results").hidden = !vendorAvailable;
   el("vendor-unavailable").hidden = vendorAvailable;
@@ -96,8 +103,8 @@ function updateControls() {
     const bgp = option.value.startsWith("bgp_");
     const supported = catalog?.actions?.includes(option.value) ?? true;
     const recoveryAllowed = option.value === "bgp_recover" ? canRecoverBgp : option.value === "recover" && canRecoverPort;
-    option.hidden = !supported || (bgp && !catalog?.bgp) || (option.value === "bgp_recover" && !canRecoverBgp);
-    option.disabled = option.hidden || (pending.length > 0 && !recoveryAllowed);
+    option.hidden = !supported || (option.value === "bgp_recover" && !canRecoverBgp);
+    option.disabled = option.hidden || (bgp && !catalog?.bgp) || (pending.length > 0 && !recoveryAllowed);
   }
   const recoveryGroup = el("action").querySelector("optgroup");
   recoveryGroup.hidden = [...recoveryGroup.children].every(option => option.hidden);
@@ -108,14 +115,14 @@ function updateControls() {
   if (previous !== select.value) el("ack").checked = false;
 
   const action = actions[select.value];
-  const blocked = !vendorAvailable || !connected || !catalog?.ready || liveRun !== null || starting;
+  const blocked = !vendorAvailable || !connected || !catalog?.ready || connectionBusy;
   select.disabled = blocked || !action;
   el("hold-field").hidden = !action?.cycle;
   el("hold").disabled = blocked || !action?.cycle;
   const channel = el("channel");
   for (const option of channel.options) {
-    option.disabled = option.value !== "udp" && !catalog?.outputs?.[option.value]?.ready;
-    const text = {udp: "UDP · Syslog trực tiếp", rest: "REST API", file: "File · Tải log"}[option.value];
+    option.disabled = option.value === "file" && !catalog?.outputs?.file?.ready;
+    const text = {udp: "UDP · Syslog", rest: "REST API", file: "File · Tải log"}[option.value];
     const label = text + (option.disabled ? " · Chưa cấu hình" : "");
     if (option.textContent !== label) option.textContent = label;
   }
@@ -123,22 +130,33 @@ function updateControls() {
   el("channel-field").hidden = !action?.cycle;
   el("channel-help").hidden = !action?.cycle;
   channel.disabled = blocked || !action?.cycle;
-  const hint = channel.value === "udp"
-    ? (catalog?.outputs?.file?.reason || catalog?.outputs?.rest?.reason || "Router gửi syslog qua relay UDP.")
-    : "Giữ riêng đường thử này bằng cách dừng tiến trình chuyển tiếp UDP vào BE1 cho lượt thử.";
-  setText("channel-help", hint);
+  const udpOptions = Boolean(action?.cycle && channel.value === "udp");
+  const restOptions = Boolean(action?.cycle && channel.value === "rest");
+  const rest = catalog?.outputs?.rest;
+  el("udp-destination").hidden = !udpOptions;
+  el("udp-host").disabled = blocked || !udpOptions;
+  el("udp-port").disabled = blocked || !udpOptions;
+  el("rest-destination").hidden = !restOptions;
+  el("rest-url").disabled = blocked || !restOptions;
+  el("rest-url").placeholder = rest?.default_url || "http://192.0.2.10:8080/api/v1/events/ingest";
+  setText("channel-help", udpOptions
+    ? "Điền IP BE1 để chuyển tiếp qua relay. Cổng mặc định là 5514. Để trống cả hai ô để dùng đích trên router."
+    : restOptions
+      ? (rest?.reason || "Nhập URL BE1 được phép hoặc để trống để dùng URL đã cấu hình.")
+      : "Web thu syslog qua relay để tạo file tải xuống.");
   const fileOptions = Boolean(action?.cycle && channel.value === "file");
   const grouping = fileOptions && el("file-mode").value === "group";
-  const group = fileGroups.get(fileGroupKey(select.value));
   el("file-options").hidden = !fileOptions;
   el("file-mode").disabled = blocked || !fileOptions;
   el("new-file-group").hidden = !grouping;
-  el("new-file-group").disabled = blocked || !group;
+  el("new-file-group").disabled = blocked || !fileGroup;
   el("file-group-help").hidden = !grouping;
-  setText("file-group-help", group ? "Lượt tiếp theo sẽ được thêm vào file nhóm." : "Lượt tiếp theo sẽ bắt đầu một file nhóm.");
+  setText("file-group-help", fileGroup
+    ? "Lượt tiếp theo sẽ được thêm vào nhóm hiện tại, kể cả khi đổi kịch bản hoặc thiết bị."
+    : "Lượt tiếp theo sẽ bắt đầu một nhóm file mới.");
   el("ack-field").hidden = !action?.changes;
   el("ack").disabled = blocked || !action?.changes;
-  el("start").disabled = blocked || !action;
+  el("start").disabled = blocked || !action || (restOptions && !rest?.ready);
   el("stop-control").hidden = liveRun === null;
   el("stop-control").disabled = !connected || stoppingId !== null;
   setText("stop-control", stoppingId ? "Đang chờ dừng và khôi phục…" : "Dừng lượt đang chạy và thử khôi phục");
@@ -151,7 +169,7 @@ function updateControls() {
   if (catalog?.ready && pending.length) {
     backendMessage(local.length && action
       ? "Có lượt chưa xác nhận khôi phục. Chọn thao tác khôi phục trước khi chạy tiếp."
-      : "Có lượt chưa xác nhận khôi phục. Xem console và thông tin peer trong lịch sử để trỏ backend về đúng thiết bị.");
+      : "Có lượt chưa xác nhận khôi phục. Xem thông tin trong lịch sử rồi kết nối lại đúng thiết bị.");
   } else if (catalog) {
     backendMessage(catalog.ready ? "" : catalog.reason);
   }
@@ -192,6 +210,9 @@ function renderRun(run) {
   const details = output ? [`${channelLabels[run.channel]} · Đã thu ${output.captured} bản tin`] : [];
   if (output && run.channel === "rest") {
     details.push(`BE1 nhận ${output.accepted}`, `Lỗi ${output.failed}`, `Chưa rõ ${output.unknown}`, `Chưa gửi ${output.unsent}`);
+  }
+  if (output && run.channel === "udp") {
+    details.push(`Đã gửi ${output.sent}`, `Lỗi ${output.failed}`, `Chưa gửi ${output.unsent}`);
   }
   if (output && !output.complete) details.push("Chưa xác nhận đủ log xuống/lên");
   setText("output-state", details.join(" · "));
@@ -298,11 +319,55 @@ el("channel").addEventListener("change", () => {
   el("ack").checked = false;
   updateControls();
 });
+for (const id of ["udp-host", "udp-port", "rest-url"]) {
+  el(id).addEventListener("input", () => { el("ack").checked = false; });
+}
 
 el("file-mode").addEventListener("change", updateControls);
 el("new-file-group").addEventListener("click", () => {
-  fileGroups.delete(fileGroupKey(el("action").value));
+  fileGroup = null;
   updateControls();
+});
+
+async function changeConnection(path, body, status) {
+  changingConnection = true;
+  const feedback = el("connection-status");
+  feedback.hidden = false;
+  setText("connection-status", status);
+  updateControls();
+  try {
+    const result = await request(path, body);
+    connectionId = result.connection_id || "none";
+    revision++;
+    catalog = null;
+    el("ack").checked = false;
+    setText("connection-status", result.device ? `Đã kiểm tra console ${result.device}` : "Đã ngắt kết nối router.");
+    await refresh();
+  } catch (error) {
+    setText("connection-status", error.message);
+  } finally {
+    changingConnection = false;
+    updateControls();
+  }
+}
+
+el("connection-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (el("connect-router").disabled) return;
+  const password = el("console-password").value;
+  el("console-password").value = "";
+  changeConnection("/api/control/connect", {
+    vendor: el("vendor-select").value,
+    host: el("console-host").value.trim(),
+    port: Number(el("console-port").value),
+    username: el("console-username").value,
+    password,
+  }, "Đang kiểm tra console Cisco IOS XR…");
+});
+
+el("disconnect-router").addEventListener("click", () => {
+  if (el("disconnect-router").disabled) return;
+  changeConnection("/api/control/disconnect", {}, "Đang ngắt kết nối…");
 });
 
 el("control-form").addEventListener("submit", async event => {
@@ -311,7 +376,15 @@ el("control-form").addEventListener("submit", async event => {
   const action = el("action").value;
   const config = actions[action];
   const channel = el("channel").value;
-  const key = fileGroupKey(action);
+  const destination = {};
+  if (config.cycle && channel === "udp") {
+    const host = el("udp-host").value.trim();
+    const port = el("udp-port").value;
+    if (port && !host) return message("Điền IP BE1 cho cổng UDP đã nhập.", true);
+    if (host) Object.assign(destination, {udp_host: host, udp_port: Number(port || "5514")});
+  } else if (config.cycle && channel === "rest") {
+    destination.rest_url = el("rest-url").value.trim() || catalog.outputs.rest.default_url;
+  }
   const grouping = config.cycle && channel === "file" && el("file-mode").value === "group";
   const acknowledged = config.changes && el("ack").checked;
   if (config.changes && !acknowledged) return message("Cần xác nhận quyền thao tác trên lab.", true);
@@ -322,9 +395,10 @@ el("control-form").addEventListener("submit", async event => {
     const run = await request("/api/control/runs", {
       action, hold_seconds: config.cycle ? Number(el("hold").value) : 10, acknowledged: Boolean(acknowledged),
       ...(config.cycle ? {channel} : {}),
-      ...(grouping ? {file_group: fileGroups.get(key) || "new"} : {}),
+      ...destination,
+      ...(grouping ? {file_group: fileGroup || "new"} : {}),
     });
-    if (run.file_group) fileGroups.set(key, run.file_group);
+    if (run.file_group) fileGroup = run.file_group;
     revision++;
     records = [run, ...records.filter(record => record.run_id !== run.run_id)];
     selectedId = null;

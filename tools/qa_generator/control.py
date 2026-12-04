@@ -11,7 +11,8 @@ import threading
 import time
 from uuid import uuid4
 
-from .control_output import TAIL_SECONDS, capture_output, deliver, output_settings
+from .control_output import TAIL_SECONDS, capture_output, configured_rest_urls, deliver, output_settings
+from .transport import lab_address
 
 try:
     import telnetlib
@@ -36,6 +37,8 @@ LOGIN_PROMPTS = [
 ]
 ERROR = re.compile(r"(?im)^\s*(?:%\s*(?:Invalid|Failed|Error|Ambiguous|Incomplete)|!!%|.*commit.*failed)")
 TERMINAL = {"completed", "stopped", "failed", "restore_required"}
+CONNECTION_TTL_SECONDS = 30 * 60
+MAX_CONNECTIONS = 16
 
 
 class DeviceError(RuntimeError):
@@ -72,6 +75,41 @@ def settings():
         raise ValueError("Cấu hình console không hợp lệ")
     values["port"] = port
     return values
+
+
+def browser_settings(body):
+    if set(body) != {"vendor", "host", "port", "username", "password"} or body["vendor"] != "cisco":
+        raise ValueError("Hiện chỉ hỗ trợ kết nối Cisco IOS XR")
+    host, port = body["host"], body["port"]
+    if not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Cần địa chỉ IPv4 và cổng console hợp lệ")
+    try:
+        address = IPv4Address(host.strip())
+    except ValueError:
+        raise ValueError("Cần địa chỉ IPv4 của PNETLab") from None
+    if not (lab_address(address) or address in IPv4Network("100.64.0.0/10")):
+        raise ValueError("Chỉ hỗ trợ địa chỉ lab hoặc Tailscale")
+    endpoint = f"{address}:{port}"
+    default_endpoint = f'{os.getenv("QA_CONTROL_HOST", "")}:{os.getenv("QA_CONTROL_PORT", "")}'
+    allowed = {default_endpoint: os.getenv("QA_CONTROL_SYSLOG_TAG", "")}
+    for entry in os.getenv("QA_CONTROL_ALLOWED_ENDPOINTS", "").split(","):
+        target, separator, tag = entry.strip().partition("=")
+        allowed[target] = tag if separator else allowed.get(target, "")
+    if endpoint not in allowed:
+        raise ValueError("IP và cổng chưa được phép trong QA_CONTROL_ALLOWED_ENDPOINTS của backend")
+    for key, limit in (("username", 128), ("password", 256)):
+        value = body[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+            raise ValueError("Tên đăng nhập hoặc mật khẩu console không hợp lệ")
+    if telnetlib is None:
+        raise ValueError("Kết nối console cần Python 3.12")
+    return {
+        "host": str(address),
+        "port": port,
+        "username": body["username"],
+        "password": body["password"],
+        "syslog_tag": allowed[endpoint],
+    }
 
 
 def bgp_target(peer=None, asn=None):
@@ -268,6 +306,45 @@ class ControlJobs:
         self.worker = None
         self.active_run_id = None
         self.stop = threading.Event()
+        self.connections = {}
+
+    def connection_config(self, connection_id):
+        if connection_id is None:
+            return settings()
+        if connection_id == "none":
+            raise ValueError("Điền thông tin console rồi chọn Kết nối router.")
+        with self.lock:
+            connection = self.connections.get(connection_id)
+            if connection is None:
+                raise ValueError("Kết nối router đã hết hạn hoặc đã đóng. Hãy kết nối lại.")
+            return connection[0]
+
+    def disconnect(self, connection_id):
+        with self.lock:
+            connection = self.connections.pop(connection_id, None)
+            if connection:
+                connection[1].cancel()
+
+    def connect(self, body, previous_id=None):
+        config = browser_settings(body)
+        self.root.mkdir(parents=True, exist_ok=True)
+        with device_lock(self.root):
+            with self.lock:
+                if len(self.connections) >= MAX_CONNECTIONS and previous_id not in self.connections:
+                    raise ValueError("Đã đạt số kết nối console tối đa")
+            try:
+                with self.factory(config) as console:
+                    console.state()
+            except Exception as exc:
+                raise ValueError(failure_reason(exc)[1]) from None
+            with self.lock:
+                self.disconnect(previous_id)
+                connection_id = uuid4().hex
+                timer = threading.Timer(CONNECTION_TTL_SECONDS, self.disconnect, args=(connection_id,))
+                timer.daemon = True
+                self.connections[connection_id] = (config, timer)
+                timer.start()
+        return {"connection_id": connection_id, "device": f'{config["host"]}:{config["port"]}'}
 
     def history(self, limit=30):
         records = []
@@ -285,25 +362,30 @@ class ControlJobs:
                 records.append(record)
         return sorted(records, key=lambda r: r["started_at"], reverse=True)[:limit]
 
-    def catalog(self):
+    def catalog(self, connection_id=None):
+        syslog_tag = None
         try:
-            config = settings()
+            config = self.connection_config(connection_id)
+            syslog_tag = config.get("syslog_tag")
             device = f'{config["host"]}:{config["port"]}'
-            ready, reason = True, "Đã cấu hình backend; chưa kiểm tra kết nối thiết bị"
+            ready, reason = True, ""
         except ValueError as exc:
-            device, ready, reason = "Chưa cấu hình", False, str(exc)
+            device, ready = "Chưa kết nối", False
+            reason = str(exc) if connection_id is not None else "Điền thông tin console rồi chọn Kết nối router."
         try:
             bgp = bgp_target() if ready else None
         except ValueError:
             bgp = None
         outputs = {}
+        rest_urls = configured_rest_urls()
         for channel in OUTPUT_CHANNELS:
             try:
-                output_settings(channel)
+                output_settings(channel, syslog_tag=syslog_tag, rest_url=next(iter(rest_urls), None))
             except ValueError as exc:
                 outputs[channel] = {"ready": False, "reason": str(exc)}
             else:
                 outputs[channel] = {"ready": True}
+        outputs["rest"]["default_url"] = next(iter(rest_urls), "")
         return {
             "ready": ready,
             "reason": reason,
@@ -325,8 +407,17 @@ class ControlJobs:
             temp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
             temp.replace(path)
 
-    def start(self, body):
-        if set(body) - {"action", "hold_seconds", "acknowledged", "channel", "file_group"}:
+    def start(self, body, connection_id=None):
+        if set(body) - {
+            "action",
+            "hold_seconds",
+            "acknowledged",
+            "channel",
+            "file_group",
+            "rest_url",
+            "udp_host",
+            "udp_port",
+        }:
             raise ValueError("Chỉ chấp nhận thao tác định sẵn")
         action = body.get("action")
         hold = body.get("hold_seconds", 10)
@@ -338,6 +429,13 @@ class ControlJobs:
             raise ValueError("Thời gian giữ gián đoạn phải từ 1 đến 30 giây")
         if channel not in OUTPUT_CHANNELS or (channel != "udp" and action not in CYCLE_ACTIONS):
             raise ValueError("Kênh đầu ra không hợp lệ cho thao tác đã chọn")
+        destination_fields = body.keys() & {"rest_url", "udp_host", "udp_port"}
+        if destination_fields and (
+            action not in CYCLE_ACTIONS
+            or (channel, destination_fields) not in (("rest", {"rest_url"}), ("udp", {"udp_host", "udp_port"}))
+            or any(body[key] is None for key in destination_fields)
+        ):
+            raise ValueError("Đích BE1 không phù hợp với kênh đầu ra đã chọn")
         if file_group is not None and (
             channel != "file"
             or not isinstance(file_group, str)
@@ -346,11 +444,17 @@ class ControlJobs:
             raise ValueError("Nhóm file log không hợp lệ")
         if action not in CHECK_ACTIONS and body.get("acknowledged") is not True:
             raise ValueError("Cần xác nhận quyền thao tác trên lab")
-        config = settings()
-        output_config = output_settings(channel)
         bgp = bgp_target() if action in BGP_ACTIONS else None
-        device = f'{config["host"]}:{config["port"]}'
         with self.lock:
+            config = self.connection_config(connection_id)
+            output_config = output_settings(
+                channel,
+                syslog_tag=config.get("syslog_tag"),
+                rest_url=body.get("rest_url"),
+                udp_host=body.get("udp_host"),
+                udp_port=body.get("udp_port"),
+            )
+            device = f'{config["host"]}:{config["port"]}'
             if self.worker and self.worker.is_alive():
                 raise ValueError("Đang có một lần điều khiển thiết bị")
             self.root.mkdir(parents=True, exist_ok=True)
@@ -365,18 +469,19 @@ class ControlJobs:
                         anchor = json.loads((self.root / (file_group + ".json")).read_text(encoding="utf-8"))
                     except FileNotFoundError:
                         raise ValueError("Không tìm thấy nhóm file log. Hãy bắt đầu nhóm mới.") from None
-                    if (
-                        anchor.get("file_group") != file_group
-                        or anchor["device"] != device
-                        or anchor["action"] != action
-                        or anchor.get("bgp") != bgp
-                    ):
-                        raise ValueError("Nhóm file thuộc thiết bị hoặc kịch bản khác. Hãy bắt đầu nhóm mới.")
+                    if anchor.get("file_group") != file_group or anchor.get("channel") != "file":
+                        raise ValueError("Nhóm file log không hợp lệ. Hãy bắt đầu nhóm mới.")
                 pending = [r for r in self.history(limit=None) if r["status"] == "restore_required"]
                 if action not in RECOVERY_ACTIONS and pending:
                     raise ValueError("Cần khôi phục thiết bị trước khi chạy tiếp")
                 if action == "bgp_recover" and not any(r["device"] == device and r.get("bgp") == bgp for r in pending):
                     raise ValueError("Không có lần chạy KB-05 cần khôi phục cho peer này")
+                if (
+                    action == "recover"
+                    and pending
+                    and not any(r["device"] == device and not r.get("bgp") for r in pending)
+                ):
+                    raise ValueError("Hãy kết nối đúng thiết bị cần khôi phục cổng")
                 record = {
                     "run_id": run_id,
                     "action": action,
@@ -466,9 +571,7 @@ class ControlJobs:
                         except ValueError as exc:
                             raise DeviceError(str(exc)) from None
                         except OSError:
-                            raise DeviceError(
-                                "Không kết nối được relay syslog hoặc không phân giải được đích REST"
-                            ) from None
+                            raise DeviceError("Không kết nối được relay syslog hoặc đích nhận BE1") from None
                     if self.stop.is_set():
                         self.write(record, status="stopped")
                         return
@@ -504,7 +607,11 @@ class ControlJobs:
         except OSError:
             self.write(record, status="failed", phase="Đã khôi phục thiết bị; không ghi được file syslog")
             return
-        if transport:
+        if record["channel"] == "udp":
+            result["unsent"] = result["captured"] - result["sent"] - result["failed"]
+            delivered = result["sent"] == result["captured"]
+            be1 = "UDP chưa xác nhận BE1 nhận" if result["sent"] else "Chưa gửi syslog UDP đến BE1"
+        elif transport:
             result["unsent"] = result["captured"] - result["accepted"] - result["failed"] - result["unknown"]
             delivered = result["accepted"] == result["captured"]
             be1 = "REST đã tiếp nhận; chưa đối soát parse/lưu" if result["accepted"] else "REST chưa xác nhận tiếp nhận"

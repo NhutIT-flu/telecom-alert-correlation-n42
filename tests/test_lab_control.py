@@ -138,18 +138,25 @@ class ControlTest(unittest.TestCase):
         configure = self.device.configure
         expected = []
 
-        def emit(down):
+        def emit(down, peer=None):
             configure(down)
-            state = "Administratively Down" if down else "Up"
-            line = (
-                f"<189>{len(expected) + 1}: xr-test RP/0/0/CPU0:Dec  2 14:00:00 : ifmgr[1]: "
-                f"%PKT_INFRA-LINK-5-CHANGED : Interface {INTERFACE}, changed state to {state} "
-            )
+            header = f"<189>{len(expected) + 1}: xr-test RP/0/0/CPU0:Dec  2 14:00:00 : "
+            if peer:
+                state = "Down - Admin. shutdown" if down else "Up"
+                line = header + f"bgp[1]: %ROUTING-BGP-5-ADJCHANGE : neighbor {peer} {state} "
+            else:
+                state = "Administratively Down" if down else "Up"
+                line = (
+                    header + f"ifmgr[1]: %PKT_INFRA-LINK-5-CHANGED : Interface {INTERFACE}, changed state to {state} "
+                )
             expected.append(line)
             for message in (line.replace("xr-test", "other-router"), line, line):
                 relay.sendto((message + "\n").encode(), subscribers[-1])
 
         self.device.configure = emit
+        self.device.configure_bgp = lambda target, down: emit(down, target["peer"])
+        self.device.bgp_state = lambda _: {"session": "idle" if self.device.down else "established"}
+        self.device.verify_bgp = lambda target, down=False: self.device.bgp_state(target)
         return expected
 
     @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
@@ -171,7 +178,8 @@ class ControlTest(unittest.TestCase):
             self.assertEqual(response.read(), ("\n".join(expected) + "\n").encode())
 
     @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
-    def test_file_group_download_combines_runs_without_changing_single_run_files(self):
+    @patch.dict(os.environ, {"QA_CONTROL_BGP_PEER": "10.10.0.2", "QA_CONTROL_BGP_AS": "65001"})
+    def test_file_group_download_combines_scenarios_and_devices_without_changing_single_run_files(self):
         expected = self.setup_output_relay(runs=3)
         body = {"action": "cycle", "channel": "file", "hold_seconds": 1, "acknowledged": True}
         first = self.jobs.start({**body, "file_group": "new"})
@@ -179,12 +187,15 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(first["file_group"], first_id)
         self.assertEqual(self.finish()["status"], "completed")
         with patch.dict(os.environ, {"QA_CONTROL_PORT": "30010"}):
-            with self.assertRaisesRegex(ValueError, "thiết bị hoặc kịch bản khác"):
-                self.jobs.start({**body, "file_group": first_id})
-        second = self.jobs.start({**body, "file_group": first_id})
-        self.assertEqual(self.finish()["status"], "completed")
+            second = self.jobs.start({**body, "action": "bgp_cycle", "file_group": first_id})
+            self.assertNotEqual(second["device"], first["device"])
+            self.assertEqual(self.finish()["status"], "completed")
         third = self.jobs.start({**body, "file_group": "new"})
         self.assertEqual(self.finish()["status"], "completed")
+        separate = self.jobs.start({"action": "check"})
+        self.assertEqual(self.finish()["status"], "completed")
+        with self.assertRaisesRegex(ValueError, "Nhóm file log không hợp lệ"):
+            self.jobs.start({**body, "file_group": separate["run_id"]})
 
         with patch("tools.qa_generator.web.ControlJobs", return_value=ControlJobs(self.temp.name)):
             handler = handler_for(Jobs(self.temp.name))
@@ -203,7 +214,7 @@ class ControlTest(unittest.TestCase):
 
     @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
     def test_rest_posts_original_lines_to_be1_after_restoring_device(self):
-        expected = self.setup_output_relay()
+        expected = self.setup_output_relay(runs=2)
         posts = []
         device = self.device
 
@@ -219,13 +230,44 @@ class ControlTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/api/v1/events/ingest"
+        body = {"action": "cycle", "channel": "rest", "hold_seconds": 1, "acknowledged": True}
         with patch.dict(os.environ, {"QA_CONTROL_REST_URL": url}):
-            self.jobs.start({"action": "cycle", "channel": "rest", "hold_seconds": 1, "acknowledged": True})
+            self.jobs.start(body)
             result = self.finish()
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["output"]["accepted"], 2)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["output"]["accepted"], 2)
+        with patch.dict(os.environ, {"QA_CONTROL_REST_URL": "", "QA_CONTROL_REST_ALLOWED_URLS": url}):
+            with self.assertRaisesRegex(ValueError, "URL BE1 chưa được phép"):
+                self.jobs.start({**body, "rest_url": url.replace("127.0.0.1", "localhost")})
+            self.jobs.start({**body, "rest_url": url})
+            result = self.finish()
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["output"]["accepted"], 2)
         self.assertEqual([body["raw_message"] for _, _, body in posts], expected)
         self.assertTrue(all(path == "/api/v1/events/ingest" and not down for path, down, _ in posts))
+
+    @patch("tools.qa_generator.control.TAIL_SECONDS", 0.35)
+    def test_udp_destination_relays_original_datagrams_without_claiming_receipt(self):
+        expected = self.setup_output_relay()
+        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(receiver.close)
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        port = receiver.getsockname()[1]
+        body = {"action": "cycle", "channel": "udp", "hold_seconds": 1, "acknowledged": True}
+        with patch.dict(os.environ, {"QA_CONTROL_UDP_ALLOWED_ENDPOINTS": f"127.0.0.1:{port}"}):
+            with self.assertRaisesRegex(ValueError, "Đích BE1 không phù hợp"):
+                self.jobs.start({**body, "udp_host": "127.0.0.1"})
+            with self.assertRaisesRegex(ValueError, "Đích UDP chưa được phép"):
+                self.jobs.start({**body, "udp_host": "127.0.0.2", "udp_port": port})
+            self.assertEqual(self.device.commands, [])
+            self.jobs.start({**body, "udp_host": "127.0.0.1", "udp_port": port})
+            result = self.finish()
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["output"]["sent"], 2)
+        self.assertEqual(result["output"]["accepted"], 0)
+        self.assertIn("chưa xác nhận BE1 nhận", result["be1"])
+        self.assertEqual([receiver.recv(4096) for _ in expected], [(line + "\n").encode() for line in expected])
 
     def test_bgp_capture_matches_exact_peer_and_header_tag(self):
         head = "<189>49: xr-test: RP/0/0/CPU0:Dec 2 14:00:00 : bgp[1]: %ROUTING-BGP-5-ADJCHANGE : "
@@ -439,6 +481,88 @@ class ControlTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as result:
             urlopen(request)
         self.assertEqual(result.exception.code, 403)
+
+    @patch.dict(
+        os.environ,
+        {
+            "QA_CONTROL_ALLOWED_ENDPOINTS": "127.0.0.1:30010=xr-test,127.0.0.1:30011",
+            "QA_CONTROL_RELAY_HOST": "127.0.0.1",
+            "QA_CONTROL_SYSLOG_TAG": "legacy-xr",
+        },
+    )
+    def test_browser_console_connection_is_checked_and_scoped_to_selected_session(self):
+        configs = []
+
+        def factory(config):
+            configs.append(config)
+            if config["password"] == "incorrect":
+                raise DeviceError("Không đăng nhập được")
+            return self.device
+
+        self.jobs.factory = factory
+        with patch("tools.qa_generator.web.ControlJobs", return_value=self.jobs):
+            handler = handler_for(Jobs(self.temp.name))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}/api/control"
+
+        def call(path, body=None, connection_id=None, headers=None):
+            headers = {"Content-Type": "application/json", **(headers or {})}
+            if connection_id:
+                headers["X-N42-Console"] = connection_id
+            content = json.dumps(body).encode() if body is not None else None
+            with urlopen(Request(base + path, data=content, headers=headers), timeout=2) as response:
+                return json.load(response)
+
+        credentials = {
+            "vendor": "cisco",
+            "host": "127.0.0.1",
+            "port": 30010,
+            "username": "fake",
+            "password": "web-only-test",
+        }
+        for headers, expected in (({"Host": "untrusted.invalid"}, 403), ({"Origin": "http://untrusted.invalid"}, 403)):
+            with self.assertRaises(HTTPError) as rejected:
+                call("/connect", credentials, headers=headers)
+            self.assertEqual(rejected.exception.code, expected)
+        with self.assertRaises(HTTPError) as rejected:
+            call("/connect", {**credentials, "port": 30012})
+        self.assertEqual(rejected.exception.code, 422)
+        self.assertEqual(configs, [])
+
+        first = call("/connect", credentials)
+        first_id = first["connection_id"]
+        self.addCleanup(self.jobs.disconnect, first_id)
+        self.assertEqual(first["device"], "127.0.0.1:30010")
+        self.assertEqual(self.device.commands, [])
+        with self.assertRaises(HTTPError):
+            call("/connect", {**credentials, "port": 30011, "password": "incorrect"}, first_id)
+        first_catalog = call("/catalog", connection_id=first_id)
+        self.assertEqual(first_catalog["device"], first["device"])
+        self.assertTrue(first_catalog["outputs"]["file"]["ready"])
+
+        second = call("/connect", {**credentials, "port": 30011})
+        second_id = second["connection_id"]
+        self.addCleanup(self.jobs.disconnect, second_id)
+        second_catalog = call("/catalog", connection_id=second_id)
+        self.assertEqual(second_catalog["device"], second["device"])
+        self.assertFalse(second_catalog["outputs"]["file"]["ready"])
+        self.assertEqual(call("/catalog")["device"], "127.0.0.1:30009")
+        run = call("/runs", {"action": "check"}, first_id)
+        self.assertEqual(self.finish()["status"], "completed")
+        self.assertEqual(run["device"], first["device"])
+        self.assertEqual(configs[-1]["password"], credentials["password"])
+        self.assertNotIn(credentials["password"], json.dumps([first, second, call("/runs")]))
+
+        call("/disconnect", {}, first_id)
+        self.assertFalse(call("/catalog", connection_id=first_id)["ready"])
+        self.assertFalse(call("/catalog", connection_id="none")["ready"])
+        self.assertTrue(call("/catalog", connection_id=second_id)["ready"])
+        with self.assertRaises(HTTPError) as expired:
+            call("/runs", {"action": "check"}, first_id)
+        self.assertEqual(expired.exception.code, 422)
 
     def test_console_adapter_against_local_tcp_device(self):
         commands = []

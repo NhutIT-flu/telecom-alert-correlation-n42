@@ -1,16 +1,16 @@
-# N42-11 · Chạy web điều khiển Cisco XRv bằng Docker Desktop
+# N42-11 · Chạy web điều khiển Cisco XRv bằng Docker
 
 Hướng dẫn dành cho thành viên chạy KB01 và KB05 trong phiên PNETLab được cấp quyền. Máy của mỗi thành viên chạy một container `qa-generator`. Trên lab dùng chung, mở phiên được cấp của `N42Topology`. Phiên QA `N42_11` do QA quản lý và dùng để phát syslog khi phối hợp với BE1.
 
 | Kết nối | Địa chỉ và cổng |
 | --- | --- |
-| Trình duyệt → web QA | `http://127.0.0.1:8091` trên máy chạy Docker Desktop |
+| Trình duyệt → web QA | `http://127.0.0.1:8091` trên Windows với Docker Desktop, hoặc `http://127.0.0.1:18091` qua SSH tunnel tới VM Ubuntu |
 | Backend QA → console XRv | IP PNETLab do quản trị lab cung cấp và cổng **TCP** của node XRv trong phiên được cấp |
 | XRv → relay syslog | IP quản lý nội bộ PNETLab mà router tới được, **UDP `5514`**. Lab QA hiện dùng `192.168.79.128` |
 
 ## 1. Chuẩn bị phiên lab và kiểm tra Telnet
 
-1. Bật Docker Desktop ở chế độ Linux containers và kết nối Tailscale. Mở PowerShell tại thư mục gốc repo có `docker-compose.yml` và `tools/lab_control.py`. Dùng bản mã đã có màn hình điều khiển và hai kịch bản.
+1. Bật Docker Desktop ở chế độ Linux containers và kết nối Tailscale nếu dùng IP Tailscale của PNETLab. Mở PowerShell ở gốc repo có `docker-compose.yml`. Với Docker Engine trên Ubuntu, xem mục 3.
 
    ```powershell
    docker info --format '{{.OSType}}'
@@ -72,7 +72,7 @@ end
 
 ### JVRR và XRv · Thiết lập peer cho KB05
 
-Ví dụ sau dùng **XRv `10.10.10.1/30`, AS `65001`** và **JVRR `10.10.10.2/30`, AS `65002`**. Nếu phiên đã có một peer thử nghiệm, lấy IP peer và **local AS của XRv** từ `show bgp neighbors` để dùng với launcher. Backend hiện chấp nhận peer IPv4 trong `10.10.0.0/16` ở VRF mặc định.
+Ví dụ sau dùng **XRv `10.10.10.1/30`, AS `65001`** và **JVRR `10.10.10.2/30`, AS `65002`**. Nếu phiên đã có một peer thử nghiệm, lấy IP peer và **local AS của XRv** từ `show bgp neighbors` để khai báo trong `.env`. Backend hiện chấp nhận peer IPv4 trong `10.10.0.0/16` ở VRF mặc định.
 
 Trên JVRR, xác nhận cổng dữ liệu thực tế bằng `show interfaces terse | match "^em"` và đối chiếu nhãn topology. Trong phiên QA đã kiểm thử, topology hiển thị `em1` nhưng PNETLab gắn đường dây vào card có MAC của `em3`. Vì vậy `em3.0` là cổng dùng trong ví dụ này. Nếu phiên của bạn xác nhận cổng dữ liệu khác, thay `em3` bằng cổng đó. Khi cổng trên topology và Junos không khớp, đối chiếu MAC Junos với tap và bridge PNETLab trước khi chọn cổng.
 
@@ -117,95 +117,78 @@ show bgp neighbors 10.10.10.2
 
 Điều kiện sẵn sàng là cổng dữ liệu hai đầu `up/up`, ping giữa hai IP thành công và XRv báo `BGP state = Established`. Hai bài kiểm thử chỉ cần quan sát trạng thái kết nối cổng và phiên BGP. Cấu hình quảng bá prefix thuộc bài kiểm thử định tuyến riêng. [Cisco IOS XR BGP](https://www.cisco.com/en/US/docs/ios_xr_sw/iosxr_r3-7/routing/command/reference/rr37bgp.html) · [Juniper BGP](https://www.juniper.net/documentation/us/en/software/junos/bgp/topics/topic-map/autonomous-systems.html)
 
-## 3. Build và mở web trên Docker Desktop
+## 3. Cấu hình và chạy web
 
-Đóng cửa sổ Telnet hoặc tab HTML Console của XRv trước khi chạy thao tác trên web. Tại PowerShell ở gốc repo, dùng đúng `$consoleHost` và `$consolePort` đã kiểm tra ở mục 1 rồi chạy:
+Mở `.env` cạnh `docker-compose.yml` bằng `notepad .env` trong PowerShell ở gốc repo, hoặc `cd ~/n42-lab && nano .env` trên Ubuntu. Sửa các dòng hiện có nếu đã khai báo biến.
+
+Ví dụ dùng phiên QA `N42_11`. Thay địa chỉ và cổng theo phiên được cấp. Chỉ thêm đích UDP hoặc REST khi cần thử với BE1.
+
+```dotenv
+QA_CONTROL_ALLOWED_ENDPOINTS=100.72.144.96:30014=n42-11-xrv
+QA_CONTROL_BGP_PEER=10.10.10.2
+QA_CONTROL_BGP_AS=65001
+QA_CONTROL_RELAY_HOST=192.168.79.128
+QA_CONTROL_RELAY_PORT=5514
+QA_CONTROL_UDP_ALLOWED_ENDPOINTS=192.168.79.1:5514
+QA_CONTROL_REST_ALLOWED_URLS=http://192.168.79.130:18080/api/v1/events/ingest
+```
+
+- **Console.** Danh sách dùng dạng `IP:PORT=tag`. Lấy cổng từ node XRv. Tag là dấu nhận diện riêng trong header syslog. Nếu cần đặt tag mới, kiểm tra hỗ trợ bằng `logging hostnameprefix ?` trên XRv và xác minh header thực tế sau khi cấu hình. Kiểm tra console chỉ cần đích `IP:PORT`.
+- **BGP.** Hai biến BGP bật KB‑05 và cần IP peer cùng AS cục bộ của XRv. Có thể bỏ hai biến khi chỉ thử KB‑01.
+- **Relay.** File, REST và UDP có nhập đích đều cần relay đang hoạt động. Địa chỉ relay phải truy cập được từ container QA. `127.0.0.1` trong container trỏ về chính container.
+- **BE1.** Ví dụ UDP dùng máy Windows QA qua VMnet8. Ví dụ REST dùng BE1 thử nghiệm ở cổng `18080`. Có thể khai báo nhiều cặp IP:cổng hoặc URL trên cùng dòng, ngăn cách bằng dấu phẩy.
+
+### Docker Desktop trên Windows
+
+Tại PowerShell ở gốc repo, chạy:
 
 ```powershell
-$xrUser = Read-Host 'Tai khoan console Cisco IOS XR'
-$bgpPeer = Read-Host 'IP peer BGP cua phien nay (vi du 10.10.10.2)'
-$xrAs = Read-Host 'Local AS cua XRv (vi du 65001)'
-py -3.12 .\tools\lab_control.py --docker --console-host $consoleHost --console-port $consolePort --username $xrUser --bgp-peer $bgpPeer --bgp-as $xrAs
+docker compose -p n42-qa up -d --build --no-deps qa-generator
 docker compose -p n42-qa ps qa-generator
 Invoke-RestMethod 'http://127.0.0.1:8091/health'
 ```
 
-Launcher hỏi mật khẩu console qua prompt ẩn và build lại riêng service `qa-generator`. Có thể truyền IP PNETLab bằng `--console-host` hoặc biến `QA_CONTROL_HOST`. Nếu cả hai đều trống, launcher sẽ hỏi địa chỉ trước khi hỏi mật khẩu. Nếu chỉ chạy KB01, có thể bỏ cả hai tham số `--bgp-peer` và `--bgp-as`. Chạy lại launcher khi đổi IP PNETLab, cổng console, peer, AS hoặc cập nhật code. Lệnh `docker compose ... start` chỉ bật lại container đã tạo với cấu hình trước đó.
+Mở `http://127.0.0.1:8091`. Lệnh `docker compose -p n42-qa start qa-generator` bật lại container đã có. Nếu chỉ đổi `.env`, dùng `docker compose -p n42-qa up -d --no-deps qa-generator` để áp dụng.
 
-Sau lần build đầu, có thể dùng **Start/Stop** trong Docker Desktop hoặc chạy các lệnh sau khi cần. Thành viên dùng Docker Desktop mở web trên chính máy Windows.
+### Docker Engine trên Ubuntu
+
+Sau khi đồng bộ mã nguồn vào `~/n42-lab`, mở SSH tunnel từ PowerShell Windows:
 
 ```powershell
-docker compose -p n42-qa start qa-generator
-docker compose -p n42-qa ps qa-generator
-docker compose -p n42-qa stop qa-generator
+ssh -L 127.0.0.1:18091:127.0.0.1:8091 kiet@192.168.79.130
 ```
 
-Mở `http://127.0.0.1:8091` trên máy đang chạy Docker Desktop. Ở ô **Hãng**, chọn **Cisco**. Juniper và Huawei đang ở trạng thái **Đang phát triển**. Kiểm tra mục **Console backend**, **Cổng KB-01** và **Peer thử nghiệm KB-05** trên giao diện. Liên kết **Mở bộ sinh log** dẫn tới trang phát dữ liệu giả lập. Trang điều khiển dùng router ảo thật trong lab để tạo syslog.
+Trong phiên SSH Ubuntu:
+
+```bash
+cd ~/n42-lab
+sudo systemctl start docker
+sudo docker compose -p n42-qa up -d --build --no-deps qa-generator
+sudo docker compose -p n42-qa ps qa-generator
+curl -fsS --max-time 5 http://127.0.0.1:8091/health
+```
+
+Giữ SSH mở và vào `http://127.0.0.1:18091`. Khi chỉ đổi `.env`, bỏ `--build`. Tải lại trang sau khi cập nhật container.
+
+### Kết nối XRv trên web
+
+Đóng Telnet hoặc HTML Console. Chọn **Cisco**, nhập IPv4 PNETLab, cổng console, username và mật khẩu XRv rồi bấm **Kết nối router**. Backend chạy lệnh chỉ đọc để kiểm tra console. Sau đó chọn **Kiểm tra cổng · chỉ đọc**. Có thể đổi sang IP/cổng đã được phép ngay trên web. Juniper và Huawei hiển thị **Đang phát triển**.
+
+Truy cập web qua loopback hoặc SSH tunnel. Web dùng mật khẩu XRv để kết nối router và giữ cấu hình phiên trong bộ nhớ tối đa 30 phút. Kết nối lại sau khi tải lại tab hoặc khởi động lại container.
 
 ## 4. Chạy và đối chiếu hai kịch bản
 
 ### Chọn kênh đầu ra
 
-Web hiện có ba lựa chọn cho lượt chạy KB01 và KB05. Cả ba dùng syslog thật do cùng router XRv phát.
-
-| Kênh | Đường đi và cách kiểm tra |
+| Kênh | Đường đi và cách dùng |
 | --- | --- |
-| **UDP** | XRv phát syslog tới relay UDP `5514` theo cấu hình trên router. Mở receiver BE1 hoặc probe trước khi chạy và đối chiếu log phía nhận. |
-| **REST API** | Web đăng ký nhận với relay bằng `HELLO`, lọc syslog theo router và sự kiện, rồi gửi từng bản tin tới BE1 sau khi xác nhận router đã khôi phục. Đối chiếu số bản tin thu được và số HTTP `201` trong kết quả lượt chạy. |
-| **File** | Web thu theo cùng cơ chế với REST. Sau lượt chạy, bấm **Tải file log** để lấy tệp UTF-8, mỗi bản tin một dòng. Nhập tệp vào BE1 nếu cần kiểm thử đường nhận qua file. |
+| **UDP** | Nhập **IP BE1** để web thu qua relay và chuyển tiếp UDP. Nhập cổng nếu khác mặc định `5514`. Để trống cả hai ô để XRv gửi theo cấu hình syslog trên router. Giữ bộ nhận mở để xác nhận gói đến. |
+| **REST API** | Nhập **URL ingest của BE1** đã cấp phép hoặc để trống để dùng URL gợi ý. Web thu qua relay, lọc syslog rồi gửi từng bản tin sau khi xác nhận XRv đã khôi phục. |
+| **File** | Web thu qua relay và cho tải file UTF-8, mỗi bản tin một dòng. Có thể thử kênh này khi BE1 chưa chạy. |
 
-Khi chọn **File**, mục **Cách lưu file** có hai lựa chọn:
+Trong **Cách lưu file**, chọn **Mỗi lượt một file** hoặc **Gom nhiều kịch bản vào một file**. Để gom KB‑01 và KB‑05, giữ cùng tab, đợi từng lượt khôi phục xong rồi chạy lượt tiếp. Bấm **Tải file log gộp** để lấy log theo thứ tự lượt chạy. Bấm **Bắt đầu nhóm mới** để tách đợt thu. Vẫn có thể tải nhóm cũ từ lịch sử.
 
-- **Mỗi lượt một file** là chế độ mặc định. Chọn một lượt trong lịch sử và bấm **Tải file log**.
-- **Gom các lượt vào một file** dùng cho chuỗi nhiều lượt trên cùng router và cùng kịch bản. Giữ cùng tab web khi chạy chuỗi, đợi mỗi lượt khôi phục xong rồi chạy lượt tiếp theo. Bấm **Tải file log gộp** ở kết quả hoặc lịch sử. File bao gồm các lượt trong nhóm đã có log, theo thứ tự chạy. Bấm **Bắt đầu nhóm mới** trước một đợt thu khác. Bạn vẫn có thể tải nhóm cũ từ lịch sử sau khi tải lại trang.
-
-File gộp giữ nguyên dòng syslog. Khi thu Link Flap, đếm số lần đổi trạng thái physical theo giờ XRv để xác định có đủ ngưỡng trong 60 giây.
-
-UDP dùng cấu hình ở mục 3. Để bật REST và File, chuẩn bị thêm trong phiên lab được phép thử. Ví dụ bên dưới dùng phiên N42_11.
-
-1. Chọn một dấu nhận diện riêng cho XRv của phiên đó, ví dụ `n42-11-xrv`. Kiểm tra khả năng cấu hình bằng `logging hostnameprefix ?` trong chế độ cấu hình IOS XR. Nếu phiên bản hỗ trợ và tên chưa được dùng cho router khác trên cùng relay, đặt `logging hostnameprefix n42-11-xrv` và `commit`. Dùng receiver để xác nhận rằng bản tin UDP thật chứa đúng tag ở phần header trước mã sự kiện `%`. Nếu header đang có sẵn một định danh riêng, dùng định danh đó.
-2. Xác định IPv4 của relay mà container QA truy cập được, ví dụ `192.168.79.128` nếu VM PNETLab đang ở địa chỉ này. Với REST, lấy URL BE1 mà container QA truy cập được. `127.0.0.1` trong container trỏ về chính container QA.
-3. Tại gốc repo, chạy lại launcher với tham số mới. Có thể bỏ `--rest-url` để chỉ bật thêm File. Có thể chỉ định `--relay-port` nếu relay dùng cổng khác `5514`.
-
-```powershell
-$relayHost = Read-Host 'IPv4 cua relay'
-$syslogTag = Read-Host 'Dau nhan dien da kiem tra trong header XRv'
-$be1Url = Read-Host 'URL BE1 ket thuc bang /api/v1/events/ingest'
-$launchArgs = @('--docker', '--console-host', $consoleHost, '--console-port', "$consolePort",
-    '--username', $xrUser, '--relay-host', $relayHost, '--relay-port', '5514',
-    '--syslog-tag', $syslogTag)
-if ($bgpPeer -and $xrAs) { $launchArgs += @('--bgp-peer', $bgpPeer, '--bgp-as', $xrAs) }
-if ($be1Url) { $launchArgs += @('--rest-url', $be1Url) }
-py -3.12 .\tools\lab_control.py @launchArgs
-```
-
-Với BE1 thử nghiệm, mở `/openapi.json` trên địa chỉ do BE1 cung cấp và kiểm tra có `/api/v1/events/ingest` và `/api/v1/events/import-file`. Địa chỉ có thể mở từ Windows vẫn cần được kiểm tra từ container QA. Ví dụ dưới giả định biến `$be1Url` đã được nhập.
-
-```powershell
-$be1OpenApi = $be1Url -replace '/api/v1/events/ingest$', '/openapi.json'
-docker compose -p n42-qa exec -T qa-generator python -c "import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1],timeout=5).status)" $be1OpenApi
-```
-
-### Chạy trên Ubuntu bằng Docker Engine
-
-Đồng bộ mã nguồn vào `~/n42-lab` trước khi chạy. Từ Windows, mở SSH kèm chuyển tiếp cổng `ssh -L 127.0.0.1:18091:127.0.0.1:8091 kiet@192.168.79.130` theo địa chỉ VM QA đang dùng. Trong SSH Ubuntu, dùng ví dụ sau và nhập cổng XRv của phiên đang mở.
-
-```bash
-cd ~/n42-lab
-sudo systemctl start docker
-read -rp 'Cong console XRv trong phien lab: ' xrv_port
-sudo python3 tools/lab_control.py --docker \
-  --console-host 192.168.79.128 --console-port "$xrv_port" \
-  --bgp-peer 10.10.10.2 --bgp-as 65001 \
-  --relay-host 192.168.79.128 --relay-port 5514 --syslog-tag n42-11-xrv \
-  --rest-url http://192.168.79.130:18080/api/v1/events/ingest
-sudo docker compose -p n42-qa ps qa-generator
-curl -fsS --max-time 5 http://127.0.0.1:8091/health
-```
-
-Đổi IP, peer, AS và tag theo phiên. URL `18080` trong ví dụ là BE1 thử nghiệm ở mục REST của [hướng dẫn BE1](N42-11_BE1_NHAN_SYSLOG_XRV.md). Giữ SSH mở và dùng `http://127.0.0.1:18091` trên Windows.
-
-Khi thử riêng REST hoặc File, tạm dừng receiver đang chuyển cùng syslog vào BE1 bằng UDP để tránh đếm trùng. Giữ relay chạy để web tiếp tục thu. XRv vẫn dùng các đích syslog hiện có, gồm đích `192.168.170.1` nếu đã cấu hình.
+Khi thu Link Flap, đếm chuyển trạng thái vật lý theo giờ XRv trong cửa sổ 60 giây. Khi kiểm tra riêng một kênh, tạm dừng tiến trình khác đang đưa cùng syslog vào BE1 và giữ relay chạy.
 
 ### Trình tự kiểm thử
 
@@ -236,11 +219,12 @@ Khi lưu minh chứng, ghi cả giờ sự kiện trên router và giờ nhận.
 | --- | --- |
 | Mở web lỗi | Xem `docker compose -p n42-qa ps qa-generator` và `docker compose -p n42-qa logs --tail 80 qa-generator`. Kiểm tra cổng `8091` trên máy Docker. |
 | Console bị từ chối hoặc timeout | Kiểm tra node đang chạy, số `PORT`, quyền Tailscale và `Test-NetConnection`. Nếu Windows kết nối được nhưng web vẫn timeout, kiểm tra đường TCP từ bên trong container theo lệnh bên dưới. |
-| Web báo lỗi đăng nhập hoặc không nhận dấu nhắc | Đăng nhập thử bằng Telnet hoặc HTML Console, kiểm tra `IOS XR RUN`, rồi đóng console. Chạy lại launcher nếu cần đổi tài khoản hoặc mật khẩu. |
-| KB05 bị khóa | Kiểm tra đã truyền đủ peer và local AS. Nếu peer `Active` hoặc `Idle`, kiểm tra link Juniper, IPv4 hai đầu và ping trước khi thử lại. |
+| Web báo lỗi đăng nhập hoặc không nhận dấu nhắc | Đăng nhập thử bằng Telnet hoặc HTML Console, kiểm tra `IOS XR RUN`, rồi đóng console. Nhập lại tài khoản hoặc mật khẩu trong form kết nối trên web. |
+| KB05 bị khóa | Kiểm tra `QA_CONTROL_BGP_PEER` và `QA_CONTROL_BGP_AS` trong `.env`, rồi tạo lại container. Nếu peer `Active` hoặc `Idle`, kiểm tra link Juniper, IPv4 hai đầu và ping trước khi thử lại. |
 | Web báo cần khôi phục | Chọn đúng **Khôi phục cổng về up/up** hoặc **Khôi phục peer BGP về Established**. Nếu web không kết nối được, dùng console của đúng node, kiểm tra running-config trước khi khôi phục cổng hoặc peer rồi xác nhận lại trạng thái. |
 | Receiver chỉ hiện xác nhận `HELLO` | Kiểm tra cấu hình đích syslog trên XRv, đường quản lý tới relay và bộ lọc nhận theo [hướng dẫn BE1](N42-11_BE1_NHAN_SYSLOG_XRV.md). |
-| Không thấy kênh hoặc REST/File bị khóa | Chọn KB01 hoặc KB05 để hiện ô **Kênh đầu ra**. Nếu nút chọn vẫn bị khóa, kiểm tra tham số relay/tag và URL, rồi chạy lại launcher. Nếu giao diện đã cũ, đồng bộ mã nguồn và build lại. |
+| File báo **Chưa cấu hình** | Kiểm tra IP/cổng relay và tag của đích XRv. Tạo lại container sau khi bổ sung `.env`. |
+| Web báo đích UDP hoặc URL REST chưa được phép | Thêm đích vào danh sách tương ứng trong `.env` của máy chạy web QA rồi tạo lại container. |
 
 ```powershell
 docker compose -p n42-qa exec -T qa-generator python -c "import socket,sys; socket.create_connection((sys.argv[1],int(sys.argv[2])),5).close(); print('TCP OK')" $consoleHost $consolePort

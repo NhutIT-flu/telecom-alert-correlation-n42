@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from http.client import HTTPException
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 import os
 import re
 import socket
@@ -18,13 +18,70 @@ MAX_MESSAGES = 64
 TAIL_SECONDS = 2
 
 
-def output_settings(channel):
-    if channel == "udp":
+def rest_target(url):
+    if not isinstance(url, str) or any(c.isspace() or not c.isprintable() for c in url):
+        raise ValueError("URL REST của BE1 không hợp lệ")
+    try:
+        parts = urlsplit(url)
+        port_valid = parts.port is None or parts.port > 0
+    except ValueError:
+        raise ValueError("URL REST của BE1 không hợp lệ") from None
+    if (
+        not port_valid
+        or parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.path != "/api/v1/events/ingest"
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("Cần URL REST nội bộ của BE1 kết thúc bằng /api/v1/events/ingest")
+    return url
+
+
+def configured_rest_urls():
+    candidates = [os.getenv("QA_CONTROL_REST_URL", ""), *os.getenv("QA_CONTROL_REST_ALLOWED_URLS", "").split(",")]
+    urls = []
+    for candidate in candidates:
+        try:
+            urls.append(rest_target(candidate.strip()))
+        except ValueError:
+            continue
+    return urls
+
+
+def udp_target(host, port):
+    if not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Cần điền cả IPv4 và cổng UDP của BE1")
+    try:
+        address = IPv4Address(host.strip())
+    except ValueError:
+        raise ValueError("Đích UDP của BE1 phải là IPv4") from None
+    endpoint = f"{address}:{port}"
+    allowed = {entry.strip() for entry in os.getenv("QA_CONTROL_UDP_ALLOWED_ENDPOINTS", "").split(",")}
+    if endpoint not in allowed or not (lab_address(address) or address in IPv4Network("100.64.0.0/10")):
+        raise ValueError("Đích UDP chưa được phép trong QA_CONTROL_UDP_ALLOWED_ENDPOINTS")
+    return SimpleNamespace(mode="udp", host=str(address), port=port)
+
+
+def output_settings(channel, *, syslog_tag=None, rest_url=None, udp_host=None, udp_port=None):
+    if channel == "udp" and udp_host is None and udp_port is None:
         return None
+    transport = None
+    if channel == "udp":
+        transport = udp_target(udp_host, udp_port)
+    elif channel == "rest":
+        url = os.getenv("QA_CONTROL_REST_URL", "").strip() if rest_url is None else rest_url
+        if rest_target(url) not in configured_rest_urls():
+            raise ValueError("URL BE1 chưa được phép trong QA_CONTROL_REST_ALLOWED_URLS")
+        transport = SimpleNamespace(mode="http", api_url=url)
     host = os.getenv("QA_CONTROL_RELAY_HOST", "")
-    tag = os.getenv("QA_CONTROL_SYSLOG_TAG", "")
+    tag = os.getenv("QA_CONTROL_SYSLOG_TAG", "") if syslog_tag is None else syslog_tag
+    if syslog_tag == "":
+        raise ValueError("Cần khai báo dấu syslog cho đích console này để thu log từ relay")
     if not host or not tag:
-        raise ValueError("Cần IP relay và dấu nhận diện syslog riêng của XRv để chạy REST hoặc File")
+        raise ValueError("Cần IP relay và dấu nhận diện syslog riêng của XRv")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,62}", tag):
         raise ValueError(
             "Dấu nhận diện syslog phải dài 3–63 ký tự, chỉ dùng chữ, số, dấu chấm, gạch ngang hoặc gạch dưới"
@@ -36,26 +93,7 @@ def output_settings(channel):
         raise ValueError("Cấu hình IP hoặc cổng relay không hợp lệ") from None
     if not 1 <= port <= 65535 or not (lab_address(address) or shared_ipv4_address(address)):
         raise ValueError("Relay phải là địa chỉ nội bộ lab hoặc Tailscale với cổng UDP hợp lệ")
-    url = ""
-    if channel == "rest":
-        url = os.getenv("QA_CONTROL_REST_URL", "")
-        try:
-            parts = urlsplit(url)
-            port_valid = parts.port is None or parts.port > 0
-        except ValueError:
-            raise ValueError("URL REST của BE1 không hợp lệ") from None
-        if (
-            not port_valid
-            or parts.scheme not in ("http", "https")
-            or not parts.hostname
-            or parts.path != "/api/v1/events/ingest"
-            or parts.username is not None
-            or parts.password is not None
-            or parts.query
-            or parts.fragment
-        ):
-            raise ValueError("Cần URL REST nội bộ của BE1 kết thúc bằng /api/v1/events/ingest")
-    return (str(address), port), tag, url
+    return (str(address), port), tag, transport
 
 
 def matching_state(payload, tag, target, bgp):
@@ -110,7 +148,7 @@ class RelayCapture:
                 if len(self.messages) >= MAX_MESSAGES:
                     self.overflow = True
                     return
-                self.messages[payload] = state
+                self.messages[payload] = (state, data)
         except OSError:
             self.error = True
 
@@ -121,8 +159,8 @@ class RelayCapture:
 
 @contextmanager
 def capture_output(settings, target, bgp):
-    relay, tag, url = settings
-    transport = Output(SimpleNamespace(mode="http", api_url=url)) if url else None
+    relay, tag, config = settings
+    transport = Output(config, allow_shared=True) if config else None
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(relay)
@@ -155,21 +193,26 @@ def deliver(capture, transport, file_path, cancelled):
         "accepted": 0,
         "failed": 0,
         "unknown": 0,
-        "complete": {"down", "up"}.issubset(capture.messages.values()) and not capture.error and not capture.overflow,
+        "complete": {"down", "up"}.issubset(state for state, _ in capture.messages.values())
+        and not capture.error
+        and not capture.overflow,
         "file_ready": False,
     }
     if transport:
+        udp = transport.config.mode == "udp"
+        if udp:
+            result["sent"] = 0
         for message in messages:
             if cancelled.is_set():
                 break
             try:
-                status = transport.send(message)
+                status = transport.send(capture.messages[message][1] if udp else message)
             except HTTPOutcomeUnknown:
                 result["unknown"] += 1
             except (OSError, RuntimeError, HTTPException):
                 result["failed"] += 1
             else:
-                result["accepted" if status == 201 else "failed"] += 1
+                result["sent" if udp else "accepted" if status == 201 else "failed"] += 1
     elif messages:
         temp = file_path.with_suffix(".log.tmp")
         temp.write_text("\n".join(messages) + "\n", encoding="utf-8", newline="\n")
