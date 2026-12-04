@@ -126,9 +126,13 @@ def test_ddl_file_exists_and_readable(init_db_sql: str) -> None:
 
 
 def test_timescaledb_extension_and_sonarqube(init_db_sql: str) -> None:
-    """Xác nhận DDL kích hoạt extension TimescaleDB và hỗ trợ khởi tạo CSDL SonarQube."""
+    """Xác nhận TimescaleDB nằm trong migration nghiệp vụ và Sonar DB bootstrap riêng."""
     assert re.search(r"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+timescaledb\s+CASCADE;", init_db_sql, re.IGNORECASE)
-    assert re.search(r"CREATE\s+DATABASE\s+sonarqube", init_db_sql, re.IGNORECASE)
+
+    sonar_init_path = INIT_DB_PATH.with_name("init-sonar-db.sql")
+    assert sonar_init_path.exists(), "Thiếu bootstrap riêng docker/init-sonar-db.sql"
+    sonar_init_sql = sonar_init_path.read_text(encoding="utf-8")
+    assert re.search(r"CREATE\s+DATABASE\s+sonarqube", sonar_init_sql, re.IGNORECASE)
 
 
 def test_events_table_definition(init_db_sql: str) -> None:
