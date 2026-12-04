@@ -36,7 +36,7 @@ erDiagram
 | `events` | PK `(id UUID,received_at)`; `event_time`, `time_status`, `normalization_status`, `correlation_status`, `device_id`, `event_type`, `attributes`, `source_metadata`, `correlation_details` | Hypertable theo `received_at`; `normalization_status` chỉ `success/partial`; correlation `pending/processed/skipped/failed`. Index worker `(correlation_scope,received_at,id)` lọc event pending đã chuẩn hóa; index tra theo device/hostname và `event_time`. Không chứa raw. |
 | `rules` | `id UUID` PK; `(rule_key,version)` duy nhất; `definition`, `handler_key/revision`, `enabled` | Unique có điều kiện trên `rule_key WHERE enabled` để mỗi logic có tối đa một revision bật. |
 | `alerts` | `id UUID` PK; `rule_key/version`, trạng thái, `first_seen/last_seen`, `event_count`, `evidence_review_required` | FK revision rule dùng `RESTRICT`; snapshot sự cố và cờ cần rà evidence. |
-| `alert_events` | PK `(incident_id,alert_id,event_received_at)` | `incident_id` FK alert; `(alert_id,event_received_at)` FK event, đều `RESTRICT`. Tên `alert_id` trong bảng nối là **event ID** theo schema hiện có. `evidence_active=false` phải có `invalidated_at` và `invalidation_reason`; index bằng chứng hiện hành và index theo event locator. |
+| `alert_events` | PK `(alert_id,event_id,event_received_at)` | `alert_id` FK alert; `(event_id,event_received_at)` FK event, đều `RESTRICT`. Evidence inactive phải có thời điểm và lý do. |
 | `alert_state_history` | `id UUID` PK; `(alert_id,state_version)` duy nhất; before/after, thời gian hiệu lực/ghi, lý do, locator thay đổi | Lịch sử trạng thái để audit; không xóa/sửa alert CLOSED để hợp thức log trễ. Locator trong JSONB cần đối soát khi migration/retention. |
 | `rule_group_states` | PK `(rule_id,correlation_scope,group_values)`; `state_payload`, `checkpoint_version`, `(last_event_id,last_event_received_at)`, `next_check_at` | FK rule và event locator `RESTRICT`; locator cùng NULL/cùng có. Index nhóm đến hạn. |
 | `pipeline_runtime_status` | PK `(component,correlation_scope)`; heartbeat, coverage, `details`, `row_version` | `details.inflight` giữ batch ID, chính xác các event locator, rule revisions và owner. Writer khóa hàng hoặc kiểm tra version; xóa receipt cùng transaction kết quả. |
@@ -64,11 +64,11 @@ Các kiểu, `NOT NULL`, mặc định, CHECK và index dưới đây mô tả D
 | `raw_payload` | TEXT, `NOT NULL`, — | Nội dung gốc. DDL hiện lưu text, chưa phải byte array. |
 | `received_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Giờ nhận lượt raw này. |
 | `ingest_source` | VARCHAR(10), `NOT NULL`, — | Chỉ nhận `udp`, `api`, `file`; nguồn tiếp nhận phải được xác định khi ghi raw. |
-| `correlation_scope` | VARCHAR(100), `NOT NULL`, `live` | Phạm vi live hoặc replay do upstream quản lý. |
+| `correlation_scope` | Domain `n42_correlation_scope`, `NOT NULL`, `live` | Nhận `live` hoặc `replay:<batch-id>`. Upstream cấp batch ID. Domain dùng chung cho raw, event, checkpoint và runtime. |
 | `source_metadata` | JSONB, `NOT NULL`, `{}` | Metadata tại thời điểm tiếp nhận; CHECK là object. |
 | `processing_metadata` | JSONB, `NOT NULL`, `{}` | Căn cứ parse/dedup; CHECK là object, được cập nhật sau tiếp nhận. |
 | `parse_status` | VARCHAR(10), `NOT NULL`, `pending` | `pending`, `success`, `partial`, `failed` hoặc `reused`. |
-| `parse_error` | TEXT, — | Mã/lý do lỗi khi có; DDL chưa bắt buộc non-NULL cho `failed`. |
+| `parse_error` | TEXT, — | Bắt buộc có nội dung khác khoảng trắng khi `parse_status='failed'`. |
 | `event_id` | UUID, — | Phần ID của event được gắn sau chuẩn hóa hoặc xác nhận trùng. |
 | `event_received_at` | TIMESTAMPTZ, — | Phần thời gian của locator event được gắn. |
 
@@ -85,7 +85,7 @@ Hai phần locator cùng NULL khi `pending/failed` và cùng có khi `success/pa
 | `time_status` | VARCHAR(10), `NOT NULL`, — | `unknown` khi `event_time` NULL; `parsed/inferred` khi có giá trị. |
 | `device_id` | UUID, — | FK tới `devices.id`, `RESTRICT`; NULL nếu chưa nhận diện được. |
 | `event_type` | VARCHAR(100), — | Loại sự kiện nghiệp vụ đã xác định, có thể thiếu. |
-| `correlation_scope` | VARCHAR(100), `NOT NULL`, `live` | Scope của event, phân biệt live/replay. |
+| `correlation_scope` | Domain `n42_correlation_scope`, `NOT NULL`, `live` | Scope của event, phân biệt live/replay. |
 | `normalization_status` | VARCHAR(10), `NOT NULL`, — | Chỉ `success` hoặc `partial`. |
 | `correlation_status` | VARCHAR(20), `NOT NULL`, `pending` | `pending`, `processed`, `skipped`, `failed`. |
 | `attributes` | JSONB, `NOT NULL`, `{}` | Field nghiệp vụ có kiểu theo `event_type`; CHECK là object. |
@@ -98,7 +98,7 @@ Hai phần locator cùng NULL khi `pending/failed` và cùng có khi `success/pa
 | `vendor` | VARCHAR(30), — | Hãng đã xác định. |
 | `program` | VARCHAR(100), — | Tiến trình/tag của nguồn. |
 | `mnemonic` | VARCHAR(100), — | Mã thông điệp của hãng. |
-| `category` | VARCHAR(50), `unknown` | Phân loại tổng quát. |
+| `category` | VARCHAR(50), `NOT NULL`, `unknown` | Phân loại tổng quát. |
 | `message` | TEXT, — | Nội dung thông điệp đã chuẩn hóa. |
 
 PK `(id,received_at)` đáp ứng quy tắc unique của hypertable TimescaleDB theo `received_at`, chunk 1 ngày. `idx_events_pending_v2(correlation_scope,received_at,id)` chỉ chứa `pending` + `success/partial`; hai index tra cứu là `(device_id,event_time DESC)` và `(hostname,event_time DESC)`. Không có `raw_payload`, `event_timestamp` hay `parse_status` trong bảng này. DDL không tự kiểm tra các field JSONB đủ để chạy một rule; dispatcher thực hiện kiểm tra theo contract 001 (trong workspace specs chung).
@@ -114,7 +114,7 @@ PK `(id,received_at)` đáp ứng quy tắc unique của hypertable TimescaleDB 
 | `handler_key` | VARCHAR(100), `NOT NULL`, `unassigned` | Handler được đăng ký. |
 | `handler_revision` | VARCHAR(100), `NOT NULL`, `unassigned` | Revision handler. |
 | `alert_severity` | SMALLINT, — | Nếu có, trong 0–7. |
-| `enabled` | BOOLEAN, `NOT NULL`, `false` | Revision đang bật cho nhóm mới. |
+| `enabled` | BOOLEAN, `NOT NULL`, `false` | Khi bật phải có `handler_key`, `handler_revision` đã gán và `activated_at`. |
 | `definition` | JSONB, `NOT NULL`, — | Tham số/metadata rule; CHECK là object. |
 | `activated_at` | TIMESTAMPTZ, — | Mốc kích hoạt khi có. |
 | `created_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc tạo revision. |
@@ -129,38 +129,42 @@ UNIQUE `(rule_key,version)` chống trùng revision; unique index `uq_rules_one_
 | `incident_name` | VARCHAR(255), `NOT NULL`, — | Tên sự cố. |
 | `rule_key` | VARCHAR(100), `NOT NULL`, — | Luật logic tạo kết luận. |
 | `rule_version` | VARCHAR(100), `NOT NULL`, — | Revision tồn tại của rule đã tạo alert. |
+| `correlation_scope` | Domain `n42_correlation_scope`, `NOT NULL`, — | Writer truyền scope tường minh cho alert và evidence. |
+| `group_values` | JSONB, `NOT NULL`, — | Khóa nhóm theo rule, dạng object. |
+| `state_version` | BIGINT, `NOT NULL`, `1` | Trigger đặt phiên bản đầu là 1 và tăng sau mỗi UPDATE. Engine dùng để phát hiện ghi trên snapshot cũ. |
 | `hostname` | VARCHAR(255), `NOT NULL`, — | Host chính trong snapshot. |
 | `root_cause_type` | VARCHAR(100), `NOT NULL`, — | Phân loại nguyên nhân gốc. |
-| `root_cause_alert_id` | UUID, — | ID tham chiếu nguyên nhân nếu có; DDL hiện **không có FK** cho cột này. |
+| `root_cause_alert_id` | UUID, — | FK tới alert cùng scope với `RESTRICT`; NULL nếu chưa xác định. |
 | `severity` | SMALLINT, `NOT NULL`, — | Mức 0–7. |
-| `status` | VARCHAR(30), `NOT NULL`, `OPEN` | `OPEN`, `INVESTIGATING`, `RESOLVED`, `CLOSED`. |
+| `status` | VARCHAR(30), generated stored | Chiếu theo thứ tự ưu tiên: workflow closed → CLOSED; signal recovered → RESOLVED; workflow acknowledged → INVESTIGATING; còn lại OPEN. |
 | `signal_status` | VARCHAR(12), `NOT NULL`, `active` | Tín hiệu `active` hoặc `recovered`. |
 | `workflow_status` | VARCHAR(15), `NOT NULL`, `new` | Tiến độ `new`, `acknowledged` hoặc `closed`. |
 | `first_seen` | TIMESTAMPTZ, `NOT NULL`, — | Lần xuất hiện đầu trong snapshot. |
 | `last_seen` | TIMESTAMPTZ, `NOT NULL`, — | Lần xuất hiện cuối trong snapshot. |
 | `event_count` | INTEGER, `NOT NULL`, `1` | Số event, CHECK ≥1. |
 | `summary` | TEXT, — | Tóm tắt sự cố. |
-| `evidence` | JSONB, `NOT NULL`, `{}` | Snapshot evidence bổ sung; DDL không áp CHECK object ở bảng này. |
+| `evidence` | JSONB, `NOT NULL`, `{}` | Snapshot evidence bổ sung, CHECK object. |
 | `evidence_review_required` | BOOLEAN, `NOT NULL`, `false` | Cờ cần rà khi correction làm thay đổi bằng chứng hiện hành. |
 | `created_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc tạo. |
-| `updated_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc cập nhật do writer quản lý. |
+| `updated_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Trigger đặt thời điểm của câu lệnh UPDATE. |
 
-FK `(rule_key,rule_version) → rules(rule_key,version)` dùng `ON UPDATE/DELETE RESTRICT`. DDL buộc `first_seen <= last_seen`. `status='CLOSED'` phải đi cùng `workflow_status='closed'` và `signal_status='recovered'`. Index `idx_alerts_lifecycle_last_seen` hỗ trợ tra cứu theo workflow, tín hiệu và giờ xuất hiện cuối. Writer cập nhật `updated_at` và bảo vệ các chuyển trạng thái nghiệp vụ.
+FK `(rule_key,rule_version) → rules(rule_key,version)` dùng `ON UPDATE/DELETE RESTRICT`. DDL buộc `first_seen <= last_seen` và chỉ cho đóng alert khi signal đã recovered. Writer ghi alert và ít nhất một liên kết evidence trong cùng giao dịch. `event_count` không được giảm và phải bằng tổng liên kết lịch sử khi commit. View `alert_evidence_counts` tính hai số hiện hành từ liên kết active. JSON `alerts.evidence` chỉ giữ metadata và counters riêng của rule.
 
 ### 6. `alert_events` — liên kết bằng chứng alert–event
 
 | Cột | Kiểu / mặc định | Ý nghĩa và ràng buộc |
 | --- | --- | --- |
-| `incident_id` | UUID, `NOT NULL`, — | FK tới `alerts.id`; đây là ID sự cố. |
-| `alert_id` | UUID, `NOT NULL`, — | Tên lịch sử; thực tế là `events.id`. |
+| `alert_id` | UUID, `NOT NULL`, — | FK tới `alerts.id`. |
+| `event_id` | UUID, `NOT NULL`, — | ID của event, phần đầu locator. |
+| `correlation_scope` | Domain `n42_correlation_scope`, `NOT NULL`, — | Writer truyền tường minh. FK yêu cầu khớp scope của cả alert và event. |
 | `event_received_at` | TIMESTAMPTZ, `NOT NULL`, — | Phần thời gian của locator event. |
-| `relation_type` | VARCHAR(50), `correlated` | Cách liên kết; có thể NULL vì DDL không ghi `NOT NULL`. |
+| `relation_type` | VARCHAR(50), `NOT NULL`, `correlated` | Baseline chỉ có liên kết trigger `correlated`. Hai số hiện hành bằng nhau cho đến khi có hợp đồng liên kết context. |
 | `matched_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc ghi nhận liên kết. |
 | `evidence_active` | BOOLEAN, `NOT NULL`, `true` | Bằng chứng còn hiệu lực trong kết luận hiện hành. |
 | `invalidated_at` | TIMESTAMPTZ, — | Mốc vô hiệu hóa sau correction. |
 | `invalidation_reason` | TEXT, — | Lý do; khi inactive phải có ít nhất một ký tự không phải khoảng trắng. |
 
-PK `(incident_id,alert_id,event_received_at)` chặn cùng locator event lặp trong một sự cố. FK `incident_id → alerts.id` và `(alert_id,event_received_at) → events(id,received_at)` đều `RESTRICT`. CHECK buộc evidence active không có mốc/lý do invalidation; inactive phải có cả hai. `idx_alert_events_current(incident_id,matched_at DESC) WHERE evidence_active` phục vụ màn hình hiện hành; `idx_alert_events_event_v2(alert_id,event_received_at)` phục vụ truy vết ngược. DDL cho phép một event tham gia nhiều sự cố.
+PK `(alert_id,event_id,event_received_at)` chặn cùng locator event lặp trong một sự cố. Hai FK đến alert và event dùng `RESTRICT`. Evidence active không có mốc hoặc lý do invalidation. Evidence inactive cần cả hai. Index hỗ trợ tra theo alert hoặc locator event. Một event có thể tham gia nhiều sự cố.
 
 ### 7. `alert_state_history` — lịch sử trạng thái sự cố
 
@@ -169,6 +173,8 @@ PK `(incident_id,alert_id,event_received_at)` chặn cùng locator event lặp t
 | `id` | UUID, PK, `gen_random_uuid()` | ID hàng lịch sử. |
 | `alert_id` | UUID, `NOT NULL`, — | FK `alerts.id` với `RESTRICT`. |
 | `state_version` | BIGINT, `NOT NULL`, — | Phiên bản trạng thái, CHECK >0. |
+| `actor` | TEXT, — | Danh tính đã xác thực cho thao tác người dùng. Bắt buộc khi ghi history đóng alert. |
+| `decision_source` | TEXT, — | `syslog`, `timer` hoặc `correction` theo hợp đồng engine. Mỗi hàng history cần ít nhất actor hoặc decision source. |
 | `effective_at` | TIMESTAMPTZ, `NOT NULL`, — | Mốc kết luận có hiệu lực. |
 | `recorded_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc hệ thống ghi lịch sử. |
 | `reason_code` | VARCHAR(100), `NOT NULL`, — | Lý do chuyển trạng thái. |
@@ -176,14 +182,14 @@ PK `(incident_id,alert_id,event_received_at)` chặn cùng locator event lặp t
 | `after_state` | JSONB, `NOT NULL`, — | Snapshot sau; CHECK là object. |
 | `changed_event_locators` | JSONB, `NOT NULL`, `[]` | Các locator thay đổi; CHECK là array, không có FK vật lý trong JSONB. |
 
-UNIQUE `(alert_id,state_version)` bảo đảm một phiên bản cho mỗi alert. `idx_alert_history_recorded(alert_id,recorded_at DESC)` phục vụ audit theo giờ ghi. Ý định thiết kế là append-only; DDL hiện chưa có trigger cấm UPDATE/DELETE nên writer/quyền DB phải bảo vệ quy tắc này.
+UNIQUE `(alert_id,state_version)` chặn trùng phiên bản và trigger chặn UPDATE/DELETE. Writer khóa alert trước khi cấp phiên bản mới và ghi history trong cùng giao dịch. DDL không cưỡng chế số phiên bản liên tục.
 
 ### 8. `rule_group_states` — checkpoint của nhóm/rule
 
 | Cột | Kiểu / mặc định | Ý nghĩa và ràng buộc |
 | --- | --- | --- |
 | `rule_id` | UUID, `NOT NULL`, — | FK tới revision `rules.id`, `RESTRICT`. |
-| `correlation_scope` | VARCHAR(100), `NOT NULL`, — | Scope live/replay của state. |
+| `correlation_scope` | Domain `n42_correlation_scope`, `NOT NULL`, — | Scope live/replay của state. |
 | `group_values` | JSONB, `NOT NULL`, — | Các khóa nhóm; CHECK là object. |
 | `state_schema_version` | INTEGER, `NOT NULL`, — | Phiên bản payload, CHECK >0. |
 | `state_payload` | JSONB, `NOT NULL`, — | State khôi phục; CHECK là object. |
@@ -193,16 +199,16 @@ UNIQUE `(alert_id,state_version)` bảo đảm một phiên bản cho mỗi aler
 | `next_check_at` | TIMESTAMPTZ, — | Mốc đánh giá timer kế tiếp. |
 | `updated_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc cập nhật checkpoint. |
 
-PK `(rule_id,correlation_scope,group_values)` định danh nhóm của một revision/scope. CHECK buộc hai phần locator cuối cùng cùng NULL/cùng có. FK tới `events` kết hợp locator với scope và dùng `RESTRICT`. `idx_rule_group_due(next_check_at) WHERE next_check_at IS NOT NULL` phục vụ scheduler. Writer dùng transaction/compare-and-swap và lưu receipt để tránh checkpoint lùi.
+PK `(rule_id,correlation_scope,group_values)` định danh nhóm của một revision/scope. CHECK buộc hai phần locator cuối cùng cùng NULL/cùng có. FK tới `events` kết hợp locator với scope và dùng `RESTRICT`. Scheduler lọc theo scope và thời điểm đến hạn qua `idx_rule_group_due(correlation_scope,next_check_at)`. Writer dùng transaction/compare-and-swap và lưu receipt để tránh checkpoint lùi.
 
 ### 9. `pipeline_runtime_status` — coverage và receipt runtime
 
 | Cột | Kiểu / mặc định | Ý nghĩa và ràng buộc |
 | --- | --- | --- |
 | `component` | VARCHAR(100), `NOT NULL`, — | Tên writer/component. |
-| `correlation_scope` | VARCHAR(100), `NOT NULL`, — | Scope của dòng trạng thái. |
+| `correlation_scope` | Domain `n42_correlation_scope`, `NOT NULL`, — | Scope của dòng trạng thái. |
 | `owner_instance_id` | VARCHAR(100), — | Instance đang sở hữu nếu có. |
-| `status` | VARCHAR(30), `NOT NULL`, — | Trạng thái runtime do component công bố; DDL chưa giới hạn tập giá trị. |
+| `status` | VARCHAR(30), `NOT NULL`, — | Trạng thái runtime do component công bố; phải có ký tự khác khoảng trắng. |
 | `heartbeat_at` | TIMESTAMPTZ, `NOT NULL`, `now()` | Mốc sống gần nhất. |
 | `coverage_started_at` | TIMESTAMPTZ, — | Mốc bắt đầu coverage có căn cứ. |
 | `details` | JSONB, `NOT NULL`, `{}` | `safe_received_through`, backlog/gap, clock evidence, `inflight`; CHECK là object. |

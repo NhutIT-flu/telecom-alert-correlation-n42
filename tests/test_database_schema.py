@@ -60,14 +60,14 @@ def db() -> sqlite3.Connection:
             WHERE parse_status IN ('success','partial');
         CREATE TABLE alerts (id TEXT PRIMARY KEY);
         CREATE TABLE alert_events (
-            incident_id TEXT NOT NULL REFERENCES alerts(id) ON DELETE RESTRICT,
-            alert_id TEXT NOT NULL,
+            alert_id TEXT NOT NULL REFERENCES alerts(id) ON DELETE RESTRICT,
+            event_id TEXT NOT NULL,
             event_received_at TEXT NOT NULL,
             evidence_active INTEGER NOT NULL DEFAULT 1,
             invalidated_at TEXT,
             invalidation_reason TEXT,
-            PRIMARY KEY (incident_id,alert_id,event_received_at),
-            FOREIGN KEY (alert_id,event_received_at) REFERENCES events(id,received_at)
+            PRIMARY KEY (alert_id,event_id,event_received_at),
+            FOREIGN KEY (event_id,event_received_at) REFERENCES events(id,received_at)
                 ON DELETE RESTRICT,
             CHECK ((evidence_active=1 AND invalidated_at IS NULL AND invalidation_reason IS NULL)
                 OR (evidence_active=0 AND invalidated_at IS NOT NULL
@@ -127,7 +127,7 @@ def test_raw_creator_and_immutable_receipt_are_declared(ddl: str) -> None:
 
 def test_evidence_and_checkpoint_use_composite_locator(ddl: str) -> None:
     assert "FOREIGN KEY(event_id,event_received_at,correlation_scope)" in ddl
-    assert "FOREIGN KEY(alert_id,event_received_at)" in ddl
+    assert "FOREIGN KEY(alert_id,correlation_scope)" in ddl
     assert "FOREIGN KEY(last_event_id,last_event_received_at,correlation_scope)" in ddl
     assert "REFERENCES public.alerts(id) ON DELETE RESTRICT" in ddl
     assert "invalidation_reason TEXT" in ddl
@@ -199,20 +199,20 @@ def test_evidence_many_to_many_correction_and_restrict(db: sqlite3.Connection) -
         (alert_ids[1], event_ids[0]),
     ):
         db.execute(
-            "INSERT INTO alert_events(incident_id,alert_id,event_received_at) VALUES(?,?,'T1')", (alert_id, event_id)
+            "INSERT INTO alert_events(alert_id,event_id,event_received_at) VALUES(?,?,'T1')", (alert_id, event_id)
         )
-    assert db.execute("SELECT count(*) FROM alert_events WHERE incident_id=?", (alert_ids[0],)).fetchone()[0] == 2
-    assert db.execute("SELECT count(*) FROM alert_events WHERE alert_id=?", (event_ids[0],)).fetchone()[0] == 2
+    assert db.execute("SELECT count(*) FROM alert_events WHERE alert_id=?", (alert_ids[0],)).fetchone()[0] == 2
+    assert db.execute("SELECT count(*) FROM alert_events WHERE event_id=?", (event_ids[0],)).fetchone()[0] == 2
     with pytest.raises(sqlite3.IntegrityError):
         db.execute(
-            "INSERT INTO alert_events(incident_id,alert_id,event_received_at) VALUES(?,?,'T1')",
+            "INSERT INTO alert_events(alert_id,event_id,event_received_at) VALUES(?,?,'T1')",
             (alert_ids[0], event_ids[0]),
         )
     with pytest.raises(sqlite3.IntegrityError):
-        db.execute("UPDATE alert_events SET evidence_active=0,invalidated_at='T2' WHERE incident_id=?", (alert_ids[0],))
+        db.execute("UPDATE alert_events SET evidence_active=0,invalidated_at='T2' WHERE alert_id=?", (alert_ids[0],))
     db.execute(
         "UPDATE alert_events SET evidence_active=0,invalidated_at='T2',"
-        "invalidation_reason='CORRECTION' WHERE incident_id=?",
+        "invalidation_reason='CORRECTION' WHERE alert_id=?",
         (alert_ids[0],),
     )
     with pytest.raises(sqlite3.IntegrityError):
@@ -229,11 +229,11 @@ def test_failed_evidence_batch_rolls_back(db: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         with db:
             db.execute(
-                "INSERT INTO alert_events(incident_id,alert_id,event_received_at) VALUES(?,?,'T1')",
+                "INSERT INTO alert_events(alert_id,event_id,event_received_at) VALUES(?,?,'T1')",
                 (alert_id, event_id),
             )
             db.execute(
-                "INSERT INTO alert_events(incident_id,alert_id,event_received_at) VALUES(?,?,'T1')",
+                "INSERT INTO alert_events(alert_id,event_id,event_received_at) VALUES(?,?,'T1')",
                 (alert_id, event_id),
             )
     assert db.execute("SELECT count(*) FROM alert_events").fetchone()[0] == 0
