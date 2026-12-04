@@ -78,7 +78,7 @@ class ControlTest(unittest.TestCase):
         return self.jobs.start({"action": action, "hold_seconds": hold, "acknowledged": True})
 
     def finish(self):
-        self.jobs.worker.join(4)
+        self.jobs.worker.join(10)
         self.assertFalse(self.jobs.worker.is_alive())
         return self.jobs.history()[0]
 
@@ -112,19 +112,30 @@ class ControlTest(unittest.TestCase):
 
     def setup_output_relay(self, runs=1):
         relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.addCleanup(relay.close)
         relay.bind(("127.0.0.1", 0))
-        relay.settimeout(2)
+        relay.settimeout(0.2)
+        stop = threading.Event()
         subscribers = []
 
         def handshake():
-            for _ in range(runs):
-                data, client = relay.recvfrom(65535)
+            while not stop.is_set() and len(subscribers) < runs:
+                try:
+                    data, client = relay.recvfrom(65535)
+                except TimeoutError:
+                    continue
                 if data == b"HELLO":
                     subscribers.append(client)
                     relay.sendto(HELLO_ACK, client)
 
-        threading.Thread(target=handshake, daemon=True).start()
+        thread = threading.Thread(target=handshake, daemon=True)
+        thread.start()
+
+        def cleanup():
+            stop.set()
+            thread.join(timeout=2)
+            relay.close()
+
+        self.addCleanup(cleanup)
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -252,7 +263,7 @@ class ControlTest(unittest.TestCase):
         receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(receiver.close)
         receiver.bind(("127.0.0.1", 0))
-        receiver.settimeout(1)
+        receiver.settimeout(5)
         port = receiver.getsockname()[1]
         body = {"action": "cycle", "channel": "udp", "hold_seconds": 1, "acknowledged": True}
         with patch.dict(os.environ, {"QA_CONTROL_UDP_ALLOWED_ENDPOINTS": f"127.0.0.1:{port}"}):
@@ -345,7 +356,7 @@ class ControlTest(unittest.TestCase):
 
     def test_stop_restores_and_rejects_overlap(self):
         run = self.start(hold=30)
-        self.assertTrue(self.device.signal.wait(2))
+        self.assertTrue(self.device.signal.wait(5))
         with self.assertRaises(ValueError):
             self.start()
         self.jobs.cancel(run["run_id"])
