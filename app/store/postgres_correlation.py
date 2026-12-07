@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from app.models.normalized_event import NormalizedEvent
 from app.models.rule_config import LinkFlapDefinition
 from app.services.correlation_input import InputDecision
-from app.services.sliding_window import GroupKey, Observation, WindowEvaluation
+from app.services.sliding_window import GroupKey, Observation, WindowEvaluation, episode_history
 from app.services.source_coverage import CutoffDecision
 from app.store.correlation_events import project_pending_event
 from app.workers.correlation import Checkpoint
@@ -297,13 +297,15 @@ class PostgresCorrelationStore:
         version, handler_revision, definition = rows[0]
         return int(version), handler_revision, LinkFlapDefinition.model_validate(definition)
 
-    def list_pending_finalized(self, *, source_cutoff: datetime, limit: int) -> list[tuple[UUID, datetime]]:
+    def list_pending_finalized(
+        self, *, source_cutoff: datetime, limit: int
+    ) -> list[tuple[UUID, datetime, datetime | None]]:
         self._require_owner()
         if type(limit) is not int or limit <= 0:
             raise ValueError("limit must be positive")
         with self.connection.cursor() as cursor:
             cursor.execute(
-                """SELECT id,received_at FROM events
+                """SELECT id,received_at,event_time FROM events
                    WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
                      AND correlation_status='pending'
                      AND correlation_details->'rebuild'->>'status' IS DISTINCT FROM 'BLOCKED_REBUILD'
@@ -313,7 +315,7 @@ class PostgresCorrelationStore:
             )
             rows = cursor.fetchall()
         self.connection.commit()
-        return [(UUID(str(event_id)), received_at) for event_id, received_at in rows]
+        return [(UUID(str(event_id)), received_at, event_time) for event_id, received_at, event_time in rows]
 
     def _commit_alert(
         self,
@@ -439,16 +441,16 @@ class PostgresCorrelationStore:
         self._require_owner()
         if len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
             raise RuntimeError("checkpoint observation budget exceeded; history policy required")
-        episode_observations = [
-            item
-            for item in checkpoint.observations
-            if checkpoint.episode_boundary is None or item.event_time > checkpoint.episode_boundary
-        ]
+        episode_observations = episode_history(checkpoint.observations, checkpoint.episode_boundary)
         last_transition = next(
             (
                 episode_observations[index].event_time
                 for index in range(len(episode_observations) - 1, 0, -1)
                 if episode_observations[index].interface_state != episode_observations[index - 1].interface_state
+                and (
+                    checkpoint.episode_boundary is None
+                    or episode_observations[index].event_time > checkpoint.episode_boundary
+                )
             ),
             None,
         )
@@ -617,8 +619,8 @@ class PostgresCorrelationStore:
                              AND e.event_type='interface_state_change'
                              AND e.normalization_status IN ('success','partial')
                              AND e.correlation_status='pending'
-                             AND e.received_at<=%s LIMIT 1""",
-                        (self.scope, group_values["device_id"], group_values["interface_name"], cutoff),
+                             AND (e.event_time<=%s OR e.event_time IS NULL) LIMIT 1""",
+                        (self.scope, group_values["device_id"], group_values["interface_name"], effective_deadline),
                     )
                     if cursor.fetchone() is not None:
                         continue

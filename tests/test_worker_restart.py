@@ -8,7 +8,7 @@ import pytest
 
 from app.models.normalized_event import NormalizedEvent
 from app.services.correlation_input import InputDecision
-from app.services.sliding_window import GroupKey, HistoryIncomplete, WindowEvaluation
+from app.services.sliding_window import GroupKey, HistoryIncomplete, Observation, WindowEvaluation
 from app.workers.correlation import Checkpoint, CorrelationWorker, LateRebuildRequired
 
 T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
@@ -212,6 +212,32 @@ def test_late_event_that_changes_threshold_waits_for_alert_reconciliation() -> N
     assert (late.event_id, late.received_at) not in store.inflight
 
 
+def test_event_at_recovered_boundary_is_deferred_for_episode_reconciliation() -> None:
+    prior, boundary_event = event(1, 5, "DOWN"), event(2, 65, "UP")
+    store = TransactionalStoreFake([prior, boundary_event])
+    store.checkpoints[GROUP] = Checkpoint(
+        1,
+        (Observation(GROUP, prior.event_id, prior.event_time, "DOWN", prior.received_at),),
+        True,
+        T0 + timedelta(seconds=65),
+    )
+    with pytest.raises(LateRebuildRequired, match="episode boundary"):
+        CorrelationWorker(store).process_link_flap(
+            boundary_event.event_id,
+            boundary_event.received_at,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=70),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
+    assert store.deferred[(boundary_event.event_id, boundary_event.received_at)] == "LATE_EPISODE_BOUNDARY"
+    assert store.checkpoints[GROUP].version == 1
+
+
 def test_unfinalized_event_stays_pending_without_checkpoint() -> None:
     item = event(1, 5, "DOWN")
     store = TransactionalStoreFake([item])
@@ -252,6 +278,36 @@ def test_long_stream_retains_bounded_hot_history_and_baseline() -> None:
     assert len(retained) <= 122
     assert retained[0].event_time <= T0 + timedelta(seconds=379)
     assert retained[-1].event_time == T0 + timedelta(seconds=499)
+
+
+def test_recovered_episode_retains_one_boundary_baseline_after_prune() -> None:
+    prior = event(1, 5, "DOWN")
+    items = [event(index + 2, 100 + index, "UP" if index % 2 == 0 else "DOWN") for index in range(300)]
+    store = TransactionalStoreFake([prior, *items])
+    store.checkpoints[GROUP] = Checkpoint(
+        1,
+        (Observation(GROUP, prior.event_id, prior.event_time, "DOWN", prior.received_at),),
+        True,
+        T0 + timedelta(seconds=65),
+    )
+    worker = CorrelationWorker(store)
+    for item in items:
+        worker.process_link_flap(
+            item.event_id,
+            item.received_at,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=500),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=1000,
+        )
+    retained = store.checkpoints[GROUP].observations
+    assert retained[0].event_id == prior.event_id
+    assert retained[-1].event_time == T0 + timedelta(seconds=399)
+    assert len(retained) <= 123
 
 
 def test_cache_has_group_limit_and_reports_size() -> None:

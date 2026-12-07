@@ -583,7 +583,59 @@ def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
         )
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT signal_status,event_count,state_version FROM alerts")
-        assert cursor.fetchall() == [("active", 8, 3)]
+        assert cursor.fetchall() == [("active", 8, 4)]
+        cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
+        assert [row[0] for row in cursor.fetchall()] == [
+            "LINK_FLAP_ACTIVATED",
+            "LINK_FLAP_QUIET_PERIOD",
+            "LINK_FLAP_REACTIVATED",
+            "LINK_FLAP_EXTENDED",
+        ]
+    isolated_db.commit()
+
+
+def test_first_transition_after_recovery_counts_toward_five_new_transitions(isolated_db) -> None:
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    first = [
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+        for index in range(6)
+    ]
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in first:
+        process(worker, locator)
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=85), True, safe_since=T0)) == 1
+
+    for index in range(5):
+        locator = seed_rule_and_event(
+            isolated_db,
+            number=index + 7,
+            seconds=100 + index * 5,
+            state="UP" if index % 2 == 0 else "DOWN",
+        )
+        result = worker.process_link_flap(
+            *locator,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=130),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
+        assert result.count == index + 1
+        assert result.threshold_met is (index == 4)
+        if index == 0:
+            with isolated_db.cursor() as cursor:
+                cursor.execute("SELECT next_check_at,state_payload->>'last_transition_at' FROM rule_group_states")
+                deadline, last_transition = cursor.fetchone()
+                assert deadline == T0 + timedelta(seconds=160)
+                assert last_transition == (T0 + timedelta(seconds=100)).isoformat()
+            isolated_db.commit()
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "active"
         cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
         assert [row[0] for row in cursor.fetchall()] == [
             "LINK_FLAP_ACTIVATED",
@@ -696,6 +748,55 @@ def test_poller_uses_enabled_rule_and_processes_source_order_before_timer(isolat
     assert RecoveryTimer(store, reader).run_once(now) == 1
 
 
+def test_poller_replays_older_quiet_deadline_before_later_backlog_event(isolated_db) -> None:
+    for index in range(6):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+    later = seed_rule_and_event(isolated_db, number=7, seconds=100, state="UP")
+    now = T0 + timedelta(seconds=200)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=now)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert CorrelationPoller(store, reader).run_once(now) == 7
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "recovered"
+        cursor.execute("SELECT reason_code,effective_at FROM alert_state_history ORDER BY state_version")
+        assert cursor.fetchall() == [
+            ("LINK_FLAP_ACTIVATED", T0 + timedelta(seconds=25)),
+            ("LINK_FLAP_QUIET_PERIOD", T0 + timedelta(seconds=85)),
+        ]
+        cursor.execute("SELECT state_payload->>'last_transition_at' FROM rule_group_states")
+        assert cursor.fetchone()[0] == (T0 + timedelta(seconds=100)).isoformat()
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s", (str(later[0]), later[1])
+        )
+        assert cursor.fetchone()[0] == "processed"
+    isolated_db.commit()
+
+
+def test_poller_applies_event_at_quiet_deadline_before_timer(isolated_db) -> None:
+    for index in range(6):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+    seed_rule_and_event(isolated_db, number=7, seconds=85, state="UP")
+    now = T0 + timedelta(seconds=200)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=now)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert CorrelationPoller(store, reader).run_once(now) == 7
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "active"
+        cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
+        assert [row[0] for row in cursor.fetchall()] == ["LINK_FLAP_ACTIVATED"]
+        cursor.execute("SELECT next_check_at FROM rule_group_states")
+        assert cursor.fetchone()[0] == T0 + timedelta(seconds=145)
+    isolated_db.commit()
+
+
 def test_poller_defers_late_reconciliation_and_continues_other_groups(isolated_db) -> None:
     for index, (seconds, state) in enumerate(
         [(0, "UP"), (10, "DOWN"), (20, "UP"), (40, "DOWN"), (50, "UP"), (60, "UP")]
@@ -782,6 +883,7 @@ def test_quiet_timer_waits_for_inflight_correlation_receipt(isolated_db) -> None
     assert publisher.publish(
         CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
     )
+    assert RecoveryTimer(store, reader).run_once(second_now) == 0
     pending = store.load_pending_event(*locator)
     assert pending is not None
     group = GroupKey("interface_link_flap", 1, "1", "live", DEVICE, "Gi0/0")

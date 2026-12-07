@@ -4,6 +4,11 @@ Run one correlation poller and one timer process per database. The poller uses
 advisory lock `(42, 37)` and selects finalized pending events in source-time
 order from the enabled PostgreSQL rule revision. The timer uses `(42, 38)` and
 polls for due LinkFlap checkpoints.
+Before an event at source time `t`, the poller applies eligible quiet deadlines
+strictly earlier than `t`. Pending events at a deadline block the timer until
+those events are handled, including when `received_at` is later than the source
+cutoff. A recovered episode keeps the final prior state as its baseline, so the
+first opposite state after the boundary counts as a new transition.
 
 ```powershell
 $env:N42_DATABASE_DSN = '<PostgreSQL DSN>'

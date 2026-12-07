@@ -16,6 +16,7 @@ from app.services.sliding_window import (
     GroupKey,
     Observation,
     WindowEvaluation,
+    episode_history,
     evaluate_link_flap_window,
     rebuild_affected_endpoints,
 )
@@ -132,6 +133,9 @@ class CorrelationWorker:
         observation = Observation(
             group, event.event_id, event.event_time, event.fields["interface_state"], event.received_at
         )
+        if durable.episode_boundary is not None and event.event_time <= durable.episode_boundary:
+            self.store.defer_rebuild(group, event, batch_id, "LATE_EPISODE_BOUNDARY")
+            raise LateRebuildRequired("late event crosses a recovered episode boundary")
         late = any(item.event_time > event.event_time for item in durable.observations)
         if late:
             frontier = durable.observations[-1].event_time
@@ -172,6 +176,15 @@ class CorrelationWorker:
         earliest = event.event_time - timedelta(seconds=2 * window_seconds)
         first_kept = next((index for index, item in enumerate(retained) if item.event_time >= earliest), len(retained))
         retained = retained[max(0, first_kept - 1) :]
+        if durable.episode_boundary is not None:
+            boundary_baseline = next(
+                (item for item in reversed(durable.observations) if item.event_time <= durable.episode_boundary),
+                None,
+            )
+            if boundary_baseline is None:
+                raise ValueError("recovered episode has no boundary baseline")
+            if boundary_baseline not in retained:
+                retained = (boundary_baseline,) + retained
         candidate = Checkpoint(
             durable.version + 1,
             retained,
@@ -179,11 +192,7 @@ class CorrelationWorker:
             durable.episode_boundary,
             durable.episode_history_version,
         )
-        episode_observations = [
-            item
-            for item in candidate.observations
-            if candidate.episode_boundary is None or item.event_time > candidate.episode_boundary
-        ]
+        episode_observations = episode_history(candidate.observations, candidate.episode_boundary)
         result = evaluate_link_flap_window(
             episode_observations,
             group_key=group,
@@ -191,6 +200,7 @@ class CorrelationWorker:
             window_seconds=window_seconds,
             min_transitions=min_transitions,
             history_complete=candidate.history_complete,
+            transition_floor=candidate.episode_boundary,
         )
         self.store.commit_result(
             group_key=group,

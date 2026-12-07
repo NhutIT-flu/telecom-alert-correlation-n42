@@ -3,11 +3,11 @@
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from app.services.correlation_input import InputDecision
-from app.services.source_coverage import advance_source_cutoff
+from app.services.source_coverage import CutoffDecision, advance_source_cutoff
 from app.store.postgres_correlation import PostgresCorrelationStore
 from app.workers.correlation import CorrelationWorker, LateRebuildRequired
 from app.workers.recovery_timer import PostgresCoverageReader
@@ -41,9 +41,14 @@ class CorrelationPoller:
         if definition.recovery.quiet_seconds != 60:
             raise RuntimeError("this worker revision only supports quiet_seconds=60")
         processed = 0
-        for event_id, received_at in self.store.list_pending_finalized(
+        previous_event_time: datetime | None = None
+        for event_id, received_at, event_time in self.store.list_pending_finalized(
             source_cutoff=decision.source_cutoff, limit=self.batch_max_events
         ):
+            if event_time is not None and event_time != previous_event_time:
+                before_event = min(decision.source_cutoff, event_time - timedelta(microseconds=1))
+                self.store.recover_due_alerts(CutoffDecision(before_event, True, safe_since=decision.safe_since))
+            previous_event_time = event_time
             try:
                 result = self.worker.process_link_flap(
                     event_id,

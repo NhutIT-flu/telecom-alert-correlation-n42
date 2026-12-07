@@ -63,6 +63,7 @@ def evaluate_link_flap_window(
     window_seconds: int,
     min_transitions: int,
     history_complete: bool,
+    transition_floor: datetime | None = None,
 ) -> WindowEvaluation:
     """Count UP↔DOWN transitions in ``(as_of-window_seconds, as_of]``.
 
@@ -77,6 +78,10 @@ def evaluate_link_flap_window(
     if type(min_transitions) is not int or min_transitions <= 0:
         raise ValueError("min_transitions must be a positive integer")
     _require_utc(as_of)
+    if transition_floor is not None:
+        _require_utc(transition_floor)
+        if transition_floor > as_of:
+            raise ValueError("transition floor is after evaluation time")
 
     unique: dict[UUID, Observation] = {}
     for item in observations:
@@ -92,6 +97,8 @@ def evaluate_link_flap_window(
 
     ordered = sorted((item for item in unique.values() if item.event_time <= as_of), key=lambda item: item.event_time)
     start = as_of - timedelta(seconds=window_seconds)
+    if transition_floor is not None:
+        start = max(start, transition_floor)
     previous_state: str | None = None
     previous_time: datetime | None = None
     transition_ids: list[UUID] = []
@@ -102,6 +109,19 @@ def evaluate_link_flap_window(
             transition_ids.append(item.event_id)
         previous_state, previous_time = item.interface_state, item.event_time
     return WindowEvaluation(tuple(transition_ids), len(transition_ids), len(transition_ids) >= min_transitions)
+
+
+def episode_history(observations: tuple[Observation, ...], boundary: datetime | None) -> list[Observation]:
+    """Retain the state before recovery as a baseline, then only new observations."""
+    if boundary is None:
+        return list(observations)
+    _require_utc(boundary)
+    baseline = max(
+        (item for item in observations if item.event_time <= boundary), key=lambda item: item.event_time, default=None
+    )
+    if baseline is None:
+        raise HistoryIncomplete("episode boundary has no prior baseline")
+    return [baseline, *(item for item in observations if item.event_time > boundary)]
 
 
 def rebuild_affected_endpoints(
