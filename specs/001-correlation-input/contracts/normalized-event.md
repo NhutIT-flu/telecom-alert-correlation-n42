@@ -56,7 +56,7 @@ Thiếu field có thể được biểu diễn bằng vắng mặt và diagnosti
 
 ## Schema bgp_session_observation v1
 
-Phần bổ sung cho [BGP004](../../004-bgp-peer-down/spec.md), không thay envelope hoặc nghĩa interface_state_change v1. `normalization_schema_version=1` cho profile/schema ban đầu này, parser_revision xác định adapter; publication của catalog phải liệt kê type/schema được hỗ trợ. Đây là contract đích chưa có parser Cisco BGP bàn giao.
+Phần bổ sung cho BGP004, không thay envelope hoặc nghĩa interface_state_change v1. `normalization_schema_version=1` cho profile/schema ban đầu này, parser_revision xác định adapter; publication của catalog phải liệt kê type/schema được hỗ trợ. Đây là contract đích chưa có parser Cisco BGP bàn giao.
 
 | Field trong fields | Kiểu / yêu cầu |
 |---|---|
@@ -69,7 +69,7 @@ Phần bổ sung cho [BGP004](../../004-bgp-peer-down/spec.md), không thay enve
 
 device_id/event_time/time_status/scope/ID/received_at và source_metadata theo envelope ở trên. Căn cứ parsed/inferred phải qua kiểm tra nguồn tương tự interface; unknown time không đủ xét rule. `peer_ip` chuẩn hóa bằng IP parser, không chỉ regex; nguồn link-local/nhiều local endpoints có identity chưa đủ không được bật. Event Established không phải do client tự gắn trạng thái mà do adapter đã xác minh log Up/Established.
 
-Sequence nguồn nếu dùng phải có metadata chứng minh phạm vi/thứ tự; UUID, thứ tự nhận hoặc sequence syslog không được tự giả thành session sequence. DOWN và Established cùng timestamp thiếu sequence đáng tin cậy tạo ordering_ambiguous và guard thời gian. Reason-only notification giữ sự kiện riêng/truy vết, không tạo observation DOWN hoặc sửa event BGP đã commit. Hợp đồng adapter/handler bổ sung ở [004](../../004-bgp-peer-down/contracts/bgp-peer-down.md).
+Sequence nguồn nếu dùng phải có metadata chứng minh phạm vi/thứ tự; UUID, thứ tự nhận hoặc sequence syslog không được tự giả thành session sequence. DOWN và Established cùng timestamp thiếu sequence đáng tin cậy tạo ordering_ambiguous và guard thời gian. Reason-only notification giữ sự kiện riêng/truy vết, không tạo observation DOWN hoặc sửa event BGP đã commit. Hợp đồng adapter/handler bổ sung ở 004.
 
 ## Schema bgp_session_diagnostic v1
 
