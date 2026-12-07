@@ -47,6 +47,9 @@ class CorrelationStore(Protocol):
     def has_alert_history(self, group_key: GroupKey) -> bool:
         """True if a late correction could affect a published alert."""
 
+    def defer_rebuild(self, group_key: GroupKey, event: NormalizedEvent, batch_id: UUID, reason_code: str) -> None:
+        """Persist a group guard and release this receipt without finalizing the event."""
+
     def finalize_input(
         self,
         event: NormalizedEvent,
@@ -138,6 +141,7 @@ class CorrelationWorker:
                 or event.event_time < frontier - timedelta(seconds=window_seconds)
                 or event.event_time < durable.observations[0].event_time
             ):
+                self.store.defer_rebuild(group, event, batch_id, "LATE_HISTORY_OR_ALERT")
                 raise LateRebuildRequired("late event needs persisted history and alert reconciliation")
             rebuilt = tuple(sorted(durable.observations + (observation,), key=lambda item: item.event_time))
             affected = rebuild_affected_endpoints(
@@ -150,6 +154,7 @@ class CorrelationWorker:
                 history_complete=durable.history_complete,
             )
             if any(item.evaluation.threshold_met for item in affected):
+                self.store.defer_rebuild(group, event, batch_id, "LATE_THRESHOLD_RECONCILIATION")
                 raise LateRebuildRequired("late event changes a published threshold decision")
             candidate = Checkpoint(durable.version + 1, rebuilt, True)
             result = affected[-1].evaluation

@@ -1,7 +1,7 @@
 """Storage v2 adapter for one finalized LinkFlap event per transaction."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -227,6 +227,61 @@ class PostgresCorrelationStore:
         self.connection.commit()
         return found
 
+    def defer_rebuild(self, group_key: GroupKey, event: NormalizedEvent, batch_id: UUID, reason_code: str) -> None:
+        """Keep a blocked late locator pending while allowing other groups to progress."""
+        self._require_owner()
+        if group_key.correlation_scope != self.scope:
+            raise ValueError("rebuild scope differs from owner scope")
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                rule_id = self._rule_id(cursor, group_key)
+                cursor.execute(
+                    """SELECT details->'inflight' FROM pipeline_runtime_status
+                       WHERE component='correlation' AND correlation_scope=%s FOR UPDATE""",
+                    (self.scope,),
+                )
+                row = cursor.fetchone()
+                receipt = row[0] if row is not None else None
+                locator = {"event_id": str(event.event_id), "received_at": event.received_at.isoformat()}
+                if (
+                    receipt is None
+                    or receipt.get("batch_id") != str(batch_id)
+                    or receipt.get("event_locators") != [locator]
+                    or receipt.get("registry_rule_ids") != [str(rule_id)]
+                    or receipt.get("owner_instance_id") != self.owner_instance_id
+                ):
+                    raise RuntimeError("work receipt does not match the deferred rebuild")
+                detected_at = datetime.now(timezone.utc).isoformat()
+                details = {
+                    "rebuild": {"status": "BLOCKED_REBUILD", "reason_code": reason_code, "detected_at": detected_at},
+                    "guard": {
+                        "kind": "BLOCKED_FOR_QUIET",
+                        "reason_code": reason_code,
+                        "scope_kind": "group",
+                        "device_id": str(group_key.device_id),
+                        "interface_name": group_key.interface_name,
+                        "rule_id": str(rule_id),
+                        "causal_event_id": str(event.event_id),
+                        "raised_at": detected_at,
+                        "released_at": None,
+                    },
+                }
+                cursor.execute(
+                    """UPDATE events SET correlation_details=correlation_details || %s::jsonb
+                       WHERE id=%s AND received_at=%s AND correlation_scope=%s
+                         AND correlation_status='pending'""",
+                    (json.dumps(details), str(event.event_id), event.received_at, self.scope),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("deferred event locator is no longer pending")
+                cursor.execute(
+                    """UPDATE pipeline_runtime_status SET details=details-'inflight',row_version=row_version+1
+                       WHERE component='correlation' AND correlation_scope=%s""",
+                    (self.scope,),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("work receipt disappeared during defer")
+
     def load_enabled_link_flap(self) -> tuple[int, str, LinkFlapDefinition] | None:
         self._require_owner()
         with self.connection.cursor() as cursor:
@@ -251,6 +306,7 @@ class PostgresCorrelationStore:
                 """SELECT id,received_at FROM events
                    WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
                      AND correlation_status='pending'
+                     AND correlation_details->'rebuild'->>'status' IS DISTINCT FROM 'BLOCKED_REBUILD'
                      AND (event_time<=%s OR event_time IS NULL)
                    ORDER BY event_time NULLS FIRST,received_at,id LIMIT %s""",
                 (self.scope, source_cutoff, limit),
@@ -515,6 +571,14 @@ class PostgresCorrelationStore:
         resolved = 0
         with self.connection:
             with self.connection.cursor() as cursor:
+                cursor.execute(
+                    """SELECT details->'inflight' FROM pipeline_runtime_status
+                       WHERE component='correlation' AND correlation_scope=%s FOR UPDATE""",
+                    (self.scope,),
+                )
+                receipt = cursor.fetchone()
+                if receipt is None or receipt[0] is not None:
+                    return 0
                 cursor.execute(
                     """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
                               a.signal_status,a.workflow_status,a.event_count,a.last_seen

@@ -41,6 +41,7 @@ class TransactionalStoreFake:
         self.results: list[WindowEvaluation] = []
         self.fail_commit = False
         self.inflight: dict[tuple[UUID, datetime], UUID] = {}
+        self.deferred: dict[tuple[UUID, datetime], str] = {}
 
     def load_pending_event(self, event_id: UUID, received_at: datetime) -> NormalizedEvent | None:
         locator = (event_id, received_at)
@@ -55,6 +56,12 @@ class TransactionalStoreFake:
 
     def has_alert_history(self, group_key: GroupKey) -> bool:
         return False
+
+    def defer_rebuild(self, group_key: GroupKey, item: NormalizedEvent, batch_id: UUID, reason_code: str) -> None:
+        locator = (item.event_id, item.received_at)
+        assert self.inflight[locator] == batch_id
+        self.deferred[locator] = reason_code
+        del self.inflight[locator]
 
     def finalize_input(
         self,
@@ -201,6 +208,8 @@ def test_late_event_that_changes_threshold_waits_for_alert_reconciliation() -> N
             min_transitions=5,
         )
     assert (late.event_id, late.received_at) not in store.completed
+    assert store.deferred[(late.event_id, late.received_at)] == "LATE_THRESHOLD_RECONCILIATION"
+    assert (late.event_id, late.received_at) not in store.inflight
 
 
 def test_unfinalized_event_stays_pending_without_checkpoint() -> None:

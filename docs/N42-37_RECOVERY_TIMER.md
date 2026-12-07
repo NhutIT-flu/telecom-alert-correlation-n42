@@ -24,6 +24,15 @@ step is approved. This worker revision accepts `quiet_seconds=60`; other values
 fail at startup of a polling cycle instead of silently using the wrong deadline.
 The default event batch is 500 and idle polling interval is 200 ms.
 
+If a late event needs history or alert reconciliation, the poller records
+`correlation_details.rebuild.status=BLOCKED_REBUILD` and a group-scoped
+`BLOCKED_FOR_QUIET` guard, leaves that event pending, and continues other groups.
+The pending event is excluded from ordinary polling to avoid repeating the same
+failed evaluation. Inspect these rows and resolve them through a controlled
+rebuild with audit; this worker revision does not perform that reconciliation or
+release the guard automatically. Do not clear the guard merely to resume quiet
+recovery.
+
 `PostgresCoveragePublisher.publish(CoverageProof(...), now_utc=...)` writes the
 coverage row. The upstream ingress/normalization worker must supply an attested
 `safe_received_through`, `safe_since`, `ingress_drained`, `unresolved_gap`, clock verification,
@@ -32,6 +41,8 @@ database before marking the coverage safe. Correlation-pending events remain
 eligible for polling; the recovery timer checks them per group. It cannot infer that an in-memory
 receiver queue is empty; the upstream worker must prove that fact. Do not call
 the publisher with `ingress_drained=True` merely because a database query is empty.
+The timer also waits while a correlation receipt is in flight, so it cannot
+resolve a quiet group between an event claim and its result or guard commit.
 
 The configured component must write a row to `pipeline_runtime_status` for the
 same scope. `coverage_started_at` and a heartbeat no older than 10 seconds are

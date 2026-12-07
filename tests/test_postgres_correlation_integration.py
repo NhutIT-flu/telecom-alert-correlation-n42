@@ -1,5 +1,6 @@
 """Isolated Storage v2 transaction tests; set N42_TEST_DB_DSN to run."""
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.store.postgres_correlation import PostgresCorrelationStore
+from app.services.sliding_window import GroupKey
 from app.services.source_coverage import CutoffDecision
 from app.workers.correlation import CorrelationWorker
 from app.workers.correlation_poller import CorrelationPoller
@@ -60,7 +62,13 @@ def isolated_db():
 
 
 def seed_rule_and_event(
-    db, *, number: int = 1, seconds: int = 0, state: str = "UP", received_seconds: int | None = None
+    db,
+    *,
+    number: int = 1,
+    seconds: int = 0,
+    state: str = "UP",
+    received_seconds: int | None = None,
+    interface_name: str = "Gi0/0",
 ):
     event_id, raw_id = UUID(int=number), uuid4()
     received_at = T0 + timedelta(seconds=(seconds + 1 if received_seconds is None else received_seconds))
@@ -93,7 +101,7 @@ def seed_rule_and_event(
                 str(raw_id),
                 event_time,
                 str(DEVICE),
-                '{"interface_name":"Gi0/0","interface_state":"' + state + '","interface_layer":"physical"}',
+                json.dumps({"interface_name": interface_name, "interface_state": state, "interface_layer": "physical"}),
                 '{"normalization_schema_version":1,"parser_revision":"synthetic-v1"}',
             ),
         )
@@ -686,6 +694,103 @@ def test_poller_uses_enabled_rule_and_processes_source_order_before_timer(isolat
         assert cursor.fetchone()[0] == 0
     isolated_db.commit()
     assert RecoveryTimer(store, reader).run_once(now) == 1
+
+
+def test_poller_defers_late_reconciliation_and_continues_other_groups(isolated_db) -> None:
+    for index, (seconds, state) in enumerate(
+        [(0, "UP"), (10, "DOWN"), (20, "UP"), (40, "DOWN"), (50, "UP"), (60, "UP")]
+    ):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=seconds, state=state)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    first_now = T0 + timedelta(seconds=90)
+    assert publisher.publish(
+        CoverageProof(first_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=first_now
+    )
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    poller = CorrelationPoller(store, reader)
+    assert poller.run_once(first_now) == 6
+
+    late = seed_rule_and_event(isolated_db, number=7, seconds=55, state="DOWN", received_seconds=95)
+    other = seed_rule_and_event(isolated_db, number=8, seconds=70, interface_name="Gi0/1")
+    second_now = T0 + timedelta(seconds=100)
+    assert publisher.publish(
+        CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
+    )
+    assert poller.run_once(second_now) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status,correlation_details FROM events WHERE id=%s AND received_at=%s",
+            (str(late[0]), late[1]),
+        )
+        status, details = cursor.fetchone()
+        assert status == "pending"
+        assert details["rebuild"]["status"] == "BLOCKED_REBUILD"
+        assert details["rebuild"]["reason_code"] == "LATE_THRESHOLD_RECONCILIATION"
+        assert details["guard"]["kind"] == "BLOCKED_FOR_QUIET"
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s", (str(other[0]), other[1])
+        )
+        assert cursor.fetchone()[0] == "processed"
+        cursor.execute("SELECT details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone()[0] is False
+    isolated_db.commit()
+    assert store.list_pending_finalized(source_cutoff=second_now, limit=10) == []
+
+
+def test_deferred_late_event_guard_blocks_quiet_recovery(isolated_db) -> None:
+    for index in range(6):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    first_now = T0 + timedelta(seconds=90)
+    assert publisher.publish(
+        CoverageProof(first_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=first_now
+    )
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    poller = CorrelationPoller(store, reader)
+    assert poller.run_once(first_now) == 6
+    seed_rule_and_event(isolated_db, number=7, seconds=12, state="UP", received_seconds=95)
+    second_now = T0 + timedelta(seconds=100)
+    assert publisher.publish(
+        CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
+    )
+    assert poller.run_once(second_now) == 0
+    assert RecoveryTimer(store, reader).run_once(second_now) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "active"
+    isolated_db.commit()
+
+
+def test_quiet_timer_waits_for_inflight_correlation_receipt(isolated_db) -> None:
+    for index in range(6):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    first_now = T0 + timedelta(seconds=90)
+    assert publisher.publish(
+        CoverageProof(first_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=first_now
+    )
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert CorrelationPoller(store, reader).run_once(first_now) == 6
+    locator = seed_rule_and_event(isolated_db, number=7, seconds=80, state="UP", received_seconds=99)
+    second_now = T0 + timedelta(seconds=100)
+    assert publisher.publish(
+        CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
+    )
+    pending = store.load_pending_event(*locator)
+    assert pending is not None
+    group = GroupKey("interface_link_flap", 1, "1", "live", DEVICE, "Gi0/0")
+    store.claim_event(group, pending)
+    assert RecoveryTimer(store, reader).run_once(second_now) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "active"
+    isolated_db.commit()
 
 
 def test_unknown_commit_response_is_resolved_from_durable_progress(isolated_db) -> None:

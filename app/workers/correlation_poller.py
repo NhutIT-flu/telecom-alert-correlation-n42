@@ -9,7 +9,7 @@ from uuid import uuid4
 from app.services.correlation_input import InputDecision
 from app.services.source_coverage import advance_source_cutoff
 from app.store.postgres_correlation import PostgresCorrelationStore
-from app.workers.correlation import CorrelationWorker
+from app.workers.correlation import CorrelationWorker, LateRebuildRequired
 from app.workers.recovery_timer import PostgresCoverageReader
 
 logger = logging.getLogger(__name__)
@@ -44,19 +44,23 @@ class CorrelationPoller:
         for event_id, received_at in self.store.list_pending_finalized(
             source_cutoff=decision.source_cutoff, limit=self.batch_max_events
         ):
-            result = self.worker.process_link_flap(
-                event_id,
-                received_at,
-                rule_key="interface_link_flap",
-                config_version=version,
-                handler_revision=revision,
-                scope=self.store.scope,
-                source_cutoff=decision.source_cutoff,
-                time_verified=True,
-                window_seconds=definition.parameters.window_seconds,
-                min_transitions=definition.parameters.min_transitions,
-                interface_layer=definition.parameters.interface_layer,
-            )
+            try:
+                result = self.worker.process_link_flap(
+                    event_id,
+                    received_at,
+                    rule_key="interface_link_flap",
+                    config_version=version,
+                    handler_revision=revision,
+                    scope=self.store.scope,
+                    source_cutoff=decision.source_cutoff,
+                    time_verified=True,
+                    window_seconds=definition.parameters.window_seconds,
+                    min_transitions=definition.parameters.min_transitions,
+                    interface_layer=definition.parameters.interface_layer,
+                )
+            except LateRebuildRequired as exc:
+                logger.warning("deferred late LinkFlap event %s for rebuild: %s", event_id, exc)
+                continue
             if result is not None and (not isinstance(result, InputDecision) or result.kind != "DEFER"):
                 processed += 1
         return processed
