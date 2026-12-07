@@ -31,10 +31,15 @@ class PostgresCoverageReader:
         self.connection.commit()
         heartbeat, started, details = row if row is not None else (None, None, {})
         safe_raw = details.get("safe_received_through")
+        since_raw = details.get("safe_since")
         try:
             safe = datetime.fromisoformat(safe_raw) if isinstance(safe_raw, str) else None
         except ValueError:
             safe = None
+        try:
+            safe_since = datetime.fromisoformat(since_raw) if isinstance(since_raw, str) else None
+        except ValueError:
+            safe_since = None
         fresh = (
             started is not None
             and heartbeat is not None
@@ -48,6 +53,7 @@ class PostgresCoverageReader:
             unresolved_gap=details.get("unresolved_gap") is not False,
             clock_verified=details.get("clock_verified") is True,
             clock_margin_ms=details.get("clock_margin_ms"),
+            safe_since=safe_since,
         )
 
 

@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.models.normalized_event import NormalizedEvent
+from app.services.correlation_input import InputDecision
 from app.services.sliding_window import GroupKey, Observation, WindowEvaluation
 from app.services.source_coverage import CutoffDecision
 from app.store.correlation_events import project_pending_event
@@ -72,6 +73,65 @@ class PostgresCorrelationStore:
         if row["device_id"] is not None:
             row["device_id"] = UUID(str(row["device_id"]))
         return project_pending_event(row)
+
+    def finalize_input(
+        self,
+        event: NormalizedEvent,
+        decision: InputDecision,
+        *,
+        rule_key: str,
+        config_version: int,
+        handler_revision: str,
+    ) -> None:
+        self._require_owner()
+        if decision.kind not in ("NOT_APPLICABLE", "INVALID_FOR_RULE"):
+            raise ValueError("only terminal non-APPLY decisions can be finalized")
+        guard = None
+        if decision.kind == "INVALID_FOR_RULE" and event.event_type == "interface_state_change":
+            name = event.fields.get("interface_name")
+            guard = {
+                "kind": "BLOCKED_FOR_QUIET",
+                "reason_code": decision.reason_code,
+                "scope_kind": (
+                    "group"
+                    if event.device_id and isinstance(name, str) and name.strip()
+                    else ("device" if event.device_id else "scope")
+                ),
+                "device_id": str(event.device_id) if event.device_id else None,
+                "interface_name": name if isinstance(name, str) and name.strip() else None,
+                "raised_at": event.received_at.isoformat(),
+                "released_at": None,
+            }
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id FROM rules WHERE rule_key=%s AND version=%s AND handler_revision=%s",
+                    (rule_key, str(config_version), handler_revision),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise RuntimeError("published rule revision is unavailable")
+                rule_id = str(row[0])
+                details = {
+                    "contract_version": 1,
+                    "registry_rule_ids": [rule_id],
+                    "rule_dispositions": [
+                        {"rule_id": rule_id, "kind": decision.kind, "reason_code": decision.reason_code}
+                    ],
+                }
+                if guard is not None:
+                    guard["rule_id"] = rule_id
+                    guard["causal_event_id"] = str(event.event_id)
+                    details["guard"] = guard
+                cursor.execute(
+                    """UPDATE events SET correlation_status='processed',
+                           correlation_details=correlation_details || %s::jsonb
+                       WHERE id=%s AND received_at=%s AND correlation_scope=%s
+                         AND correlation_status='pending'""",
+                    (json.dumps(details), str(event.event_id), event.received_at, self.scope),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("input locator is no longer pending")
 
     def claim_event(self, group_key: GroupKey, event: NormalizedEvent) -> UUID:
         self._require_owner()
@@ -145,7 +205,14 @@ class PostgresCorrelationStore:
             )
             for item in payload["observations"]
         )
-        return Checkpoint(checkpoint_version, observations, True)
+        boundary = payload.get("episode_boundary")
+        return Checkpoint(
+            checkpoint_version,
+            observations,
+            True,
+            datetime.fromisoformat(boundary["effective_at"]) if isinstance(boundary, dict) else None,
+            boundary.get("history_version") if isinstance(boundary, dict) else None,
+        )
 
     def _commit_alert(
         self,
@@ -271,8 +338,33 @@ class PostgresCorrelationStore:
         self._require_owner()
         if len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
             raise RuntimeError("checkpoint observation budget exceeded; history policy required")
+        episode_observations = [
+            item
+            for item in checkpoint.observations
+            if checkpoint.episode_boundary is None or item.event_time > checkpoint.episode_boundary
+        ]
+        last_transition = next(
+            (
+                episode_observations[index].event_time
+                for index in range(len(episode_observations) - 1, 0, -1)
+                if episode_observations[index].interface_state != episode_observations[index - 1].interface_state
+            ),
+            None,
+        )
+        next_check_at = (
+            last_transition + timedelta(seconds=LINK_FLAP_QUIET_SECONDS) if last_transition is not None else None
+        )
         payload = {
             "history_complete": True,
+            "last_transition_at": last_transition.isoformat() if last_transition is not None else None,
+            "episode_boundary": (
+                {
+                    "effective_at": checkpoint.episode_boundary.isoformat(),
+                    "history_version": checkpoint.episode_history_version,
+                }
+                if checkpoint.episode_boundary is not None
+                else None
+            ),
             "observations": [
                 {
                     "event_id": str(item.event_id),
@@ -318,7 +410,7 @@ class PostgresCorrelationStore:
                             json.dumps(payload),
                             str(event.event_id),
                             event.received_at,
-                            event.event_time + timedelta(seconds=LINK_FLAP_QUIET_SECONDS),
+                            next_check_at,
                         ),
                     )
                 else:
@@ -333,7 +425,7 @@ class PostgresCorrelationStore:
                             checkpoint.version,
                             str(event.event_id),
                             event.received_at,
-                            event.event_time + timedelta(seconds=LINK_FLAP_QUIET_SECONDS),
+                            next_check_at,
                             str(rule_id),
                             self.scope,
                             self._group_values(group_key),
@@ -371,7 +463,7 @@ class PostgresCorrelationStore:
         """Resolve quiet groups only after verified source coverage passes their deadline."""
         self._require_owner()
         cutoff = decision.source_cutoff
-        if not decision.timer_allowed or cutoff is None:
+        if not decision.timer_allowed or cutoff is None or decision.safe_since is None:
             return 0
         if type(limit) is not int or limit <= 0:
             raise ValueError("limit must be positive")
@@ -379,7 +471,7 @@ class PostgresCorrelationStore:
         with self.connection:
             with self.connection.cursor() as cursor:
                 cursor.execute(
-                    """SELECT s.rule_id,s.group_values,s.next_check_at,a.id,a.state_version,
+                    """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
                               a.signal_status,a.workflow_status,a.event_count,a.last_seen
                        FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
                        JOIN alerts a ON a.rule_key=r.rule_key AND a.correlation_scope=s.correlation_scope
@@ -390,9 +482,25 @@ class PostgresCorrelationStore:
                     (self.scope, cutoff, limit),
                 )
                 due = cursor.fetchall()
-                for rule_id, group_values, deadline, alert_id, version, signal, workflow, count, last_seen in due:
-                    if signal != "active" or deadline > cutoff:
+                for (
+                    rule_id,
+                    group_values,
+                    deadline,
+                    payload,
+                    alert_id,
+                    version,
+                    signal,
+                    workflow,
+                    count,
+                    last_seen,
+                ) in due:
+                    effective_deadline = max(deadline, decision.safe_since + timedelta(seconds=LINK_FLAP_QUIET_SECONDS))
+                    if signal != "active" or effective_deadline > cutoff:
                         continue
+                    observations = payload.get("observations") or []
+                    if not observations or payload.get("last_transition_at") is None:
+                        raise RuntimeError("quiet recovery requires a transition and final state")
+                    outcome = "flap_stopped_up" if observations[-1]["interface_state"] == "UP" else "flap_stopped_down"
                     cursor.execute(
                         """SELECT 1 FROM events e
                            WHERE e.correlation_scope=%s AND e.device_id=%s
@@ -405,13 +513,26 @@ class PostgresCorrelationStore:
                     )
                     if cursor.fetchone() is not None:
                         continue
+                    cursor.execute(
+                        """SELECT 1 FROM events e WHERE e.correlation_scope=%s
+                           AND e.correlation_details->'guard'->>'kind'='BLOCKED_FOR_QUIET'
+                           AND e.correlation_details->'guard'->>'released_at' IS NULL
+                           AND (e.correlation_details->'guard'->>'scope_kind'='scope'
+                             OR (e.correlation_details->'guard'->>'device_id'=%s AND
+                               (e.correlation_details->'guard'->>'scope_kind'='device'
+                                OR e.correlation_details->'guard'->>'interface_name'=%s)))
+                           LIMIT 1""",
+                        (self.scope, group_values["device_id"], group_values["interface_name"]),
+                    )
+                    if cursor.fetchone() is not None:
+                        continue
                     before = {
                         "signal_status": signal,
                         "workflow_status": workflow,
                         "event_count": count,
                         "last_seen": last_seen.isoformat(),
                     }
-                    after = dict(before, signal_status="recovered")
+                    after = dict(before, signal_status="recovered", outcome=outcome)
                     cursor.execute(
                         """UPDATE alerts SET signal_status='recovered'
                            WHERE id=%s AND state_version=%s AND signal_status='active'
@@ -425,12 +546,18 @@ class PostgresCorrelationStore:
                         """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
                               decision_source,reason_code,before_state,after_state)
                            VALUES (%s,%s,%s,'timer','LINK_FLAP_QUIET_PERIOD',%s::jsonb,%s::jsonb)""",
-                        (str(alert_id), changed[0], deadline, json.dumps(before), json.dumps(after)),
+                        (str(alert_id), changed[0], effective_deadline, json.dumps(before), json.dumps(after)),
                     )
+                    payload["last_outcome"] = outcome
+                    payload["episode_boundary"] = {
+                        "effective_at": effective_deadline.isoformat(),
+                        "history_version": changed[0],
+                    }
                     cursor.execute(
-                        """UPDATE rule_group_states SET next_check_at=NULL,updated_at=now()
+                        """UPDATE rule_group_states SET next_check_at=NULL,state_payload=%s::jsonb,
+                           updated_at=now()
                            WHERE rule_id=%s AND correlation_scope=%s AND group_values=%s::jsonb""",
-                        (str(rule_id), self.scope, json.dumps(group_values)),
+                        (json.dumps(payload), str(rule_id), self.scope, json.dumps(group_values)),
                     )
                     resolved += 1
         return resolved

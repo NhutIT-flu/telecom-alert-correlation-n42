@@ -12,7 +12,7 @@ python -m app.workers.recovery_timer
 
 `PostgresCoveragePublisher.publish(CoverageProof(...), now_utc=...)` writes the
 coverage row. The upstream ingress/normalization worker must supply an attested
-`safe_received_through`, `ingress_drained`, `unresolved_gap`, clock verification,
+`safe_received_through`, `safe_since`, `ingress_drained`, `unresolved_gap`, clock verification,
 and clock margin. The publisher checks raw and normalized event backlog in the
 database before marking the coverage safe. It cannot infer that an in-memory
 receiver queue is empty; the upstream worker must prove that fact. Do not call
@@ -23,7 +23,9 @@ same scope. `coverage_started_at` and a heartbeat no older than 10 seconds are
 required. `details` must contain `safe_received_through` (UTC ISO timestamp),
 `backlog_at_or_before_cutoff: false`, `unresolved_gap: false`,
 `clock_verified: true`, and nonnegative integer `clock_margin_ms`. Missing or
-stale evidence blocks recovery. The source cutoff retains the shared three
+stale evidence blocks recovery. `safe_since` must be the start of the current
+continuous safe interval; after an unresolved gap it must move to the new safe
+interval, so quiet recovery waits a full 60 seconds again. The source cutoff retains the shared three
 second reorder delay before applying the clock margin.
 
 Set `N42_RECOVERY_POLL_SECONDS` to change the default one second polling interval.

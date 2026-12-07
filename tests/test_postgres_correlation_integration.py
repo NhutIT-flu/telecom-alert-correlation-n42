@@ -336,13 +336,13 @@ def test_quiet_timer_requires_safe_cutoff_and_is_idempotent(isolated_db) -> None
         process(CorrelationWorker(store), locator)
     due = T0 + timedelta(seconds=25 + 60)
     assert store.recover_due_alerts(CutoffDecision(due, False, "COVERAGE_UNSAFE")) == 0
-    assert store.recover_due_alerts(CutoffDecision(due - timedelta(microseconds=1), True)) == 0
+    assert store.recover_due_alerts(CutoffDecision(due - timedelta(microseconds=1), True, safe_since=T0)) == 0
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT status,signal_status FROM alerts")
         assert cursor.fetchone() == ("OPEN", "active")
     isolated_db.commit()
-    assert store.recover_due_alerts(CutoffDecision(due, True)) == 1
-    assert store.recover_due_alerts(CutoffDecision(due + timedelta(seconds=1), True)) == 0
+    assert store.recover_due_alerts(CutoffDecision(due, True, safe_since=T0)) == 1
+    assert store.recover_due_alerts(CutoffDecision(due + timedelta(seconds=1), True, safe_since=T0)) == 0
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT status,signal_status,state_version,event_count FROM alerts")
         assert cursor.fetchone() == ("RESOLVED", "recovered", 2, 6)
@@ -363,14 +363,14 @@ def test_quiet_timer_defers_when_new_event_is_pending(isolated_db) -> None:
     for locator in locators:
         process(CorrelationWorker(store), locator)
     seed_rule_and_event(isolated_db, number=7, seconds=40, state="UP")
-    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True)) == 0
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == 0
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT signal_status FROM alerts")
         assert cursor.fetchone()[0] == "active"
     isolated_db.commit()
 
 
-def test_processed_event_extends_quiet_deadline(isolated_db) -> None:
+def test_repeated_state_does_not_extend_quiet_deadline(isolated_db) -> None:
     locators = [
         seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
         for i in range(6)
@@ -391,8 +391,90 @@ def test_processed_event_extends_quiet_deadline(isolated_db) -> None:
         window_seconds=60,
         min_transitions=5,
     )
-    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=85), True)) == 0
-    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True)) == 1
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=85), True, safe_since=T0)) == 1
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == 0
+
+
+def test_gap_requires_full_new_quiet_interval(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    since = T0 + timedelta(seconds=100)
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=159), True, safe_since=since)) == 0
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=160), True, safe_since=since)) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT after_state,effective_at FROM alert_state_history WHERE decision_source='timer'")
+        state, effective_at = cursor.fetchone()
+        assert state["outcome"] == "flap_stopped_down"
+        assert effective_at == T0 + timedelta(seconds=160)
+    isolated_db.commit()
+
+
+def test_invalid_input_is_processed_but_guard_still_blocks_quiet(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    bad = seed_rule_and_event(isolated_db, number=7, seconds=40)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "UPDATE events SET attributes=attributes-'interface_name' WHERE id=%s AND received_at=%s",
+            (str(bad[0]), bad[1]),
+        )
+    isolated_db.commit()
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in locators:
+        process(worker, locator)
+    decision = worker.process_link_flap(
+        *bad,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=50),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=5,
+    )
+    assert (decision.kind, decision.reason_code) == ("INVALID_FOR_RULE", "MISSING_GROUP_FIELD")
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status,correlation_details->'guard' FROM events WHERE id=%s AND received_at=%s",
+            (str(bad[0]), bad[1]),
+        )
+        status, guard = cursor.fetchone()
+        assert status == "processed" and guard["scope_kind"] == "device"
+    isolated_db.commit()
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == 0
+
+
+def test_other_interface_layer_is_finalized_without_quiet_guard(isolated_db) -> None:
+    locator = seed_rule_and_event(isolated_db)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "UPDATE events SET attributes=jsonb_set(attributes,'{interface_layer}','\"protocol\"'::jsonb) "
+            "WHERE id=%s AND received_at=%s",
+            (str(locator[0]), locator[1]),
+        )
+    isolated_db.commit()
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    decision = process(CorrelationWorker(store), locator)
+    assert decision.kind == "NOT_APPLICABLE"
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status,correlation_details ? 'guard' FROM events WHERE id=%s AND received_at=%s",
+            (str(locator[0]), locator[1]),
+        )
+        assert cursor.fetchone() == ("processed", False)
+    isolated_db.commit()
 
 
 def test_quiet_timer_history_error_rolls_back_recovery(isolated_db) -> None:
@@ -411,7 +493,7 @@ def test_quiet_timer_history_error_rolls_back_recovery(isolated_db) -> None:
         cursor.execute("""CREATE TRIGGER fail_timer BEFORE INSERT ON alert_state_history
                           FOR EACH ROW EXECUTE FUNCTION fail_timer()""")
     isolated_db.commit()
-    due = CutoffDecision(T0 + timedelta(seconds=85), True)
+    due = CutoffDecision(T0 + timedelta(seconds=85), True, safe_since=T0)
     with pytest.raises(psycopg2.Error, match="timer history failed"):
         store.recover_due_alerts(due)
     with isolated_db.cursor() as cursor:
@@ -443,22 +525,28 @@ def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
             window_seconds=60,
             min_transitions=1,
         )
-    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=65), True)) == 1
-    third = seed_rule_and_event(isolated_db, number=3, seconds=100, state="UP")
-    worker.process_link_flap(
-        *third,
-        rule_key="interface_link_flap",
-        config_version=1,
-        handler_revision="1",
-        scope="live",
-        source_cutoff=T0 + timedelta(seconds=110),
-        time_verified=True,
-        window_seconds=60,
-        min_transitions=1,
-    )
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=65), True, safe_since=T0)) == 1
+    for index in range(6):
+        locator = seed_rule_and_event(
+            isolated_db,
+            number=index + 3,
+            seconds=100 + index * 5,
+            state="UP" if index % 2 == 0 else "DOWN",
+        )
+        worker.process_link_flap(
+            *locator,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=130),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT signal_status,event_count,state_version FROM alerts")
-        assert cursor.fetchall() == [("active", 3, 3)]
+        assert cursor.fetchall() == [("active", 8, 3)]
         cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
         assert [row[0] for row in cursor.fetchall()] == [
             "LINK_FLAP_ACTIVATED",
@@ -488,7 +576,7 @@ def test_periodic_timer_reads_persisted_coverage_and_survives_restart(isolated_d
                 T0,
                 '{"safe_received_through":"2026-12-07T00:01:27+00:00",'
                 '"backlog_at_or_before_cutoff":false,"unresolved_gap":false,'
-                '"clock_verified":true,"clock_margin_ms":0}',
+                '"clock_verified":true,"clock_margin_ms":0,"safe_since":"2026-12-07T00:00:00+00:00"}',
             ),
         )
     isolated_db.commit()
@@ -528,7 +616,7 @@ def test_verified_publisher_drives_event_alert_to_recovery(isolated_db) -> None:
     for locator in locators:
         process(CorrelationWorker(store), locator)
     now = T0 + timedelta(seconds=90)
-    proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0)
+    proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0)
     publisher = PostgresCoveragePublisher(isolated_db, scope="live")
     assert publisher.publish(proof, now_utc=now)
     timer = RecoveryTimer(store, PostgresCoverageReader(isolated_db, scope="live", component="normalizer"))
@@ -542,7 +630,7 @@ def test_verified_publisher_drives_event_alert_to_recovery(isolated_db) -> None:
 def test_publisher_rejects_unprocessed_event_even_with_drained_proof(isolated_db) -> None:
     seed_rule_and_event(isolated_db)
     now = T0 + timedelta(seconds=90)
-    proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0)
+    proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0)
     publisher = PostgresCoveragePublisher(isolated_db, scope="live")
     assert publisher.publish(proof, now_utc=now) is False
     reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")

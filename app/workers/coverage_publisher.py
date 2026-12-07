@@ -13,6 +13,7 @@ class CoverageProof:
     unresolved_gap: bool
     clock_verified: bool
     clock_margin_ms: int
+    safe_since: datetime | None = None
 
 
 class PostgresCoveragePublisher:
@@ -23,13 +24,17 @@ class PostgresCoveragePublisher:
 
     def publish(self, proof: CoverageProof, *, now_utc: datetime) -> bool:
         """Persist a fresh heartbeat and verified cutoff; return whether recovery is safe."""
-        for value in (proof.safe_received_through, now_utc):
+        for value in (proof.safe_received_through, proof.safe_since, now_utc):
+            if value is None:
+                continue
             if value.tzinfo is None or value.utcoffset() != timezone.utc.utcoffset(value):
                 raise ValueError("coverage timestamps must be UTC")
         if type(proof.clock_margin_ms) is not int or proof.clock_margin_ms < 0:
             raise ValueError("clock margin must be a nonnegative integer")
         if proof.safe_received_through > now_utc:
             raise ValueError("coverage cannot extend into the future")
+        if proof.safe_since is not None and proof.safe_since > proof.safe_received_through:
+            raise ValueError("safe_since cannot exceed coverage")
         with self.connection:
             with self.connection.cursor() as cursor:
                 cursor.execute(
@@ -62,6 +67,7 @@ class PostgresCoveragePublisher:
                     and proof.clock_verified
                     and not raw_backlog
                     and not event_backlog
+                    and proof.safe_since is not None
                 )
                 details = {
                     "safe_received_through": proof.safe_received_through.isoformat(),
@@ -69,6 +75,7 @@ class PostgresCoveragePublisher:
                     "unresolved_gap": proof.unresolved_gap,
                     "clock_verified": proof.clock_verified,
                     "clock_margin_ms": proof.clock_margin_ms,
+                    "safe_since": proof.safe_since.isoformat() if proof.safe_since is not None else None,
                 }
                 cursor.execute(
                     """INSERT INTO pipeline_runtime_status

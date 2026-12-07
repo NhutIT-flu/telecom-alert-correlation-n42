@@ -53,6 +53,17 @@ class TransactionalStoreFake:
         locator = (item.event_id, item.received_at)
         return self.inflight.setdefault(locator, uuid4())
 
+    def finalize_input(
+        self,
+        item: NormalizedEvent,
+        decision: InputDecision,
+        *,
+        rule_key: str,
+        config_version: int,
+        handler_revision: str,
+    ) -> None:
+        self.completed.add((item.event_id, item.received_at))
+
     def commit_result(
         self,
         *,
@@ -166,3 +177,42 @@ def test_unfinalized_event_stays_pending_without_checkpoint() -> None:
     )
     assert result == InputDecision("DEFER", "NOT_FINALIZED_YET")
     assert not store.completed and not store.checkpoints
+
+
+def test_long_stream_retains_bounded_hot_history_and_baseline() -> None:
+    items = [event(index + 1, index, "UP" if index % 2 == 0 else "DOWN") for index in range(500)]
+    store = TransactionalStoreFake(items)
+    worker = CorrelationWorker(store)
+    for item in items:
+        worker.process_link_flap(
+            item.event_id,
+            item.received_at,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=600),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
+    retained = store.checkpoints[GROUP].observations
+    assert len(retained) <= 122
+    assert retained[0].event_time <= T0 + timedelta(seconds=379)
+    assert retained[-1].event_time == T0 + timedelta(seconds=499)
+
+
+def test_cache_has_group_limit_and_reports_size() -> None:
+    items = [
+        event(index + 1, 0, "UP").model_copy(
+            update={
+                "fields": {"interface_name": f"Gi0/{index}", "interface_state": "UP", "interface_layer": "physical"}
+            }
+        )
+        for index in range(3)
+    ]
+    store = TransactionalStoreFake(items)
+    worker = CorrelationWorker(store, max_cache_groups=2)
+    for item in items:
+        process(worker, item)
+    assert worker.cache_stats() == {"groups": 2, "observations": 2, "evictions": 1}
