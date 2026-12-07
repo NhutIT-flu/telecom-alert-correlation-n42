@@ -444,7 +444,8 @@ class PostgresCorrelationStore:
         if len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
             raise RuntimeError("checkpoint observation budget exceeded; history policy required")
         episode_history(
-            checkpoint.observations, checkpoint.episode_boundary,
+            checkpoint.observations,
+            checkpoint.episode_boundary,
             baseline_pruned=checkpoint.boundary_baseline_pruned,
         )
         last_transition = checkpoint.last_transition_at
@@ -663,6 +664,7 @@ class PostgresCorrelationStore:
                         "effective_at": effective_deadline.isoformat(),
                         "history_version": changed[0],
                     }
+                    payload["boundary_baseline_pruned"] = False
                     cursor.execute(
                         """UPDATE rule_group_states SET next_check_at=NULL,state_payload=%s::jsonb,
                            updated_at=now()

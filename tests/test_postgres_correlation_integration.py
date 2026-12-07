@@ -750,15 +750,29 @@ def test_recovered_episode_prune_preserves_true_transition_deadline(isolated_db)
     worker = CorrelationWorker(store)
     for locator in (first, second):
         worker.process_link_flap(
-            *locator, rule_key="interface_link_flap", config_version=1, handler_revision="1", scope="live",
-            source_cutoff=T0 + timedelta(seconds=400), time_verified=True, window_seconds=60, min_transitions=1,
+            *locator,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=400),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=1,
         )
     assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=65), True, safe_since=T0)) == 1
     for index, seconds in enumerate((100, 150, 250, 350)):
         locator = seed_rule_and_event(isolated_db, number=index + 3, seconds=seconds, state="UP")
         result = CorrelationWorker(store).process_link_flap(
-            *locator, rule_key="interface_link_flap", config_version=1, handler_revision="1", scope="live",
-            source_cutoff=T0 + timedelta(seconds=400), time_verified=True, window_seconds=60, min_transitions=5,
+            *locator,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=400),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
         )
         assert result.count == (1 if index < 2 else 0)
     with isolated_db.cursor() as cursor:
@@ -773,6 +787,42 @@ def test_recovered_episode_prune_preserves_true_transition_deadline(isolated_db)
         assert baseline_pruned == "true"
         assert first_retained == (T0 + timedelta(seconds=150)).isoformat()
     isolated_db.commit()
+
+    reactivation = seed_rule_and_event(isolated_db, number=7, seconds=355, state="DOWN")
+    result = CorrelationWorker(store).process_link_flap(
+        *reactivation,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=500),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=1,
+    )
+    assert result.count == 1 and result.threshold_met
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=415), True, safe_since=T0)) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT state_payload->>'boundary_baseline_pruned',"
+            "state_payload->'episode_boundary'->>'effective_at' FROM rule_group_states"
+        )
+        assert cursor.fetchone() == ("false", (T0 + timedelta(seconds=415)).isoformat())
+    isolated_db.commit()
+
+    first_in_next_episode = seed_rule_and_event(isolated_db, number=8, seconds=430, state="UP")
+    result = CorrelationWorker(store).process_link_flap(
+        *first_in_next_episode,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=500),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=1,
+    )
+    assert result.count == 1
 
 
 def test_periodic_timer_reads_persisted_coverage_and_survives_restart(isolated_db) -> None:
