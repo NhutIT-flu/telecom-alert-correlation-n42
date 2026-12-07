@@ -1,0 +1,236 @@
+"""Isolated Storage v2 transaction tests; set N42_TEST_DB_DSN to run."""
+
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+
+from app.store.postgres_correlation import PostgresCorrelationStore
+from app.workers.correlation import CorrelationWorker
+
+psycopg2 = pytest.importorskip("psycopg2")
+sql = pytest.importorskip("psycopg2.sql")
+
+DDL = Path(__file__).resolve().parents[1] / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
+T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
+DEVICE = UUID("00000000-0000-4000-8000-000000000001")
+RULE = UUID("00000000-0000-4000-8000-000000000037")
+
+
+@pytest.fixture
+def isolated_db():
+    dsn = os.environ.get("N42_TEST_DB_DSN")
+    if not dsn:
+        pytest.skip("N42_TEST_DB_DSN is required for isolated PostgreSQL tests")
+    database_name = f"n42_n37_test_{uuid4().hex[:12]}"
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    created = False
+    db = None
+    try:
+        with admin.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database_name)))
+        created = True
+        params = psycopg2.extensions.parse_dsn(dsn)
+        params["dbname"] = database_name
+        db = psycopg2.connect(**params)
+        with db.cursor() as cursor:
+            cursor.execute(DDL.read_text(encoding="utf-8"))
+        db.commit()
+        yield db
+    finally:
+        if db is not None:
+            db.close()
+        if created:
+            with admin.cursor() as cursor:
+                cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(database_name)))
+        admin.close()
+
+
+def seed_rule_and_event(db, *, number: int = 1, seconds: int = 0, state: str = "UP"):
+    event_id, raw_id = UUID(int=number), uuid4()
+    received_at = T0 + timedelta(seconds=seconds + 1)
+    event_time = T0 + timedelta(seconds=seconds)
+    with db.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO devices(id,hostname) VALUES (%s,'lab-device') ON CONFLICT DO NOTHING",
+            (str(DEVICE),),
+        )
+        cursor.execute(
+            """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
+               enabled,activated_at,definition)
+               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),'{}')
+               ON CONFLICT DO NOTHING""",
+            (str(RULE),),
+        )
+        cursor.execute(
+            """INSERT INTO raw_syslogs(raw_id,raw_payload,received_at,ingest_source,
+               correlation_scope,parse_status) VALUES (%s,'synthetic',%s,'api','live','pending')""",
+            (str(raw_id), received_at),
+        )
+        cursor.execute(
+            """INSERT INTO events(id,received_at,creator_raw_id,event_time,time_status,
+               device_id,event_type,correlation_scope,normalization_status,attributes,source_metadata)
+               VALUES (%s,%s,%s,%s,'parsed',%s,'interface_state_change','live','success',
+                       %s::jsonb,%s::jsonb)""",
+            (
+                str(event_id),
+                received_at,
+                str(raw_id),
+                event_time,
+                str(DEVICE),
+                '{"interface_name":"Gi0/0","interface_state":"' + state + '","interface_layer":"physical"}',
+                '{"normalization_schema_version":1,"parser_revision":"synthetic-v1"}',
+            ),
+        )
+        cursor.execute(
+            """UPDATE raw_syslogs SET parse_status='success',event_id=%s,event_received_at=%s
+               WHERE raw_id=%s""",
+            (str(event_id), received_at, str(raw_id)),
+        )
+    db.commit()
+    return event_id, received_at
+
+
+def process(worker, locator):
+    return worker.process_link_flap(
+        *locator,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=30),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=5,
+    )
+
+
+def test_db_commit_and_restart_after_cache_swap_failure(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+
+    class CrashingCache(dict):
+        def __setitem__(self, key, value):
+            raise RuntimeError("post-commit crash")
+
+    worker.cache = CrashingCache()
+    with pytest.raises(RuntimeError, match="post-commit crash"):
+        process(worker, first)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status,correlation_details FROM events WHERE id=%s AND received_at=%s",
+            (str(first[0]), first[1]),
+        )
+        status, details = cursor.fetchone()
+        cursor.execute("SELECT checkpoint_version FROM rule_group_states WHERE rule_id=%s", (str(RULE),))
+        version = cursor.fetchone()[0]
+        cursor.execute(
+            "SELECT details ? 'inflight' FROM pipeline_runtime_status "
+            "WHERE component='correlation' AND correlation_scope='live'"
+        )
+        inflight = cursor.fetchone()[0]
+    isolated_db.commit()
+    assert (status, version, inflight) == ("processed", 1, False)
+    assert details["rule_dispositions"] == [{"rule_id": str(RULE), "kind": "APPLY"}]
+    assert process(CorrelationWorker(store), first) is None
+
+
+def test_db_error_rolls_back_checkpoint_progress_and_keeps_receipt(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    with isolated_db.cursor() as cursor:
+        cursor.execute("""CREATE FUNCTION fail_process() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN IF NEW.correlation_status='processed' THEN
+                 RAISE EXCEPTION 'injected result failure'; END IF; RETURN NEW; END $$""")
+        cursor.execute(
+            "CREATE TRIGGER fail_process BEFORE UPDATE ON events FOR EACH ROW EXECUTE FUNCTION fail_process()"
+        )
+    isolated_db.commit()
+    with pytest.raises(psycopg2.Error, match="injected result failure"):
+        process(CorrelationWorker(store), first)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s",
+            (str(first[0]), first[1]),
+        )
+        assert cursor.fetchone()[0] == "pending"
+        cursor.execute("SELECT count(*) FROM rule_group_states")
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone()[0] is True
+        cursor.execute("DROP TRIGGER fail_process ON events")
+        cursor.execute("DROP FUNCTION fail_process()")
+    isolated_db.commit()
+    assert process(CorrelationWorker(store), first).count == 0
+
+
+def test_threshold_result_waits_for_lifecycle_committer(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+    second = seed_rule_and_event(isolated_db, number=2, seconds=5, state="DOWN")
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    worker.process_link_flap(
+        *first,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=30),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=1,
+    )
+    with pytest.raises(RuntimeError, match="lifecycle result committer"):
+        worker.process_link_flap(
+            *second,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=30),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=1,
+        )
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s",
+            (str(second[0]), second[1]),
+        )
+        assert cursor.fetchone()[0] == "pending"
+        cursor.execute("SELECT checkpoint_version FROM rule_group_states WHERE rule_id=%s", (str(RULE),))
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("SELECT details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone()[0] is True
+    isolated_db.commit()
+
+
+def test_unknown_commit_response_is_resolved_from_durable_progress(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+
+    class LostResponseStore(PostgresCorrelationStore):
+        def commit_result(self, **kwargs):
+            super().commit_result(**kwargs)
+            raise ConnectionError("commit response lost")
+
+    store = LostResponseStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    with pytest.raises(ConnectionError, match="response lost"):
+        process(CorrelationWorker(store), first)
+    assert process(CorrelationWorker(store), first) is None
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s",
+            (str(first[0]), first[1]),
+        )
+        assert cursor.fetchone()[0] == "processed"
+        cursor.execute("SELECT checkpoint_version FROM rule_group_states WHERE rule_id=%s", (str(RULE),))
+        assert cursor.fetchone()[0] == 1
+    isolated_db.commit()

@@ -33,11 +33,15 @@ class CorrelationStore(Protocol):
     def load_checkpoint(self, group_key: GroupKey) -> Checkpoint:
         """Load the current durable state and any history needed for rebuild."""
 
+    def claim_event(self, group_key: GroupKey, event: NormalizedEvent) -> UUID:
+        """Commit or reuse the durable work receipt before evaluation."""
+
     def commit_result(
         self,
         *,
         group_key: GroupKey,
         expected_version: int,
+        batch_id: UUID,
         event: NormalizedEvent,
         checkpoint: Checkpoint,
         evaluation: WindowEvaluation,
@@ -78,19 +82,29 @@ class CorrelationWorker:
         group = GroupKey(
             rule_key, config_version, handler_revision, scope, event.device_id, event.fields["interface_name"]
         )
+        batch_id = self.store.claim_event(group, event)
         durable = self.store.load_checkpoint(group)
         if any(item.event_time > event.event_time for item in durable.observations):
             raise LateRebuildRequired("late event requires affected-window rebuild")
-        observation = Observation(group, event.event_id, event.event_time, event.fields["interface_state"])
+        observation = Observation(
+            group, event.event_id, event.event_time, event.fields["interface_state"], event.received_at
+        )
         candidate = Checkpoint(durable.version + 1, durable.observations + (observation,), durable.history_complete)
         result = evaluate_link_flap_window(
-            list(candidate.observations), group_key=group, as_of=event.event_time,
-            window_seconds=window_seconds, min_transitions=min_transitions,
+            list(candidate.observations),
+            group_key=group,
+            as_of=event.event_time,
+            window_seconds=window_seconds,
+            min_transitions=min_transitions,
             history_complete=candidate.history_complete,
         )
         self.store.commit_result(
-            group_key=group, expected_version=durable.version, event=event,
-            checkpoint=candidate, evaluation=result,
+            group_key=group,
+            expected_version=durable.version,
+            batch_id=batch_id,
+            event=event,
+            checkpoint=candidate,
+            evaluation=result,
         )
         self.cache[group] = candidate
         return result

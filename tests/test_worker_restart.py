@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
+from uuid import uuid4
 
 import pytest
 
@@ -9,7 +10,6 @@ from app.models.normalized_event import NormalizedEvent
 from app.services.correlation_input import InputDecision
 from app.services.sliding_window import GroupKey, HistoryIncomplete, WindowEvaluation
 from app.workers.correlation import Checkpoint, CorrelationWorker, LateRebuildRequired
-
 
 T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
 DEVICE = UUID("00000000-0000-4000-8000-000000000001")
@@ -19,12 +19,16 @@ GROUP = GroupKey("interface_link_flap", 1, "1", "live", DEVICE, "Gi0/0")
 def event(number: int, seconds: int, state: str) -> NormalizedEvent:
     return NormalizedEvent.model_validate(
         {
-            "event_id": UUID(int=number), "event_type": "interface_state_change",
-            "event_time": T0 + timedelta(seconds=seconds), "time_status": "parsed",
-            "received_at": T0 + timedelta(seconds=seconds + 1), "device_id": DEVICE,
+            "event_id": UUID(int=number),
+            "event_type": "interface_state_change",
+            "event_time": T0 + timedelta(seconds=seconds),
+            "time_status": "parsed",
+            "received_at": T0 + timedelta(seconds=seconds + 1),
+            "device_id": DEVICE,
             "correlation_scope": "live",
             "fields": {"interface_name": "Gi0/0", "interface_state": state, "interface_layer": "physical"},
-            "normalization_schema_version": 1, "parser_revision": "synthetic-v1",
+            "normalization_schema_version": 1,
+            "parser_revision": "synthetic-v1",
         }
     )
 
@@ -36,6 +40,7 @@ class TransactionalStoreFake:
         self.checkpoints: dict[GroupKey, Checkpoint] = {}
         self.results: list[WindowEvaluation] = []
         self.fail_commit = False
+        self.inflight: dict[tuple[UUID, datetime], UUID] = {}
 
     def load_pending_event(self, event_id: UUID, received_at: datetime) -> NormalizedEvent | None:
         locator = (event_id, received_at)
@@ -44,25 +49,45 @@ class TransactionalStoreFake:
     def load_checkpoint(self, group_key: GroupKey) -> Checkpoint:
         return self.checkpoints.get(group_key, Checkpoint(0, (), True))
 
+    def claim_event(self, group_key: GroupKey, item: NormalizedEvent) -> UUID:
+        locator = (item.event_id, item.received_at)
+        return self.inflight.setdefault(locator, uuid4())
+
     def commit_result(
-        self, *, group_key: GroupKey, expected_version: int, event: NormalizedEvent,
-        checkpoint: Checkpoint, evaluation: WindowEvaluation,
+        self,
+        *,
+        group_key: GroupKey,
+        expected_version: int,
+        batch_id: UUID,
+        event: NormalizedEvent,
+        checkpoint: Checkpoint,
+        evaluation: WindowEvaluation,
     ) -> None:
         if self.fail_commit:
             raise OSError("simulated transaction rollback")
         assert self.load_checkpoint(group_key).version == expected_version
         locator = (event.event_id, event.received_at)
         assert locator not in self.completed
+        assert self.inflight[locator] == batch_id
         self.checkpoints[group_key] = checkpoint
         self.results.append(evaluation)
         self.completed.add(locator)
+        del self.inflight[locator]
 
 
 def process(worker: CorrelationWorker, item: NormalizedEvent, **kwargs: object):
     return worker.process_link_flap(
-        item.event_id, item.received_at, rule_key="interface_link_flap",
-        config_version=1, handler_revision="1", scope="live", source_cutoff=T0 + timedelta(seconds=30),
-        time_verified=True, window_seconds=60, min_transitions=5, **kwargs,
+        item.event_id,
+        item.received_at,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=30),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=5,
+        **kwargs,
     )
 
 
@@ -98,6 +123,7 @@ def test_failed_commit_keeps_event_pending_and_cache_unchanged() -> None:
     with pytest.raises(OSError, match="rollback"):
         process(worker, first)
     assert not store.checkpoints and not store.completed and not worker.cache
+    assert (first.event_id, first.received_at) in store.inflight
     store.fail_commit = False
     assert isinstance(process(CorrelationWorker(store), first), WindowEvaluation)
     assert store.checkpoints[GROUP].version == 1
@@ -127,9 +153,16 @@ def test_unfinalized_event_stays_pending_without_checkpoint() -> None:
     item = event(1, 5, "DOWN")
     store = TransactionalStoreFake([item])
     result = CorrelationWorker(store).process_link_flap(
-        item.event_id, item.received_at, rule_key="interface_link_flap",
-        config_version=1, handler_revision="1", scope="live", source_cutoff=T0,
-        time_verified=True, window_seconds=60, min_transitions=5,
+        item.event_id,
+        item.received_at,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0,
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=5,
     )
     assert result == InputDecision("DEFER", "NOT_FINALIZED_YET")
     assert not store.completed and not store.checkpoints

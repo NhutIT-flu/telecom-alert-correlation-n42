@@ -34,6 +34,7 @@ class Observation:
     event_id: UUID
     event_time: datetime
     interface_state: Literal["UP", "DOWN"]
+    received_at: datetime | None = None
 
 
 @dataclass(frozen=True)
