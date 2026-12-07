@@ -11,6 +11,7 @@ import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import re
 import socket
@@ -212,6 +213,33 @@ def _send_burst_sync(
         sock.close()
 
 
+def validate_benchmark_options(
+    *,
+    queue_size: int,
+    count: int,
+    rate_pps: int,
+    payload_bytes: int,
+    consumer_delay_ms: float,
+    drain_timeout_sec: float,
+) -> None:
+    """Kiểm tra tính hợp lệ của toàn bộ tham số đo (chặn số âm, bool, NaN, Inf)."""
+    for name, val, min_val in (
+        ("queue-size", queue_size, 1),
+        ("count", count, 1),
+        ("rate", rate_pps, 0),
+        ("payload-bytes", payload_bytes, 0),
+    ):
+        if type(val) is not int or val < min_val:
+            raise ValueError(f"{name} phải là số nguyên >= {min_val}, nhận được: {val!r}")
+
+    for name, val in (
+        ("consumer-delay-ms", consumer_delay_ms),
+        ("drain-timeout", drain_timeout_sec),
+    ):
+        if isinstance(val, bool) or not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"{name} phải là số hữu hạn >= 0, nhận được: {val!r}")
+
+
 async def run_single_benchmark(
     *,
     label: str,
@@ -224,6 +252,14 @@ async def run_single_benchmark(
     drain_timeout_sec: float,
 ) -> BenchmarkRunResult:
     """Chạy một lượt đo hoàn chỉnh với một mức SO_RCVBUF xác định."""
+    validate_benchmark_options(
+        queue_size=queue_size,
+        count=count,
+        rate_pps=rate_pps,
+        payload_bytes=payload_bytes,
+        consumer_delay_ms=consumer_delay_ms,
+        drain_timeout_sec=drain_timeout_sec,
+    )
     run_id = f"b{so_rcvbuf}"
     rmem_max = _read_proc_int(PROC_RMEM_MAX)
     rmem_default = _read_proc_int(PROC_RMEM_DEFAULT)
@@ -267,11 +303,11 @@ async def run_single_benchmark(
             if delay_sec > 0:
                 await asyncio.sleep(delay_sec)
 
+    consumer_task = asyncio.create_task(_consume())
     try:
         wall_start = time.perf_counter()
         cpu_start = time.process_time()
 
-        consumer_task = asyncio.create_task(_consume())
         sent_count, send_errors = await asyncio.to_thread(
             _send_burst_sync,
             "127.0.0.1",
@@ -300,7 +336,9 @@ async def run_single_benchmark(
             await asyncio.sleep(0.05)
 
         sending_done.set()
-        await asyncio.wait_for(consumer_task, timeout=max(2.0, drain_timeout_sec + 5.0))
+        pending_items = server.queue.qsize() + 1
+        consumer_wait_timeout = max(5.0, drain_timeout_sec + pending_items * delay_sec + 5.0)
+        await asyncio.wait_for(consumer_task, timeout=consumer_wait_timeout)
 
         elapsed = max(time.perf_counter() - wall_start, 1e-6)
         cpu_elapsed = max(0.0, time.process_time() - cpu_start)
@@ -309,6 +347,12 @@ async def run_single_benchmark(
         capped = actual_rcvbuf is not None and actual_rcvbuf < expected_min
         snap = server.metrics.snapshot()
     finally:
+        if not consumer_task.done():
+            consumer_task.cancel()
+            try:
+                await consumer_task
+            except asyncio.CancelledError:
+                pass
         await server.stop()
 
     snmp_after = read_linux_udp_snmp_counters()
@@ -447,8 +491,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 async def _async_main(args: argparse.Namespace) -> int:
     buffers = parse_buffers_arg(args.buffers)
-    if args.queue_size <= 0 or args.count <= 0 or args.rate < 0:
-        raise ValueError("queue-size > 0, count > 0 và rate >= 0")
+    validate_benchmark_options(
+        queue_size=args.queue_size,
+        count=args.count,
+        rate_pps=args.rate,
+        payload_bytes=args.payload_bytes,
+        consumer_delay_ms=args.consumer_delay_ms,
+        drain_timeout_sec=args.drain_timeout,
+    )
 
     results: List[BenchmarkRunResult] = []
     for idx, buf_size in enumerate(buffers, start=1):
@@ -481,6 +531,10 @@ async def _async_main(args: argparse.Namespace) -> int:
             "runs": [asdict(r) for r in results],
         }
         args.output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    if any(r.sent_count == 0 for r in results):
+        print("Lỗi: Toàn bộ gói tin gửi thất bại (sent_count=0); kiểm tra payload-bytes hoặc socket.", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -488,6 +542,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     try:
+        parse_buffers_arg(args.buffers)
+        validate_benchmark_options(
+            queue_size=args.queue_size,
+            count=args.count,
+            rate_pps=args.rate,
+            payload_bytes=args.payload_bytes,
+            consumer_delay_ms=args.consumer_delay_ms,
+            drain_timeout_sec=args.drain_timeout,
+        )
         return asyncio.run(_async_main(args))
     except ValueError as err:
         print(f"Tham số không hợp lệ: {err}", file=sys.stderr)

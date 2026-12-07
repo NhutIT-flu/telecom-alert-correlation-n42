@@ -1,21 +1,38 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import timedelta, timezone, tzinfo
 import inspect
+import ipaddress
 import logging
-from typing import Awaitable, Callable, Dict, Optional, Union
+import re
+from typing import Any, Awaitable, Callable, Dict, Optional, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.models.alert_event import AlertEvent
 from app.models.raw_event import RawEvent
-from app.services.cisco_parser import CiscoNormalizer
-from app.services.juniper_parser import JuniperNormalizer
+from app.services.cisco_parser import (
+    NON_CISCO_SYSLOG_FACILITIES,
+    RE_IOS_XR_CARD,
+    RE_JUNIPER_MARKER,
+    CiscoNormalizer,
+    _parse_tz_token,
+)
+from app.services.juniper_parser import RE_DAEMON_TAG_BOUNDARY, JuniperNormalizer, _has_non_juniper_marker
 from app.services.parser import MAX_PAYLOAD_BYTES, parse_syslog_rfc3164
 
 logger = logging.getLogger(__name__)
 
 EventHandler = Callable[[RawEvent, AlertEvent], Union[None, Awaitable[None]]]
 
-_CISCO_NORMALIZER = CiscoNormalizer()
-_JUNIPER_NORMALIZER = JuniperNormalizer()
+RE_CISCO_MNEMONIC_ANYWHERE = re.compile(r"%(?P<fac>[A-Za-z0-9_-]+)-(?P<vsev>[0-7])-(?P<code>[A-Za-z0-9_-]+)\s*:")
+RE_HUAWEI_MARKER = re.compile(r"%%01[A-Za-z0-9_-]+/[0-7]/")
+_IANA_FALLBACK_UTC_HOURS: Dict[str, int] = {
+    "Asia/Ho_Chi_Minh": 7,
+    "Asia/Saigon": 7,
+    "Asia/Bangkok": 7,
+    "Etc/UTC": 0,
+    "Etc/GMT": 0,
+}
 
 
 @dataclass
@@ -37,14 +54,78 @@ class ConsumerMetrics:
         }
 
 
-def _make_raw_fallback(raw: RawEvent, safe_text: str, parse_error: str) -> AlertEvent:
+def parse_source_timezone(raw_tz: Optional[str]) -> tzinfo:
+    """Chuyển chuỗi cấu hình múi giờ ('UTC', '+07:00', '+07', 'Asia/Ho_Chi_Minh') thành tzinfo."""
+    if raw_tz is None or not raw_tz.strip():
+        return timezone.utc
+    token = raw_tz.strip()
+    fixed_tz = _parse_tz_token(token)
+    if fixed_tz is not None:
+        return fixed_tz
+    try:
+        return ZoneInfo(token)
+    except ZoneInfoNotFoundError as err:
+        fallback_hours = _IANA_FALLBACK_UTC_HOURS.get(token)
+        if fallback_hours is not None:
+            return timezone(timedelta(hours=fallback_hours))
+        raise ValueError(f"Múi giờ nguồn không hợp lệ: '{raw_tz}'") from err
+
+
+def _safe_source_ip(source_ip: str) -> str:
+    """Đảm bảo source_ip hợp lệ cho các parser; dùng '0.0.0.0' nếu giá trị không phải IP."""
+    try:
+        return str(ipaddress.ip_address(source_ip.strip()))
+    except (AttributeError, ValueError):
+        return "0.0.0.0"
+
+
+def _sanitize_log_value(value: Any) -> str:
+    """Escape CR/LF/control chars để chống log injection khi ghi log receiver."""
+    if value is None:
+        return "None"
+    text = str(value)
+    out = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 32 or ord(ch) == 127:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _looks_like_juniper(text: str) -> bool:
+    """Nhận diện chữ ký Juniper Junos kể cả khi bản tin lỗi timestamp/header."""
+    if _has_non_juniper_marker(text):
+        return False
+    return bool(RE_JUNIPER_MARKER.search(text) or RE_DAEMON_TAG_BOUNDARY.search(text))
+
+
+def _looks_like_cisco(text: str) -> bool:
+    """Nhận diện chữ ký Cisco IOS XR / IOS / Nexus kể cả khi bản tin lỗi timestamp/header."""
+    if RE_HUAWEI_MARKER.search(text) or RE_JUNIPER_MARKER.search(text) or _looks_like_juniper(text):
+        return False
+    if RE_IOS_XR_CARD.search(text):
+        return True
+    match = RE_CISCO_MNEMONIC_ANYWHERE.search(text)
+    return bool(match and match.group("fac").upper() not in NON_CISCO_SYSLOG_FACILITIES)
+
+
+def _make_raw_fallback(raw: RawEvent, safe_source_ip: str, safe_text: str, parse_error: str) -> AlertEvent:
     """Tạo AlertEvent fallback an toàn cho đầu nối queue khi payload bị cắt hoặc lỗi encoding."""
     return AlertEvent(
         received_at=raw.received_at,
         event_timestamp=raw.received_at,
         timestamp_inferred=True,
-        source_ip=raw.source_ip,
-        hostname=raw.source_ip,
+        source_ip=safe_source_ip,
+        hostname=safe_source_ip,
         facility=None,
         severity=None,
         vendor="unknown",
@@ -58,25 +139,42 @@ def _make_raw_fallback(raw: RawEvent, safe_text: str, parse_error: str) -> Alert
     )
 
 
-def normalize_raw_event(raw: RawEvent) -> AlertEvent:
-    """Chuyển RawEvent từ queue qua bộ chuẩn hóa phù hợp (Cisco -> Juniper -> RFC3164)."""
-    if raw.payload_truncated:
-        safe_text = raw.payload[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="replace")
-        return _make_raw_fallback(raw, safe_text, "payload_truncated")
+def normalize_raw_event(raw: RawEvent, *, source_timezone: Optional[tzinfo] = None) -> AlertEvent:
+    """Chuyển RawEvent từ queue qua bộ chuẩn hóa phù hợp (Cisco -> Juniper -> RFC3164).
 
-    if _CISCO_NORMALIZER.can_parse(raw):
-        return _CISCO_NORMALIZER.parse(raw)
+    Định tuyến cả bản tin mang chữ ký Cisco/Juniper bị lỗi timestamp/header vào đúng
+    normalizer của hãng để không bị parse_syslog_rfc3164 gán nhầm facility=1, severity=6.
+    """
+    tz = source_timezone or timezone.utc
+    safe_ip = _safe_source_ip(raw.source_ip)
+    safe_raw = raw if safe_ip == raw.source_ip else replace(raw, source_ip=safe_ip)
 
-    if _JUNIPER_NORMALIZER.can_parse(raw):
-        return _JUNIPER_NORMALIZER.parse(raw)
+    if safe_raw.payload_truncated:
+        safe_text = safe_raw.payload[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+        return _make_raw_fallback(safe_raw, safe_ip, safe_text, "payload_truncated")
+
+    cisco = CiscoNormalizer(source_timezone=tz)
+    juniper = JuniperNormalizer(source_timezone=tz)
+
+    if cisco.can_parse(safe_raw):
+        return cisco.parse(safe_raw)
+
+    if juniper.can_parse(safe_raw):
+        return juniper.parse(safe_raw)
 
     try:
-        text = raw.payload.decode("utf-8")
+        text = safe_raw.payload.decode("utf-8")
     except UnicodeDecodeError:
-        safe_text = raw.payload[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="replace")
-        return _make_raw_fallback(raw, safe_text, "invalid_encoding")
+        safe_text = safe_raw.payload[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+        return _make_raw_fallback(safe_raw, safe_ip, safe_text, "invalid_encoding")
 
-    return parse_syslog_rfc3164(text, raw.source_ip, received_at=raw.received_at)
+    if _looks_like_cisco(text):
+        return cisco.parse(safe_raw)
+
+    if _looks_like_juniper(text):
+        return juniper.parse(safe_raw)
+
+    return parse_syslog_rfc3164(text, safe_ip, received_at=safe_raw.received_at, source_timezone=tz)
 
 
 class RawEventQueueConsumer:
@@ -91,10 +189,12 @@ class RawEventQueueConsumer:
         queue: asyncio.Queue[RawEvent],
         handler: Optional[EventHandler] = None,
         metrics: Optional[ConsumerMetrics] = None,
+        source_timezone: Optional[tzinfo] = None,
     ) -> None:
         self.queue = queue
         self.handler = handler
         self.metrics = metrics or ConsumerMetrics()
+        self.source_timezone = source_timezone or timezone.utc
         self._stop_event = asyncio.Event()
         self._task: Optional[asyncio.Task[None]] = None
 
@@ -132,7 +232,7 @@ class RawEventQueueConsumer:
                 continue
 
             try:
-                event = normalize_raw_event(raw)
+                event = normalize_raw_event(raw, source_timezone=self.source_timezone)
                 self.metrics.consumed_total += 1
                 if event.parse_status == "fallback":
                     self.metrics.fallback_total += 1
@@ -158,16 +258,16 @@ class RawEventQueueConsumer:
             "interface=%s state=%s parse_status=%s parse_error=%s "
             "received_at=%s event_timestamp=%s payload_truncated=%s original_size=%s raw=%s",
             raw.channel,
-            event.source_ip,
-            event.hostname,
-            event.vendor,
-            getattr(event, "interface", None),
-            getattr(event, "state", None),
+            _sanitize_log_value(event.source_ip),
+            _sanitize_log_value(event.hostname),
+            _sanitize_log_value(event.vendor),
+            _sanitize_log_value(getattr(event, "interface", None)),
+            _sanitize_log_value(getattr(event, "state", None)),
             event.parse_status,
-            event.parse_error,
+            _sanitize_log_value(event.parse_error),
             event.received_at.isoformat(),
             event.event_timestamp.isoformat(),
             raw.payload_truncated,
             raw.original_payload_size,
-            event.raw_payload,
+            _sanitize_log_value(event.raw_payload),
         )

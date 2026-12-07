@@ -14,9 +14,11 @@
    - `DEFAULT_SO_RCVBUF = 4 * 1024 * 1024` (4 MiB)
    - `DEFAULT_QUEUE_SIZE = 10_000`
 2. Cho phép tinh chỉnh nhanh không cần sửa code qua biến môi trường trong `app/main.py`:
-   - `N42_UDP_SO_RCVBUF` (số nguyên dương, bytes)
-   - `N42_UDP_QUEUE_SIZE` (số nguyên dương, số lượng `RawEvent`)
-   - `N42_UDP_MAX_PAYLOAD_BYTES` (số nguyên dương, bytes; mặc định `8192`)
+   - `N42_UDP_PORT` (`0..65535`, mặc định `5514`)
+   - `N42_UDP_SO_RCVBUF` (số nguyên `>= 0` bytes; `0` = dùng mặc định OS)
+   - `N42_UDP_QUEUE_SIZE` (số nguyên `>= 1`, số lượng `RawEvent`)
+   - `N42_UDP_MAX_PAYLOAD_BYTES` (số nguyên `>= 1`, bytes; mặc định `8192`)
+   - `N42_SOURCE_TIMEZONE` (múi giờ nguồn cho bản tin thiếu offset, ví dụ `UTC`, `+07:00`, `Asia/Ho_Chi_Minh`)
 3. Sau `setsockopt(SOL_SOCKET, SO_RCVBUF, ...)`, `SyslogReceiverServer.start()` đọc lại `rcvbuf_size` và ghi cảnh báo `WARNING` nếu OS cấp thấp hơn ngưỡng kỳ vọng (`2 * requested` trên Linux theo cơ chế kernel bookkeeping `socket(7)`, `requested` trên Windows).
 4. Expose `status_snapshot()` trả về cấu hình yêu cầu/thực tế, `queue_depth` và toàn bộ `ReceiverMetrics.snapshot()`.
 

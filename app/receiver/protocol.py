@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+import ipaddress
 import logging
 from typing import Optional
 
@@ -10,6 +11,20 @@ logger = logging.getLogger(__name__)
 
 # Ngưỡng biên B cho một datagram Syslog UDP theo UC-03 (E2) & TC-ING-004/005 (N42-32)
 DEFAULT_MAX_UDP_PAYLOAD_BYTES = 8192
+FALLBACK_SOURCE_IP = "0.0.0.0"
+
+
+def _extract_source_ip(addr: Optional[tuple[str, int]]) -> str:
+    """Trích xuất và xác thực IP nguồn từ peer address; fallback '0.0.0.0' nếu thiếu/không hợp lệ."""
+    if addr and len(addr) >= 1 and isinstance(addr[0], str):
+        candidate = addr[0].strip()
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            logger.warning("Invalid UDP peer address %r; using fallback %s", addr[0], FALLBACK_SOURCE_IP)
+            return FALLBACK_SOURCE_IP
+    logger.warning("Missing UDP peer address %r; using fallback %s", addr, FALLBACK_SOURCE_IP)
+    return FALLBACK_SOURCE_IP
 
 
 class SyslogUDPProtocol(asyncio.DatagramProtocol):
@@ -25,8 +40,8 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
         metrics: Optional[ReceiverMetrics] = None,
         max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
     ) -> None:
-        if max_payload_bytes <= 0:
-            raise ValueError(f"max_payload_bytes phải lớn hơn 0, nhận được: {max_payload_bytes}")
+        if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
+            raise ValueError(f"max_payload_bytes phải là số nguyên lớn hơn 0, nhận được: {max_payload_bytes!r}")
         self.queue = queue
         self.metrics = metrics or ReceiverMetrics()
         self.max_payload_bytes = max_payload_bytes
@@ -45,7 +60,7 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
                 self.metrics.udp_dropped_empty += 1
                 return
 
-            source_ip = addr[0] if addr else "unknown"
+            source_ip = _extract_source_ip(addr)
             received_at = datetime.now(timezone.utc)
 
             # TC-ING-004/005 & UC-03 (E2): Giữ trọn gói <= B; gói > B cắt về đúng B

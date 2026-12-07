@@ -1,12 +1,12 @@
 import asyncio
-from datetime import timezone
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import socket
 import pytest
 
 from app.models.raw_event import RawEvent
-from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event
+from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event, parse_source_timezone
 from app.receiver.metrics import ReceiverMetrics
 from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES
 from app.receiver.server import SyslogReceiverServer, expected_min_rcvbuf_readback
@@ -313,7 +313,7 @@ class TestUDPIngestion:
 
         monkeypatch.setenv("N42_UDP_PORT", "0")
         monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
-        monkeypatch.setenv("N42_UDP_SO_RCVBUF", "0")
+        monkeypatch.setenv("N42_UDP_SO_RCVBUF", "-1")
 
         with pytest.raises(ValueError, match="N42_UDP_SO_RCVBUF"):
             async with app.router.lifespan_context(app):
@@ -464,3 +464,135 @@ class TestUDPIngestion:
                 assert any("UDP event consumed" in rec.message and "state=UP" in rec.message for rec in caplog.records)
 
             assert consumer.is_running is False
+
+    def test_consumer_fallback_preserves_null_pri_for_cisco_and_juniper_errors(self):
+        """Review fix: Log Cisco/Juniper lỗi timestamp giữ facility=None, severity=None (không bịa 1, 6)."""
+        rec_at = datetime(2026, 11, 13, 10, 0, 0, tzinfo=timezone.utc)
+        ios_xr_bad_ts = RawEvent(
+            payload=(
+                b"LC/0/1/CPU0:Nov 31 09:06:45.781 +07: ifmgr[193]: "
+                b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+            ),
+            source_ip="10.10.1.1",
+            received_at=rec_at,
+            channel="udp",
+        )
+        ev_cisco = normalize_raw_event(ios_xr_bad_ts)
+        assert ev_cisco.parse_status == "fallback"
+        assert ev_cisco.parse_error == "invalid_timestamp"
+        assert ev_cisco.facility is None
+        assert ev_cisco.severity is None
+
+        juniper_bad_ts = RawEvent(
+            payload=b"Nov 31 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: ifName ge-3/2/4",
+            source_ip="10.10.1.2",
+            received_at=rec_at,
+            channel="udp",
+        )
+        ev_juniper = normalize_raw_event(juniper_bad_ts)
+        assert ev_juniper.parse_status == "fallback"
+        assert ev_juniper.parse_error == "invalid_timestamp"
+        assert ev_juniper.facility is None
+        assert ev_juniper.severity is None
+
+        juniper_ifalias_cisco_marker = RawEvent(
+            payload=(
+                b"Nov 31 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: %DAEMON-4-SNMP_TRAP_LINK_DOWN: "
+                b"ifAlias %IP-4-DUPADDR: peer, ifOperStatus down(2), ifName ge-0/0/1"
+            ),
+            source_ip="10.10.1.2",
+            received_at=rec_at,
+            channel="udp",
+        )
+        ev_juniper_ifalias = normalize_raw_event(juniper_ifalias_cisco_marker)
+        assert ev_juniper_ifalias.parse_status == "fallback"
+        assert ev_juniper_ifalias.parse_error == "invalid_timestamp"
+        assert ev_juniper_ifalias.facility is None
+        assert ev_juniper_ifalias.severity is None
+
+    def test_consumer_applies_source_timezone_for_offsetless_logs(self):
+        """Review fix: Áp dụng source_timezone (+07:00 và Asia/Ho_Chi_Minh) cho bản tin thiếu offset."""
+        rec_at = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
+        juniper_no_tz = RawEvent(
+            payload=(
+                b"Nov 4 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: "
+                b"%DAEMON-4-SNMP_TRAP_LINK_DOWN: SNMP_TRAP_LINK_DOWN: ifIndex 548, "
+                b"ifAdminStatus up(1), ifOperStatus down(2), ifName ge-3/2/4"
+            ),
+            source_ip="10.10.1.2",
+            received_at=rec_at,
+            channel="udp",
+        )
+        for tz_token in ("+07:00", "Asia/Ho_Chi_Minh", "Asia/Bangkok"):
+            tz_vn = parse_source_timezone(tz_token)
+            ev = normalize_raw_event(juniper_no_tz, source_timezone=tz_vn)
+            assert ev.parse_status == "parsed"
+            assert ev.event_timestamp == datetime(2026, 11, 4, 16, 55, 38, 522000, tzinfo=timezone.utc)
+
+    async def test_protocol_missing_addr_fallback_and_log_sanitization(self, receiver_server, caplog):
+        """Review fix: addr rỗng dùng '0.0.0.0' không làm crash parser và log escape CR/LF."""
+        assert receiver_server.protocol is not None
+        receiver_server.protocol.datagram_received(b"line1\r\nline2", None)  # type: ignore[arg-type]
+        raw_ev = await asyncio.wait_for(receiver_server.queue.get(), timeout=1.0)
+        assert raw_ev.source_ip == "0.0.0.0"
+
+        parsed = normalize_raw_event(raw_ev)
+        assert parsed.source_ip == "0.0.0.0"
+
+        with caplog.at_level(logging.INFO, logger="app.receiver.consumer"):
+            RawEventQueueConsumer._log_event(raw_ev, parsed)
+        log_msgs = [rec.message for rec in caplog.records if "UDP event consumed" in rec.message]
+        assert len(log_msgs) == 1
+        assert "\r" not in log_msgs[0]
+        assert "\n" not in log_msgs[0]
+        assert "\\r\\n" in log_msgs[0]
+
+    async def test_server_and_main_validate_bool_port_and_zero_rcvbuf(self, monkeypatch):
+        """Review fix: Chặn bool trên SyslogReceiverServer, cho phép N42_UDP_SO_RCVBUF=0 và check port."""
+        from app.main import app
+
+        with pytest.raises(ValueError, match="queue_size"):
+            SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=True)
+        with pytest.raises(ValueError, match="so_rcvbuf"):
+            SyslogReceiverServer(host="127.0.0.1", port=0, so_rcvbuf=True)
+        with pytest.raises(ValueError, match="max_payload_bytes"):
+            SyslogReceiverServer(host="127.0.0.1", port=0, max_payload_bytes=True)
+
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_UDP_SO_RCVBUF", "0")
+        monkeypatch.setenv("N42_SOURCE_TIMEZONE", "+07:00")
+        monkeypatch.setenv("N42_ENABLE_UDP_CONSUMER", "true")
+
+        async with app.router.lifespan_context(app):
+            assert app.state.syslog_receiver.so_rcvbuf == 0
+            assert app.state.udp_consumer.source_timezone == parse_source_timezone("+07:00")
+
+        monkeypatch.setenv("N42_UDP_PORT", "99999")
+        with pytest.raises(ValueError, match="N42_UDP_PORT"):
+            async with app.router.lifespan_context(app):
+                pass
+
+    async def test_benchmark_slow_consumer_does_not_timeout(self):
+        """Review fix: Consumer chậm không nổ TimeoutError khi tổng thời gian vượt 5.1s."""
+        result = await bench.run_single_benchmark(
+            label="Slow-Consumer",
+            so_rcvbuf=262144,
+            queue_size=200,
+            count=60,
+            rate_pps=0,
+            payload_bytes=0,
+            consumer_delay_ms=100.0,
+            drain_timeout_sec=0.1,
+        )
+        assert result.sent_count == 60
+        assert result.udp_received_total == 60
+        assert result.udp_enqueued_total == 60
+        assert result.missing_ids_count == 0
+
+    def test_benchmark_cli_validation_and_zero_sent_exit_code(self):
+        """Review fix: CLI từ chối tham số âm/NaN (rc=2) và báo lỗi khi sent_count=0 (rc=1)."""
+        assert bench.main(["--count", "5", "--drain-timeout", "-1"]) == 2
+        assert bench.main(["--count", "5", "--consumer-delay-ms", "nan"]) == 2
+        assert bench.main(["--count", "5", "--payload-bytes", "-5"]) == 2
+        assert bench.main(["--count", "5", "--payload-bytes", "70000", "--buffers", "262144"]) == 1

@@ -27,6 +27,17 @@ def expected_min_rcvbuf_readback(requested_bytes: int) -> int:
     return requested_bytes
 
 
+def _require_int(value: int, name: str, *, min_value: int, max_value: Optional[int] = None) -> int:
+    """Xác thực tham số số nguyên thuần (từ chối bool/float) trong miền hợp lệ."""
+    if type(value) is not int:
+        raise ValueError(f"{name} phải là số nguyên (không phải {type(value).__name__}), nhận được: {value!r}")
+    if value < min_value:
+        raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"{name} phải <= {max_value}, nhận được: {value}")
+    return value
+
+
 class SyslogReceiverServer:
     """Quản lý vòng đời máy chủ tiếp nhận Syslog UDP (Module M1 - BE1)."""
 
@@ -40,12 +51,11 @@ class SyslogReceiverServer:
         so_rcvbuf: int = DEFAULT_SO_RCVBUF,
         max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
     ) -> None:
-        if queue is None and queue_size <= 0:
-            raise ValueError(f"queue_size phải lớn hơn 0, nhận được: {queue_size}")
-        if so_rcvbuf < 0:
-            raise ValueError(f"so_rcvbuf không được âm, nhận được: {so_rcvbuf}")
-        if max_payload_bytes <= 0:
-            raise ValueError(f"max_payload_bytes phải lớn hơn 0, nhận được: {max_payload_bytes}")
+        _require_int(port, "port", min_value=0, max_value=65535)
+        if queue is None:
+            _require_int(queue_size, "queue_size", min_value=1)
+        _require_int(so_rcvbuf, "so_rcvbuf", min_value=0)
+        _require_int(max_payload_bytes, "max_payload_bytes", min_value=1)
 
         self.host = host
         self.port = port

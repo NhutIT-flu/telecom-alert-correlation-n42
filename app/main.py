@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from app.api.health import router as health_router
 from app.api.ingest import ingest_queue, router as ingest_router
-from app.receiver.consumer import RawEventQueueConsumer
+from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
     DEFAULT_ROTATION_MODE,
     DEFAULT_ROTATION_NAMING,
@@ -30,8 +30,14 @@ logger = logging.getLogger(__name__)
 RULES_PATH = Path(__file__).resolve().parent / "services" / "rules.yaml"
 
 
-def _parse_positive_int_env(name: str, default: int) -> int:
-    """Đọc cấu hình số nguyên dương từ biến môi trường."""
+def _parse_int_env(
+    name: str,
+    default: int,
+    *,
+    min_value: int,
+    max_value: Optional[int] = None,
+) -> int:
+    """Đọc cấu hình số nguyên từ biến môi trường và kiểm tra miền hợp lệ."""
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
         return default
@@ -39,8 +45,10 @@ def _parse_positive_int_env(name: str, default: int) -> int:
         value = int(raw)
     except ValueError as err:
         raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
-    if value <= 0:
-        raise ValueError(f"{name} phải lớn hơn 0, nhận được: {value}")
+    if value < min_value:
+        raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"{name} phải <= {max_value}, nhận được: {value}")
     return value
 
 
@@ -57,10 +65,11 @@ async def lifespan(application: FastAPI):
 
     if enable_udp:
         udp_host = os.getenv("N42_UDP_HOST", DEFAULT_UDP_HOST)
-        udp_port = int(os.getenv("N42_UDP_PORT", str(DEFAULT_UDP_PORT)))
-        udp_so_rcvbuf = _parse_positive_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF)
-        udp_queue_size = _parse_positive_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE)
-        udp_max_payload_bytes = _parse_positive_int_env("N42_UDP_MAX_PAYLOAD_BYTES", DEFAULT_MAX_UDP_PAYLOAD_BYTES)
+        udp_port = _parse_int_env("N42_UDP_PORT", DEFAULT_UDP_PORT, min_value=0, max_value=65535)
+        udp_so_rcvbuf = _parse_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF, min_value=0)
+        udp_queue_size = _parse_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, min_value=1)
+        udp_max_payload_bytes = _parse_int_env("N42_UDP_MAX_PAYLOAD_BYTES", DEFAULT_MAX_UDP_PAYLOAD_BYTES, min_value=1)
+        source_timezone = parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE"))
         receiver = SyslogReceiverServer(
             host=udp_host,
             port=udp_port,
@@ -73,7 +82,7 @@ async def lifespan(application: FastAPI):
         application.state.udp_queue = receiver.queue
 
         if enable_udp_consumer:
-            udp_consumer = RawEventQueueConsumer(queue=receiver.queue)
+            udp_consumer = RawEventQueueConsumer(queue=receiver.queue, source_timezone=source_timezone)
             await udp_consumer.start()
             application.state.udp_consumer = udp_consumer
 
