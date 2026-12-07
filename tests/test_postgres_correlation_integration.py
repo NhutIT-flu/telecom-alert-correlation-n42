@@ -10,6 +10,7 @@ import pytest
 from app.store.postgres_correlation import PostgresCorrelationStore
 from app.services.source_coverage import CutoffDecision
 from app.workers.correlation import CorrelationWorker
+from app.workers.correlation_poller import CorrelationPoller
 from app.workers.coverage_publisher import CoverageProof, PostgresCoveragePublisher
 from app.workers.recovery_timer import PostgresCoverageReader, RecoveryTimer
 
@@ -20,6 +21,12 @@ DDL = Path(__file__).resolve().parents[1] / "docker" / "migrations" / "20261201_
 T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
 DEVICE = UUID("00000000-0000-4000-8000-000000000001")
 RULE = UUID("00000000-0000-4000-8000-000000000037")
+LINK_RULE_DEFINITION = (
+    '{"subscribed_event_types":["interface_state_change"],'
+    '"group_by":["device_id","interface_name"],'
+    '"parameters":{"window_seconds":60,"min_transitions":5,"interface_layer":"physical"},'
+    '"recovery":{"mode":"quiet_period","quiet_seconds":60}}'
+)
 
 
 @pytest.fixture
@@ -52,9 +59,11 @@ def isolated_db():
         admin.close()
 
 
-def seed_rule_and_event(db, *, number: int = 1, seconds: int = 0, state: str = "UP"):
+def seed_rule_and_event(
+    db, *, number: int = 1, seconds: int = 0, state: str = "UP", received_seconds: int | None = None
+):
     event_id, raw_id = UUID(int=number), uuid4()
-    received_at = T0 + timedelta(seconds=seconds + 1)
+    received_at = T0 + timedelta(seconds=(seconds + 1 if received_seconds is None else received_seconds))
     event_time = T0 + timedelta(seconds=seconds)
     with db.cursor() as cursor:
         cursor.execute(
@@ -64,9 +73,9 @@ def seed_rule_and_event(db, *, number: int = 1, seconds: int = 0, state: str = "
         cursor.execute(
             """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
                enabled,activated_at,alert_severity,definition)
-               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),4,'{}')
+               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),4,%s::jsonb)
                ON CONFLICT DO NOTHING""",
-            (str(RULE),),
+            (str(RULE), LINK_RULE_DEFINITION),
         )
         cursor.execute(
             """INSERT INTO raw_syslogs(raw_id,raw_payload,received_at,ingest_source,
@@ -141,6 +150,26 @@ def test_db_commit_and_restart_after_cache_swap_failure(isolated_db) -> None:
     assert (status, version, inflight) == ("processed", 1, False)
     assert details["rule_dispositions"] == [{"rule_id": str(RULE), "kind": "APPLY"}]
     assert process(CorrelationWorker(store), first) is None
+
+
+def test_late_event_without_alert_rebuilds_and_commits(isolated_db) -> None:
+    baseline = seed_rule_and_event(isolated_db)
+    later = seed_rule_and_event(isolated_db, number=2, seconds=10, state="DOWN")
+    late = seed_rule_and_event(isolated_db, number=3, seconds=5, state="UP", received_seconds=21)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    process(worker, baseline)
+    process(worker, later)
+    assert process(worker, late).count == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT correlation_status FROM events WHERE id=%s AND received_at=%s", (str(late[0]), late[1]))
+        assert cursor.fetchone()[0] == "processed"
+        cursor.execute("SELECT checkpoint_version,state_payload FROM rule_group_states")
+        version, payload = cursor.fetchone()
+        assert version == 3
+        assert [item["event_id"] for item in payload["observations"]] == [str(x[0]) for x in (baseline, late, later)]
+    isolated_db.commit()
 
 
 def test_db_error_rolls_back_checkpoint_progress_and_keeps_receipt(isolated_db) -> None:
@@ -627,15 +656,36 @@ def test_verified_publisher_drives_event_alert_to_recovery(isolated_db) -> None:
     isolated_db.commit()
 
 
-def test_publisher_rejects_unprocessed_event_even_with_drained_proof(isolated_db) -> None:
+def test_publisher_allows_correlation_pending_events_for_poller(isolated_db) -> None:
     seed_rule_and_event(isolated_db)
     now = T0 + timedelta(seconds=90)
     proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0)
     publisher = PostgresCoveragePublisher(isolated_db, scope="live")
-    assert publisher.publish(proof, now_utc=now) is False
+    assert publisher.publish(proof, now_utc=now) is True
     reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
     snapshot = reader.read(now)
-    assert snapshot.backlog_at_or_before_cutoff is True
+    assert snapshot.backlog_at_or_before_cutoff is False
+
+
+def test_poller_uses_enabled_rule_and_processes_source_order_before_timer(isolated_db) -> None:
+    for index in range(6):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+    now = T0 + timedelta(seconds=90)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=now)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    poller = CorrelationPoller(store, reader)
+    assert poller.run_once(now) == 6
+    assert CorrelationPoller(store, reader).run_once(now) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT event_count,status FROM alerts")
+        assert cursor.fetchone() == (6, "OPEN")
+        cursor.execute("SELECT count(*) FROM events WHERE correlation_status='pending'")
+        assert cursor.fetchone()[0] == 0
+    isolated_db.commit()
+    assert RecoveryTimer(store, reader).run_once(now) == 1
 
 
 def test_unknown_commit_response_is_resolved_from_durable_progress(isolated_db) -> None:

@@ -1,4 +1,4 @@
-"""Publish correlation coverage only from upstream proof and durable backlog checks."""
+"""Publish upstream coverage without treating correlation work as ingress backlog."""
 
 import json
 from dataclasses import dataclass
@@ -53,25 +53,16 @@ class PostgresCoveragePublisher:
                     (self.scope, proof.safe_received_through),
                 )
                 raw_backlog = cursor.fetchone()[0]
-                cursor.execute(
-                    """SELECT EXISTS(SELECT 1 FROM events
-                         WHERE correlation_scope=%s AND received_at<=%s
-                           AND normalization_status IN ('success','partial')
-                           AND correlation_status='pending')""",
-                    (self.scope, proof.safe_received_through),
-                )
-                event_backlog = cursor.fetchone()[0]
                 safe = (
                     proof.ingress_drained
                     and not proof.unresolved_gap
                     and proof.clock_verified
                     and not raw_backlog
-                    and not event_backlog
                     and proof.safe_since is not None
                 )
                 details = {
                     "safe_received_through": proof.safe_received_through.isoformat(),
-                    "backlog_at_or_before_cutoff": raw_backlog or event_backlog or not proof.ingress_drained,
+                    "backlog_at_or_before_cutoff": raw_backlog or not proof.ingress_drained,
                     "unresolved_gap": proof.unresolved_gap,
                     "clock_verified": proof.clock_verified,
                     "clock_margin_ms": proof.clock_margin_ms,

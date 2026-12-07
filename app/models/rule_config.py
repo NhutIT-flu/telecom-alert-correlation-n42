@@ -90,9 +90,18 @@ class LinkFlapRule(_ConfigModel):
     name: NonEmptyText = Field(max_length=120)
     handler_key: Literal["link_flap"]
     handler_revision: NonEmptyText
-    enabled: Literal[False]
+    enabled: bool
     alert_severity: Annotated[int, Field(ge=0, le=7)]
     definition: LinkFlapDefinition
+
+    @model_validator(mode="after")
+    def validate_enabled_contract(self, info: ValidationInfo) -> "LinkFlapRule":
+        if self.enabled:
+            supported = (info.context or {}).get("supported_event_fields")
+            required = {"device_id", "interface_name", "interface_state", "interface_layer", "event_time"}
+            if supported is None or not required <= set(supported):
+                raise ValueError("enabled LinkFlap needs a verified producer field contract")
+        return self
 
 
 class RuleConfiguration(_ConfigModel):

@@ -22,6 +22,8 @@ def _locations(error: ValidationError) -> list[tuple[str | int, ...]]:
         for issue in error.errors()
         for loc in [issue["loc"]]
     ]
+
+
 VALID_YAML = """\
 version: "0.1.0"
 rules:
@@ -51,7 +53,9 @@ def test_loads_three_disabled_sample_rules() -> None:
     assert config.version == "0.2.0"
     assert all(not rule.enabled for rule in config.rules)
     assert (link_flap.rule_key, link_flap.handler_key, link_flap.handler_revision) == (
-        "interface_link_flap", "link_flap", "1"
+        "interface_link_flap",
+        "link_flap",
+        "1",
     )
     assert link_flap.definition.group_by == ["device_id", "interface_name"]
     assert link_flap.definition.subscribed_event_types == ["interface_state_change"]
@@ -83,6 +87,17 @@ def test_rejects_unapproved_link_flap_definition(tmp_path: Path, old: str, new: 
     content = RULES_PATH.read_text(encoding="utf-8").replace(old, new, 1)
     with pytest.raises(ValidationError):
         load_rule_configuration(write_rules(tmp_path, content))
+
+
+def test_link_flap_can_be_enabled_with_verified_field_contract(tmp_path: Path) -> None:
+    content = RULES_PATH.read_text(encoding="utf-8").replace("enabled: false", "enabled: true", 1)
+    config = load_rule_configuration(
+        write_rules(tmp_path, content),
+        supported_event_fields=frozenset(
+            {"device_id", "interface_name", "interface_state", "interface_layer", "event_time"}
+        ),
+    )
+    assert config.rules[0].enabled is True
 
 
 def test_loads_yaml_1_2_and_accepts_lower_bound(tmp_path: Path) -> None:

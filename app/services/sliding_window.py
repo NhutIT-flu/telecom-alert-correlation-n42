@@ -44,6 +44,12 @@ class WindowEvaluation:
     threshold_met: bool
 
 
+@dataclass(frozen=True)
+class AffectedEndpoint:
+    event_time: datetime
+    evaluation: WindowEvaluation
+
+
 def _require_utc(value: datetime) -> None:
     if value.tzinfo is None or value.utcoffset() != timezone.utc.utcoffset(value):
         raise ValueError("source timestamps must be timezone-aware UTC")
@@ -96,3 +102,37 @@ def evaluate_link_flap_window(
             transition_ids.append(item.event_id)
         previous_state, previous_time = item.interface_state, item.event_time
     return WindowEvaluation(tuple(transition_ids), len(transition_ids), len(transition_ids) >= min_transitions)
+
+
+def rebuild_affected_endpoints(
+    observations: list[Observation],
+    *,
+    group_key: GroupKey,
+    late_event_time: datetime,
+    frontier: datetime,
+    window_seconds: int,
+    min_transitions: int,
+    history_complete: bool,
+) -> tuple[AffectedEndpoint, ...]:
+    """Re-evaluate every affected source-time endpoint from complete history."""
+    if not history_complete:
+        raise HistoryIncomplete("late rebuild needs complete affected history")
+    _require_utc(late_event_time)
+    _require_utc(frontier)
+    if late_event_time > frontier:
+        raise ValueError("late event must be at or before the frontier")
+    endpoints = sorted({item.event_time for item in observations if late_event_time <= item.event_time <= frontier})
+    return tuple(
+        AffectedEndpoint(
+            endpoint,
+            evaluate_link_flap_window(
+                observations,
+                group_key=group_key,
+                as_of=endpoint,
+                window_seconds=window_seconds,
+                min_transitions=min_transitions,
+                history_complete=True,
+            ),
+        )
+        for endpoint in endpoints
+    )

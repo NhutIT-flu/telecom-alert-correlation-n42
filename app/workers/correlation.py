@@ -12,7 +12,13 @@ from uuid import UUID
 
 from app.models.normalized_event import NormalizedEvent
 from app.services.correlation_input import InputDecision, classify_link_flap_input
-from app.services.sliding_window import GroupKey, Observation, WindowEvaluation, evaluate_link_flap_window
+from app.services.sliding_window import (
+    GroupKey,
+    Observation,
+    WindowEvaluation,
+    evaluate_link_flap_window,
+    rebuild_affected_endpoints,
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,9 @@ class CorrelationStore(Protocol):
 
     def claim_event(self, group_key: GroupKey, event: NormalizedEvent) -> UUID:
         """Commit or reuse the durable work receipt before evaluation."""
+
+    def has_alert_history(self, group_key: GroupKey) -> bool:
+        """True if a late correction could affect a published alert."""
 
     def finalize_input(
         self,
@@ -91,13 +100,18 @@ class CorrelationWorker:
         time_verified: bool,
         window_seconds: int,
         min_transitions: int,
+        interface_layer: str = "physical",
     ) -> InputDecision | WindowEvaluation | None:
         """Evaluate one finalized event; None means its locator is already complete."""
         event = self.store.load_pending_event(event_id, received_at)
         if event is None:
             return None
         decision = classify_link_flap_input(
-            event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified
+            event,
+            scope=scope,
+            source_cutoff=source_cutoff,
+            time_verified=time_verified,
+            interface_layer=interface_layer,
         )
         if decision.kind != "APPLY":
             if decision.kind != "DEFER":
@@ -112,11 +126,43 @@ class CorrelationWorker:
         )
         batch_id = self.store.claim_event(group, event)
         durable = self.store.load_checkpoint(group)
-        if any(item.event_time > event.event_time for item in durable.observations):
-            raise LateRebuildRequired("late event requires affected-window rebuild")
         observation = Observation(
             group, event.event_id, event.event_time, event.fields["interface_state"], event.received_at
         )
+        late = any(item.event_time > event.event_time for item in durable.observations)
+        if late:
+            frontier = durable.observations[-1].event_time
+            if (
+                durable.episode_boundary is not None
+                or self.store.has_alert_history(group)
+                or event.event_time < frontier - timedelta(seconds=window_seconds)
+                or event.event_time < durable.observations[0].event_time
+            ):
+                raise LateRebuildRequired("late event needs persisted history and alert reconciliation")
+            rebuilt = tuple(sorted(durable.observations + (observation,), key=lambda item: item.event_time))
+            affected = rebuild_affected_endpoints(
+                list(rebuilt),
+                group_key=group,
+                late_event_time=event.event_time,
+                frontier=frontier,
+                window_seconds=window_seconds,
+                min_transitions=min_transitions,
+                history_complete=durable.history_complete,
+            )
+            if any(item.evaluation.threshold_met for item in affected):
+                raise LateRebuildRequired("late event changes a published threshold decision")
+            candidate = Checkpoint(durable.version + 1, rebuilt, True)
+            result = affected[-1].evaluation
+            self.store.commit_result(
+                group_key=group,
+                expected_version=durable.version,
+                batch_id=batch_id,
+                event=event,
+                checkpoint=candidate,
+                evaluation=result,
+            )
+            self._publish_cache(group, candidate)
+            return result
         retained = durable.observations + (observation,)
         earliest = event.event_time - timedelta(seconds=2 * window_seconds)
         first_kept = next((index for index, item in enumerate(retained) if item.event_time >= earliest), len(retained))
@@ -149,8 +195,11 @@ class CorrelationWorker:
             checkpoint=candidate,
             evaluation=result,
         )
+        self._publish_cache(group, candidate)
+        return result
+
+    def _publish_cache(self, group: GroupKey, candidate: Checkpoint) -> None:
         self.cache[group] = candidate
         if len(self.cache) > self.max_cache_groups:
             self.cache.pop(next(iter(self.cache)))
             self.cache_evictions += 1
-        return result

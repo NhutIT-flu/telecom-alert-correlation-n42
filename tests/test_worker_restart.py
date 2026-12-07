@@ -53,6 +53,9 @@ class TransactionalStoreFake:
         locator = (item.event_id, item.received_at)
         return self.inflight.setdefault(locator, uuid4())
 
+    def has_alert_history(self, group_key: GroupKey) -> bool:
+        return False
+
     def finalize_input(
         self,
         item: NormalizedEvent,
@@ -150,13 +153,53 @@ def test_missing_history_fails_before_commit() -> None:
     assert not store.completed
 
 
-def test_late_event_needs_rebuild_before_any_commit() -> None:
-    first, late = event(1, 10, "DOWN"), event(2, 5, "UP")
-    store = TransactionalStoreFake([first, late])
+def test_late_event_without_alert_rebuilds_affected_endpoints() -> None:
+    baseline, first, late = event(1, 0, "UP"), event(2, 10, "DOWN"), event(3, 5, "UP")
+    store = TransactionalStoreFake([baseline, first, late])
+    process(CorrelationWorker(store), baseline)
     process(CorrelationWorker(store), first)
-    with pytest.raises(LateRebuildRequired):
-        process(CorrelationWorker(store), late)
-    assert store.checkpoints[GROUP].version == 1
+    result = process(CorrelationWorker(store), late)
+    assert result.count == 1 and not result.threshold_met
+    assert store.checkpoints[GROUP].version == 3
+    assert (late.event_id, late.received_at) in store.completed
+
+
+def test_late_event_that_changes_threshold_waits_for_alert_reconciliation() -> None:
+    known = [
+        event(index + 1, seconds, state)
+        for index, (seconds, state) in enumerate(
+            [(0, "UP"), (10, "DOWN"), (20, "UP"), (40, "DOWN"), (50, "UP"), (60, "UP")]
+        )
+    ]
+    late = event(7, 55, "DOWN")
+    store = TransactionalStoreFake(known + [late])
+    worker = CorrelationWorker(store)
+    for item in known:
+        worker.process_link_flap(
+            item.event_id,
+            item.received_at,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=70),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
+    with pytest.raises(LateRebuildRequired, match="threshold"):
+        worker.process_link_flap(
+            late.event_id,
+            late.received_at,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=70),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
     assert (late.event_id, late.received_at) not in store.completed
 
 

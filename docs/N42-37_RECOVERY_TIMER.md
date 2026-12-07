@@ -1,7 +1,9 @@
 # N42-37 LinkFlap recovery timer
 
-Run one timer process per database. It uses advisory lock `(42, 38)` and polls for
-due LinkFlap checkpoints. The correlation event worker uses `(42, 37)`.
+Run one correlation poller and one timer process per database. The poller uses
+advisory lock `(42, 37)` and selects finalized pending events in source-time
+order from the enabled PostgreSQL rule revision. The timer uses `(42, 38)` and
+polls for due LinkFlap checkpoints.
 
 ```powershell
 $env:N42_DATABASE_DSN = '<PostgreSQL DSN>'
@@ -10,11 +12,24 @@ $env:N42_CORRELATION_SCOPE = 'live'
 python -m app.workers.recovery_timer
 ```
 
+Start the event poller with the same database, scope and coverage component:
+
+```powershell
+python -m app.workers.correlation_poller
+```
+
+The LinkFlap revision must be enabled and activated in `rules` with a valid
+definition. The checked-in `rules.yaml` remains disabled until that publication
+step is approved. This worker revision accepts `quiet_seconds=60`; other values
+fail at startup of a polling cycle instead of silently using the wrong deadline.
+The default event batch is 500 and idle polling interval is 200 ms.
+
 `PostgresCoveragePublisher.publish(CoverageProof(...), now_utc=...)` writes the
 coverage row. The upstream ingress/normalization worker must supply an attested
 `safe_received_through`, `safe_since`, `ingress_drained`, `unresolved_gap`, clock verification,
-and clock margin. The publisher checks raw and normalized event backlog in the
-database before marking the coverage safe. It cannot infer that an in-memory
+and clock margin. The publisher checks raw ingestion and normalization backlog in the
+database before marking the coverage safe. Correlation-pending events remain
+eligible for polling; the recovery timer checks them per group. It cannot infer that an in-memory
 receiver queue is empty; the upstream worker must prove that fact. Do not call
 the publisher with `ingress_drained=True` merely because a database query is empty.
 

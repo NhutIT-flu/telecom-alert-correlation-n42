@@ -10,9 +10,9 @@ from app.services.sliding_window import (
     GroupKey,
     HistoryIncomplete,
     Observation,
+    rebuild_affected_endpoints,
     evaluate_link_flap_window,
 )
-
 
 T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
 DEVICE = UUID("00000000-0000-4000-8000-000000000001")
@@ -48,8 +48,13 @@ def test_boundary_excludes_exact_start_and_includes_end() -> None:
 
 def test_fifth_transition_activates_but_repeated_state_does_not_count() -> None:
     items = [
-        obs(0, "UP", 1), obs(5, "DOWN", 2), obs(6, "DOWN", 3),
-        obs(8, "UP", 4), obs(13, "DOWN", 5), obs(16, "UP", 6), obs(21, "DOWN", 7),
+        obs(0, "UP", 1),
+        obs(5, "DOWN", 2),
+        obs(6, "DOWN", 3),
+        obs(8, "UP", 4),
+        obs(13, "DOWN", 5),
+        obs(16, "UP", 6),
+        obs(21, "DOWN", 7),
     ]
     assert not evaluate(items, 20).threshold_met
     result = evaluate(items, 21)
@@ -59,11 +64,17 @@ def test_fifth_transition_activates_but_repeated_state_does_not_count() -> None:
 
 def test_groups_and_revisions_are_isolated() -> None:
     other = GroupKey("interface_link_flap", 2, "1", "live", DEVICE, "Gi0/0")
-    assert evaluate_link_flap_window(
-        [obs(0, "DOWN", 3, other), obs(5, "UP", 4, other)],
-        group_key=other, as_of=T0 + timedelta(seconds=5), window_seconds=60,
-        min_transitions=5, history_complete=True,
-    ).count == 1
+    assert (
+        evaluate_link_flap_window(
+            [obs(0, "DOWN", 3, other), obs(5, "UP", 4, other)],
+            group_key=other,
+            as_of=T0 + timedelta(seconds=5),
+            window_seconds=60,
+            min_transitions=5,
+            history_complete=True,
+        ).count
+        == 1
+    )
     assert evaluate([obs(0, "UP", 1), obs(5, "DOWN", 2)], 5).count == 1
     with pytest.raises(ValueError, match="different group"):
         evaluate([obs(0, "UP", 1), obs(5, "DOWN", 2, other)], 5)
@@ -71,13 +82,41 @@ def test_groups_and_revisions_are_isolated() -> None:
 
 def test_late_observation_rebuilds_affected_window() -> None:
     known = [
-        obs(0, "UP", 1), obs(10, "DOWN", 2), obs(20, "UP", 3),
-        obs(40, "DOWN", 4), obs(50, "UP", 5), obs(60, "UP", 6),
+        obs(0, "UP", 1),
+        obs(10, "DOWN", 2),
+        obs(20, "UP", 3),
+        obs(40, "DOWN", 4),
+        obs(50, "UP", 5),
+        obs(60, "UP", 6),
     ]
     assert evaluate(known, 60).count == 4
     corrected = evaluate(known + [obs(55, "DOWN", 7)], 60)
     assert corrected.count == 6 and corrected.threshold_met
     assert corrected.transition_event_ids[-2:] == (UUID(int=7), UUID(int=6))
+
+
+def test_late_rebuild_checks_later_endpoints_not_only_arrival_time() -> None:
+    known = [
+        obs(0, "UP", 1),
+        obs(10, "DOWN", 2),
+        obs(20, "UP", 3),
+        obs(40, "DOWN", 4),
+        obs(50, "UP", 5),
+        obs(60, "UP", 6),
+    ]
+    results = rebuild_affected_endpoints(
+        known + [obs(55, "DOWN", 7)],
+        group_key=GROUP,
+        late_event_time=T0 + timedelta(seconds=55),
+        frontier=T0 + timedelta(seconds=60),
+        window_seconds=60,
+        min_transitions=5,
+        history_complete=True,
+    )
+    assert [(item.event_time, item.evaluation.count) for item in results] == [
+        (T0 + timedelta(seconds=55), 5),
+        (T0 + timedelta(seconds=60), 6),
+    ]
 
 
 def test_same_timestamp_conflict_requires_source_order() -> None:
@@ -96,6 +135,10 @@ def test_duplicate_event_id_is_not_applied_twice() -> None:
 def test_missing_history_cannot_be_treated_as_empty_window() -> None:
     with pytest.raises(HistoryIncomplete):
         evaluate_link_flap_window(
-            [obs(5, "DOWN", 2)], group_key=GROUP, as_of=T0 + timedelta(seconds=5),
-            window_seconds=60, min_transitions=5, history_complete=False,
+            [obs(5, "DOWN", 2)],
+            group_key=GROUP,
+            as_of=T0 + timedelta(seconds=5),
+            window_seconds=60,
+            min_transitions=5,
+            history_complete=False,
         )

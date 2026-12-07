@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.models.normalized_event import NormalizedEvent
+from app.models.rule_config import LinkFlapDefinition
 from app.services.correlation_input import InputDecision
 from app.services.sliding_window import GroupKey, Observation, WindowEvaluation
 from app.services.source_coverage import CutoffDecision
@@ -213,6 +214,50 @@ class PostgresCorrelationStore:
             datetime.fromisoformat(boundary["effective_at"]) if isinstance(boundary, dict) else None,
             boundary.get("history_version") if isinstance(boundary, dict) else None,
         )
+
+    def has_alert_history(self, group_key: GroupKey) -> bool:
+        self._require_owner()
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT 1 FROM alerts WHERE rule_key=%s AND correlation_scope=%s
+                   AND group_values=%s::jsonb LIMIT 1""",
+                (group_key.rule_key, self.scope, self._group_values(group_key)),
+            )
+            found = cursor.fetchone() is not None
+        self.connection.commit()
+        return found
+
+    def load_enabled_link_flap(self) -> tuple[int, str, LinkFlapDefinition] | None:
+        self._require_owner()
+        with self.connection.cursor() as cursor:
+            cursor.execute("""SELECT version,handler_revision,definition FROM rules
+                   WHERE rule_key='interface_link_flap' AND handler_key='link_flap'
+                     AND enabled AND activated_at IS NOT NULL""")
+            rows = cursor.fetchall()
+        self.connection.commit()
+        if not rows:
+            return None
+        if len(rows) != 1:
+            raise RuntimeError("multiple enabled LinkFlap revisions")
+        version, handler_revision, definition = rows[0]
+        return int(version), handler_revision, LinkFlapDefinition.model_validate(definition)
+
+    def list_pending_finalized(self, *, source_cutoff: datetime, limit: int) -> list[tuple[UUID, datetime]]:
+        self._require_owner()
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("limit must be positive")
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT id,received_at FROM events
+                   WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
+                     AND correlation_status='pending'
+                     AND (event_time<=%s OR event_time IS NULL)
+                   ORDER BY event_time NULLS FIRST,received_at,id LIMIT %s""",
+                (self.scope, source_cutoff, limit),
+            )
+            rows = cursor.fetchall()
+        self.connection.commit()
+        return [(UUID(str(event_id)), received_at) for event_id, received_at in rows]
 
     def _commit_alert(
         self,
