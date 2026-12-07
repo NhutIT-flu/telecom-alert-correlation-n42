@@ -16,15 +16,16 @@ LINK_FLAP_QUIET_SECONDS = 60
 
 
 class PostgresCorrelationStore:
-    def __init__(self, connection: Any, *, scope: str, owner_instance_id: str) -> None:
+    def __init__(self, connection: Any, *, scope: str, owner_instance_id: str, owner_lock_key: int = 37) -> None:
         self.connection = connection
         self.scope = scope
         self.owner_instance_id = owner_instance_id
+        self.owner_lock_key = owner_lock_key
         self._owns_lock = False
 
     def acquire_owner(self) -> None:
         with self.connection.cursor() as cursor:
-            cursor.execute("SELECT pg_try_advisory_lock(42, 37)")
+            cursor.execute("SELECT pg_try_advisory_lock(42, %s)", (self.owner_lock_key,))
             acquired = cursor.fetchone()[0]
         self.connection.commit()
         if not acquired:

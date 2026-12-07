@@ -10,6 +10,7 @@ import pytest
 from app.store.postgres_correlation import PostgresCorrelationStore
 from app.services.source_coverage import CutoffDecision
 from app.workers.correlation import CorrelationWorker
+from app.workers.recovery_timer import PostgresCoverageReader, RecoveryTimer
 
 psycopg2 = pytest.importorskip("psycopg2")
 sql = pytest.importorskip("psycopg2.sql")
@@ -464,6 +465,56 @@ def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
             "LINK_FLAP_REACTIVATED",
         ]
     isolated_db.commit()
+
+
+def test_periodic_timer_reads_persisted_coverage_and_survives_restart(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    now = T0 + timedelta(seconds=90)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            """INSERT INTO pipeline_runtime_status
+               (component,correlation_scope,status,heartbeat_at,coverage_started_at,details)
+               VALUES ('normalizer','live','running',%s,%s,%s::jsonb)""",
+            (
+                now,
+                T0,
+                '{"safe_received_through":"2026-12-07T00:01:27+00:00",'
+                '"backlog_at_or_before_cutoff":false,"unresolved_gap":false,'
+                '"clock_verified":true,"clock_margin_ms":0}',
+            ),
+        )
+    isolated_db.commit()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert RecoveryTimer(store, reader).run_once(now) == 1
+    assert RecoveryTimer(store, reader).run_once(now) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM alert_state_history WHERE decision_source='timer'")
+        assert cursor.fetchone()[0] == 1
+    isolated_db.commit()
+
+
+def test_periodic_timer_fails_closed_without_coverage_evidence(isolated_db) -> None:
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    now = T0 + timedelta(seconds=90)
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert RecoveryTimer(store, reader).run_once(now) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            """INSERT INTO pipeline_runtime_status
+               (component,correlation_scope,status,heartbeat_at,coverage_started_at,details)
+               VALUES ('normalizer','live','running',%s,%s,'{}')""",
+            (now, T0),
+        )
+    isolated_db.commit()
+    assert RecoveryTimer(store, reader).run_once(now) == 0
 
 
 def test_unknown_commit_response_is_resolved_from_durable_progress(isolated_db) -> None:
