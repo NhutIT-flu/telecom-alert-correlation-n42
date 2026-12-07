@@ -8,12 +8,14 @@ from fastapi import FastAPI
 
 from app.api.health import router as health_router
 from app.api.ingest import ingest_queue, router as ingest_router
+from app.receiver.consumer import RawEventQueueConsumer
 from app.receiver.file_tailer import (
     DEFAULT_ROTATION_MODE,
     DEFAULT_ROTATION_NAMING,
     FileTailer,
     FileTailerConfig,
 )
+from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES
 from app.receiver.server import (
     DEFAULT_QUEUE_SIZE,
     DEFAULT_SO_RCVBUF,
@@ -49,21 +51,31 @@ async def lifespan(application: FastAPI):
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None
+    udp_consumer: Optional[RawEventQueueConsumer] = None
     enable_udp = os.getenv("N42_ENABLE_UDP_RECEIVER", "true").lower() in ("true", "1", "yes")
+    enable_udp_consumer = os.getenv("N42_ENABLE_UDP_CONSUMER", "false").lower() in ("true", "1", "yes")
 
     if enable_udp:
         udp_host = os.getenv("N42_UDP_HOST", DEFAULT_UDP_HOST)
         udp_port = int(os.getenv("N42_UDP_PORT", str(DEFAULT_UDP_PORT)))
         udp_so_rcvbuf = _parse_positive_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF)
         udp_queue_size = _parse_positive_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE)
+        udp_max_payload_bytes = _parse_positive_int_env("N42_UDP_MAX_PAYLOAD_BYTES", DEFAULT_MAX_UDP_PAYLOAD_BYTES)
         receiver = SyslogReceiverServer(
             host=udp_host,
             port=udp_port,
             queue_size=udp_queue_size,
             so_rcvbuf=udp_so_rcvbuf,
+            max_payload_bytes=udp_max_payload_bytes,
         )
         await receiver.start()
         application.state.syslog_receiver = receiver
+        application.state.udp_queue = receiver.queue
+
+        if enable_udp_consumer:
+            udp_consumer = RawEventQueueConsumer(queue=receiver.queue)
+            await udp_consumer.start()
+            application.state.udp_consumer = udp_consumer
 
     # Tích hợp File Watcher / Tailer vào vòng đời ứng dụng (DoD N42-22)
     file_tailer: Optional[FileTailer] = None
@@ -102,6 +114,8 @@ async def lifespan(application: FastAPI):
     finally:
         if file_tailer and file_tailer.is_running:
             await file_tailer.stop()
+        if udp_consumer and udp_consumer.is_running:
+            await udp_consumer.stop()
         if receiver and receiver.is_running:
             await receiver.stop()
 

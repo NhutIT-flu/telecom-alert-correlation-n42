@@ -6,8 +6,12 @@ import socket
 import pytest
 
 from app.models.raw_event import RawEvent
+from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event
 from app.receiver.metrics import ReceiverMetrics
+from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES
 from app.receiver.server import SyslogReceiverServer, expected_min_rcvbuf_readback
+from app.services.cisco_parser import CiscoNormalizer
+from app.services.juniper_parser import JuniperNormalizer
 from tools import udp_buffer_benchmark as bench
 
 
@@ -93,6 +97,35 @@ class TestUDPIngestion:
 
         assert len(event.payload) == 8192
         assert event.payload == payload
+        assert event.payload_truncated is False
+        assert event.original_payload_size is None
+        assert receiver_server.metrics.udp_truncated_total == 0
+
+    async def test_tc_ing_005_oversized_8193_truncated_with_metadata(
+        self, receiver_server: SyslogReceiverServer, caplog
+    ):
+        """TC-ING-005: Gói 8193 bytes (B+1) bị cắt về 8192 bytes, gắn cờ payload_truncated và không parse nhầm."""
+        header = b"<134>Nov 06 15:00:00 sw-test %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down "
+        payload = header + (b"A" * (8193 - len(header)))
+        assert len(payload) == 8193
+
+        with caplog.at_level(logging.WARNING, logger="app.receiver.protocol"):
+            send_udp_datagram(payload, receiver_server.bound_port)
+            event: RawEvent = await asyncio.wait_for(receiver_server.queue.get(), timeout=2.0)
+
+        assert len(event.payload) == DEFAULT_MAX_UDP_PAYLOAD_BYTES
+        assert event.payload == payload[:DEFAULT_MAX_UDP_PAYLOAD_BYTES]
+        assert event.payload_truncated is True
+        assert event.original_payload_size == 8193
+        assert receiver_server.metrics.udp_received_total == 1
+        assert receiver_server.metrics.udp_enqueued_total == 1
+        assert receiver_server.metrics.udp_truncated_total == 1
+        assert any("original_bytes=8193" in rec.message for rec in caplog.records)
+
+        # Đảm bảo tầng parser không diễn giải phần bị cắt như bản ghi hợp lệ
+        parsed = CiscoNormalizer().parse(event)
+        assert parsed.parse_status == "fallback"
+        assert parsed.parse_error == "payload_truncated"
 
     async def test_tc_ing_006_valid_rfc5424(self, receiver_server: SyslogReceiverServer):
         """TC-ING-006: Tiếp nhận Syslog định dạng RFC 5424 (Structured Syslog)."""
@@ -224,11 +257,26 @@ class TestUDPIngestion:
         assert all(val == 0 for val in receiver_server.metrics.snapshot().values())
 
     def test_server_validates_positive_config(self):
-        """N42-32: Từ chối cấu hình queue_size <= 0 hoặc so_rcvbuf < 0."""
+        """N42-32: Từ chối cấu hình queue_size <= 0, so_rcvbuf < 0 hoặc max_payload_bytes <= 0."""
         with pytest.raises(ValueError, match="queue_size"):
             SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=0)
         with pytest.raises(ValueError, match="so_rcvbuf"):
             SyslogReceiverServer(host="127.0.0.1", port=0, so_rcvbuf=-1)
+        with pytest.raises(ValueError, match="max_payload_bytes"):
+            SyslogReceiverServer(host="127.0.0.1", port=0, max_payload_bytes=0)
+
+    async def test_fastapi_lifespan_reads_max_payload_bytes_env(self, monkeypatch):
+        """N42-32: FastAPI Lifespan đọc cấu hình N42_UDP_MAX_PAYLOAD_BYTES từ env."""
+        from app.main import app
+
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+        monkeypatch.setenv("N42_UDP_MAX_PAYLOAD_BYTES", "4096")
+
+        async with app.router.lifespan_context(app):
+            receiver = app.state.syslog_receiver
+            assert receiver.max_payload_bytes == 4096
+            assert receiver.status_snapshot()["max_payload_bytes"] == 4096
 
     async def test_server_warns_when_os_caps_rcvbuf(self, monkeypatch, caplog):
         """N42-32: Ghi nhận WARNING khi kernel cấp SO_RCVBUF thấp hơn ngưỡng kỳ vọng."""
@@ -313,3 +361,106 @@ class TestUDPIngestion:
         report = bench.format_markdown_report([result], count=25, payload_bytes=0)
         assert "Test-256K" in report
         assert "Requested `SO_RCVBUF`" in report
+
+    async def test_truncated_small_threshold_never_parsed_as_full(self):
+        """Mục 1 (N42-32): Dù max_payload_bytes < 2048, gói bị cắt vẫn không được parse nhầm."""
+        server = SyslogReceiverServer(host="127.0.0.1", port=0, max_payload_bytes=120)
+        await server.start()
+        try:
+            cisco_msg = (
+                b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+                b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down " + b"X" * 100
+            )
+            send_udp_datagram(cisco_msg, server.bound_port)
+            ev = await asyncio.wait_for(server.queue.get(), timeout=2.0)
+
+            assert len(ev.payload) == 120
+            assert ev.payload_truncated is True
+
+            cisco = CiscoNormalizer()
+            juniper = JuniperNormalizer()
+            assert cisco.can_parse(ev) is False
+            assert juniper.can_parse(ev) is False
+
+            parsed_cisco = cisco.parse(ev)
+            assert parsed_cisco.parse_status == "fallback"
+            assert parsed_cisco.parse_error == "payload_truncated"
+
+            parsed_juniper = juniper.parse(ev)
+            assert parsed_juniper.parse_status == "fallback"
+            assert parsed_juniper.parse_error == "payload_truncated"
+
+            parsed_pipeline = normalize_raw_event(ev)
+            assert parsed_pipeline.parse_status == "fallback"
+            assert parsed_pipeline.parse_error == "payload_truncated"
+        finally:
+            await server.stop()
+
+    async def test_udp_queue_consumer_normalizes_and_invokes_handler(self):
+        """Mục 2 (N42-32): RawEventQueueConsumer rút queue, chuẩn hóa Cisco IOS XR và gọi handler."""
+        server = SyslogReceiverServer(host="127.0.0.1", port=0)
+        handled = []
+
+        async def _collect(raw, event):
+            handled.append((raw, event))
+
+        consumer = RawEventQueueConsumer(queue=server.queue, handler=_collect)
+        await server.start()
+        await consumer.start()
+        try:
+            ios_xr_down = (
+                b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+                b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+            )
+            send_udp_datagram(ios_xr_down, server.bound_port)
+
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while not handled and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.02)
+
+            assert len(handled) == 1
+            raw_ev, alert_ev = handled[0]
+            assert raw_ev.channel == "udp"
+            assert alert_ev.vendor == "cisco"
+            assert alert_ev.parse_status == "parsed"
+            assert getattr(alert_ev, "interface", None) == "TenGigE0/1/0/4"
+            assert getattr(alert_ev, "state", None) == "DOWN"
+            assert consumer.metrics.snapshot() == {
+                "consumed_total": 1,
+                "parsed_total": 1,
+                "fallback_total": 0,
+                "handler_errors": 0,
+            }
+        finally:
+            await consumer.stop()
+            await server.stop()
+
+    async def test_fastapi_lifespan_enables_udp_log_consumer(self, monkeypatch, caplog):
+        """Mục 2 (N42-32): FastAPI Lifespan bật N42_ENABLE_UDP_CONSUMER để log bản tin N42-72."""
+        from app.main import app
+
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+        monkeypatch.setenv("N42_ENABLE_UDP_CONSUMER", "true")
+
+        with caplog.at_level(logging.INFO, logger="app.receiver.consumer"):
+            async with app.router.lifespan_context(app):
+                receiver = app.state.syslog_receiver
+                consumer = app.state.udp_consumer
+                assert app.state.udp_queue is receiver.queue
+                assert consumer.is_running is True
+
+                ios_xr_up = (
+                    b"LC/0/1/CPU0:Nov 13 09:07:10.120 +07: ifmgr[193]: "
+                    b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Up"
+                )
+                send_udp_datagram(ios_xr_up, receiver.bound_port)
+
+                deadline = asyncio.get_running_loop().time() + 2.0
+                while consumer.metrics.consumed_total < 1 and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.02)
+
+                assert consumer.metrics.consumed_total == 1
+                assert any("UDP event consumed" in rec.message and "state=UP" in rec.message for rec in caplog.records)
+
+            assert consumer.is_running is False

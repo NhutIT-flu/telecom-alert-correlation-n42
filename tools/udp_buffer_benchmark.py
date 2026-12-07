@@ -64,6 +64,7 @@ class BenchmarkRunResult:
     send_errors: int
     udp_received_total: int
     udp_enqueued_total: int
+    udp_truncated_total: int
     udp_queue_full_drops: int
     udp_dropped_empty: int
     udp_errors: int
@@ -341,6 +342,7 @@ async def run_single_benchmark(
         send_errors=send_errors,
         udp_received_total=snap["udp_received_total"],
         udp_enqueued_total=snap["udp_enqueued_total"],
+        udp_truncated_total=snap["udp_truncated_total"],
         udp_queue_full_drops=snap["udp_queue_full_drops"],
         udp_dropped_empty=snap["udp_dropped_empty"],
         udp_errors=snap["udp_errors"],

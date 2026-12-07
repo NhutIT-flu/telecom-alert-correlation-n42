@@ -8,21 +8,28 @@ from app.receiver.metrics import ReceiverMetrics
 
 logger = logging.getLogger(__name__)
 
+# Ngưỡng biên B cho một datagram Syslog UDP theo UC-03 (E2) & TC-ING-004/005 (N42-32)
+DEFAULT_MAX_UDP_PAYLOAD_BYTES = 8192
+
 
 class SyslogUDPProtocol(asyncio.DatagramProtocol):
     """Giao thức xử lý Syslog UDP Socket (Module M1 - BE1).
 
     Tuân thủ tuyệt đối nguyên tắc non-blocking: không parse nghiệp vụ,
-    chỉ đóng gói RawEvent và chuyển tiếp vào bounded queue cho BE2.
+    chỉ kiểm tra biên kích thước, đóng gói RawEvent và chuyển tiếp vào bounded queue cho BE2.
     """
 
     def __init__(
         self,
         queue: asyncio.Queue[RawEvent],
         metrics: Optional[ReceiverMetrics] = None,
+        max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
     ) -> None:
+        if max_payload_bytes <= 0:
+            raise ValueError(f"max_payload_bytes phải lớn hơn 0, nhận được: {max_payload_bytes}")
         self.queue = queue
         self.metrics = metrics or ReceiverMetrics()
+        self.max_payload_bytes = max_payload_bytes
         self.transport: Optional[asyncio.DatagramTransport] = None
 
     def connection_made(self, transport: asyncio.DatagramTransport) -> None:  # type: ignore[override]
@@ -41,11 +48,32 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
             source_ip = addr[0] if addr else "unknown"
             received_at = datetime.now(timezone.utc)
 
+            # TC-ING-004/005 & UC-03 (E2): Giữ trọn gói <= B; gói > B cắt về đúng B
+            # kèm payload_truncated=True và original_payload_size để tầng sau không parse nhầm.
+            original_size = len(data)
+            if original_size > self.max_payload_bytes:
+                payload = data[: self.max_payload_bytes]
+                payload_truncated = True
+                original_payload_size: Optional[int] = original_size
+                self.metrics.udp_truncated_total += 1
+                logger.warning(
+                    "Truncated oversized UDP payload from %s: original_bytes=%d, max_bytes=%d",
+                    source_ip,
+                    original_size,
+                    self.max_payload_bytes,
+                )
+            else:
+                payload = data
+                payload_truncated = False
+                original_payload_size = None
+
             event = RawEvent(
-                payload=data,
+                payload=payload,
                 source_ip=source_ip,
                 received_at=received_at,
                 channel="udp",
+                payload_truncated=payload_truncated,
+                original_payload_size=original_payload_size,
             )
 
             # Đẩy vào queue không nghẽn (non-blocking)

@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from app.models.raw_event import RawEvent
 from app.receiver.metrics import ReceiverMetrics
-from app.receiver.protocol import SyslogUDPProtocol
+from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES, SyslogUDPProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +38,14 @@ class SyslogReceiverServer:
         queue: Optional[asyncio.Queue[RawEvent]] = None,
         metrics: Optional[ReceiverMetrics] = None,
         so_rcvbuf: int = DEFAULT_SO_RCVBUF,
+        max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
     ) -> None:
         if queue is None and queue_size <= 0:
             raise ValueError(f"queue_size phải lớn hơn 0, nhận được: {queue_size}")
         if so_rcvbuf < 0:
             raise ValueError(f"so_rcvbuf không được âm, nhận được: {so_rcvbuf}")
+        if max_payload_bytes <= 0:
+            raise ValueError(f"max_payload_bytes phải lớn hơn 0, nhận được: {max_payload_bytes}")
 
         self.host = host
         self.port = port
@@ -50,6 +53,7 @@ class SyslogReceiverServer:
         self.queue: asyncio.Queue[RawEvent] = queue if queue is not None else asyncio.Queue(maxsize=queue_size)
         self.metrics: ReceiverMetrics = metrics or ReceiverMetrics()
         self.so_rcvbuf = so_rcvbuf
+        self.max_payload_bytes = max_payload_bytes
         self.transport: Optional[asyncio.DatagramTransport] = None
         self.protocol: Optional[SyslogUDPProtocol] = None
         self._is_running: bool = False
@@ -84,7 +88,11 @@ class SyslogReceiverServer:
 
         loop = asyncio.get_running_loop()
         transport, protocol = await loop.create_datagram_endpoint(
-            lambda: SyslogUDPProtocol(queue=self.queue, metrics=self.metrics),
+            lambda: SyslogUDPProtocol(
+                queue=self.queue,
+                metrics=self.metrics,
+                max_payload_bytes=self.max_payload_bytes,
+            ),
             local_addr=(self.host, self.port),
         )
 
@@ -129,6 +137,7 @@ class SyslogReceiverServer:
             "is_running": self._is_running,
             "requested_so_rcvbuf": self.so_rcvbuf,
             "actual_so_rcvbuf": self.rcvbuf_size,
+            "max_payload_bytes": self.max_payload_bytes,
             "queue_size": self.queue_size,
             "queue_depth": self.queue.qsize(),
             "metrics": self.metrics.snapshot(),
