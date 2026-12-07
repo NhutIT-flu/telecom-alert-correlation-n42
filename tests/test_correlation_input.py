@@ -11,7 +11,6 @@ from app.services.correlation_input import InputDecision, classify_link_flap_inp
 from app.store.correlation_events import project_pending_event
 from app.services.source_coverage import CoverageSnapshot, CutoffDecision, advance_source_cutoff
 
-
 TIME = datetime(2026, 11, 25, tzinfo=timezone.utc)
 DEVICE = UUID("00000000-0000-4000-8000-000000000001")
 EVENT = UUID("00000000-0000-4000-8000-000000000042")
