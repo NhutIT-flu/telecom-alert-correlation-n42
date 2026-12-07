@@ -1,8 +1,4 @@
-"""Storage v2 adapter for one finalized LinkFlap event per transaction.
-
-The dedicated connection owns the session advisory lock. Activation still needs
-the lifecycle result committer, so this adapter refuses threshold results.
-"""
+"""Storage v2 adapter for one finalized LinkFlap event per transaction."""
 
 import json
 from datetime import datetime
@@ -148,6 +144,112 @@ class PostgresCorrelationStore:
         )
         return Checkpoint(checkpoint_version, observations, True)
 
+    def _commit_alert(
+        self,
+        cursor: Any,
+        group_key: GroupKey,
+        event: NormalizedEvent,
+        checkpoint: Checkpoint,
+        evaluation: WindowEvaluation,
+    ) -> None:
+        first_transition = next(
+            index
+            for index, item in enumerate(checkpoint.observations)
+            if item.event_id == evaluation.transition_event_ids[0]
+        )
+        evidence = checkpoint.observations[max(0, first_transition - 1) :]
+        locators = [{"event_id": str(item.event_id), "received_at": item.received_at.isoformat()} for item in evidence]
+        cursor.execute(
+            """SELECT a.id,a.state_version,a.event_count,a.last_seen,a.signal_status,
+                      a.workflow_status FROM alerts a
+               WHERE a.rule_key=%s AND a.correlation_scope=%s AND a.group_values=%s::jsonb
+                 AND a.workflow_status<>'closed' FOR UPDATE""",
+            (group_key.rule_key, self.scope, self._group_values(group_key)),
+        )
+        existing = cursor.fetchone()
+        if existing is None:
+            cursor.execute("SELECT hostname FROM devices WHERE id=%s", (str(group_key.device_id),))
+            device = cursor.fetchone()
+            cursor.execute(
+                "SELECT alert_severity FROM rules WHERE rule_key=%s AND version=%s AND handler_revision=%s",
+                (group_key.rule_key, str(group_key.config_version), group_key.handler_revision),
+            )
+            severity = cursor.fetchone()[0]
+            if device is None or severity is None:
+                raise RuntimeError("alert requires a device hostname and published severity")
+            alert_id = uuid4()
+            cursor.execute(
+                """INSERT INTO alerts(id,incident_name,rule_key,rule_version,correlation_scope,
+                      group_values,hostname,root_cause_type,severity,first_seen,last_seen,event_count)
+                   VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,'LINK_FLAP',%s,%s,%s,%s)""",
+                (
+                    str(alert_id),
+                    f"Giao diện mạng {group_key.interface_name} trên thiết bị {device[0]} đang bị dao động (Link Flap)",
+                    group_key.rule_key,
+                    str(group_key.config_version),
+                    self.scope,
+                    self._group_values(group_key),
+                    device[0],
+                    severity,
+                    evidence[0].event_time,
+                    event.event_time,
+                    len(evidence),
+                ),
+            )
+            before_state = {}
+            version = 1
+        else:
+            alert_id, old_version, old_count, old_last_seen, signal, workflow = existing
+            if signal != "active" or workflow == "closed":
+                raise RuntimeError("existing alert is not active")
+            before_state = {
+                "signal_status": signal,
+                "workflow_status": workflow,
+                "event_count": old_count,
+                "last_seen": old_last_seen.isoformat(),
+            }
+            version = old_version + 1
+        added = []
+        for item, locator in zip(evidence, locators, strict=True):
+            cursor.execute(
+                """INSERT INTO alert_events(alert_id,event_id,event_received_at,correlation_scope)
+                   VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (str(alert_id), str(item.event_id), item.received_at, self.scope),
+            )
+            if cursor.rowcount:
+                added.append(locator)
+        if existing is not None:
+            if not added:
+                raise RuntimeError("threshold event added no alert evidence")
+            cursor.execute(
+                """UPDATE alerts SET event_count=event_count+%s,last_seen=GREATEST(last_seen,%s)
+                   WHERE id=%s RETURNING state_version,event_count,last_seen""",
+                (len(added), event.event_time, str(alert_id)),
+            )
+            version, count, last_seen = cursor.fetchone()
+        else:
+            count, last_seen = len(evidence), event.event_time
+        after_state = {
+            "signal_status": "active",
+            "workflow_status": "new" if existing is None else workflow,
+            "event_count": count,
+            "last_seen": last_seen.isoformat(),
+        }
+        cursor.execute(
+            """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
+                  decision_source,reason_code,before_state,after_state,changed_event_locators)
+               VALUES (%s,%s,%s,'syslog',%s,%s::jsonb,%s::jsonb,%s::jsonb)""",
+            (
+                str(alert_id),
+                version,
+                event.event_time,
+                "LINK_FLAP_ACTIVATED" if existing is None else "LINK_FLAP_EXTENDED",
+                json.dumps(before_state),
+                json.dumps(after_state),
+                json.dumps(added),
+            ),
+        )
+
     def commit_result(
         self,
         *,
@@ -159,8 +261,6 @@ class PostgresCorrelationStore:
         evaluation: WindowEvaluation,
     ) -> None:
         self._require_owner()
-        if evaluation.threshold_met:
-            raise RuntimeError("activation requires the lifecycle result committer")
         if len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
             raise RuntimeError("checkpoint observation budget exceeded; history policy required")
         payload = {
@@ -231,6 +331,8 @@ class PostgresCorrelationStore:
                     )
                 if cursor.rowcount != 1:
                     raise RuntimeError("checkpoint version changed during evaluation")
+                if evaluation.threshold_met:
+                    self._commit_alert(cursor, group_key, event, checkpoint, evaluation)
                 details = {
                     "contract_version": 1,
                     "registry_rule_ids": [str(rule_id)],

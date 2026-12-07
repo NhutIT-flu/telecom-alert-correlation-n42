@@ -60,8 +60,8 @@ def seed_rule_and_event(db, *, number: int = 1, seconds: int = 0, state: str = "
         )
         cursor.execute(
             """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
-               enabled,activated_at,definition)
-               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),'{}')
+               enabled,activated_at,alert_severity,definition)
+               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),4,'{}')
                ON CONFLICT DO NOTHING""",
             (str(RULE),),
         )
@@ -170,7 +170,7 @@ def test_db_error_rolls_back_checkpoint_progress_and_keeps_receipt(isolated_db) 
     assert process(CorrelationWorker(store), first).count == 0
 
 
-def test_threshold_result_waits_for_lifecycle_committer(isolated_db) -> None:
+def test_threshold_creates_alert_evidence_history_and_restarts_without_duplicate(isolated_db) -> None:
     first = seed_rule_and_event(isolated_db)
     second = seed_rule_and_event(isolated_db, number=2, seconds=5, state="DOWN")
     store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
@@ -187,9 +187,54 @@ def test_threshold_result_waits_for_lifecycle_committer(isolated_db) -> None:
         window_seconds=60,
         min_transitions=1,
     )
-    with pytest.raises(RuntimeError, match="lifecycle result committer"):
+    result = worker.process_link_flap(
+        *second,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=30),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=1,
+    )
+    assert result.threshold_met
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s",
+            (str(second[0]), second[1]),
+        )
+        assert cursor.fetchone()[0] == "processed"
+        cursor.execute("SELECT checkpoint_version FROM rule_group_states WHERE rule_id=%s", (str(RULE),))
+        assert cursor.fetchone()[0] == 2
+        cursor.execute("SELECT details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone()[0] is False
+        cursor.execute("SELECT id,status,severity,event_count,state_version FROM alerts")
+        alert_id, status, severity, count, version = cursor.fetchone()
+        assert (status, severity, count, version) == ("OPEN", 4, 2, 1)
+        cursor.execute("SELECT event_id FROM alert_events WHERE alert_id=%s ORDER BY event_id", (str(alert_id),))
+        assert [row[0] for row in cursor.fetchall()] == [str(first[0]), str(second[0])]
+        cursor.execute(
+            "SELECT reason_code,changed_event_locators FROM alert_state_history WHERE alert_id=%s", (str(alert_id),)
+        )
+        reason, locators = cursor.fetchone()
+        assert reason == "LINK_FLAP_ACTIVATED"
+        assert len(locators) == 2
+    isolated_db.commit()
+    assert process(CorrelationWorker(store), second) is None
+
+
+def test_threshold_extends_one_open_alert(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(3)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in locators:
         worker.process_link_flap(
-            *second,
+            *locator,
             rule_key="interface_link_flap",
             config_version=1,
             handler_revision="1",
@@ -200,15 +245,80 @@ def test_threshold_result_waits_for_lifecycle_committer(isolated_db) -> None:
             min_transitions=1,
         )
     with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT event_count,state_version FROM alerts")
+        assert cursor.fetchall() == [(3, 2)]
+        cursor.execute("SELECT count(*) FROM alert_events")
+        assert cursor.fetchone()[0] == 3
+        cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
+        assert [row[0] for row in cursor.fetchall()] == ["LINK_FLAP_ACTIVATED", "LINK_FLAP_EXTENDED"]
+    isolated_db.commit()
+
+
+def test_alert_history_failure_rolls_back_all_result_rows(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+    second = seed_rule_and_event(isolated_db, number=2, seconds=5, state="DOWN")
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+
+    def at_one_transition(locator):
+        return worker.process_link_flap(
+            *locator,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=30),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=1,
+        )
+
+    at_one_transition(first)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("""CREATE FUNCTION fail_history() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'injected history failure'; END $$""")
+        cursor.execute("""CREATE TRIGGER fail_history BEFORE INSERT ON alert_state_history
+                          FOR EACH ROW EXECUTE FUNCTION fail_history()""")
+    isolated_db.commit()
+    with pytest.raises(psycopg2.Error, match="injected history failure"):
+        at_one_transition(second)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM alerts")
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT count(*) FROM alert_events")
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT checkpoint_version FROM rule_group_states")
+        assert cursor.fetchone()[0] == 1
         cursor.execute(
-            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s",
-            (str(second[0]), second[1]),
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s", (str(second[0]), second[1])
         )
         assert cursor.fetchone()[0] == "pending"
-        cursor.execute("SELECT checkpoint_version FROM rule_group_states WHERE rule_id=%s", (str(RULE),))
-        assert cursor.fetchone()[0] == 1
         cursor.execute("SELECT details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
         assert cursor.fetchone()[0] is True
+        cursor.execute("DROP TRIGGER fail_history ON alert_state_history")
+        cursor.execute("DROP FUNCTION fail_history()")
+    isolated_db.commit()
+    assert at_one_transition(second).threshold_met
+
+
+def test_five_transitions_create_one_alert_with_all_six_event_locators(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    results = [process(worker, locator) for locator in locators]
+    assert [result.threshold_met for result in results] == [False] * 5 + [True]
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT event_count FROM alerts")
+        assert cursor.fetchall() == [(6,)]
+        cursor.execute("SELECT count(*) FROM alert_events")
+        assert cursor.fetchone()[0] == 6
+        cursor.execute("SELECT count(*) FROM alert_state_history")
+        assert cursor.fetchone()[0] == 1
     isolated_db.commit()
 
 
