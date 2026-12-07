@@ -471,6 +471,39 @@ def test_quiet_timer_defers_when_new_event_is_pending(isolated_db) -> None:
     isolated_db.commit()
 
 
+@pytest.mark.parametrize("missing_field", ["device_id", "interface_name"])
+def test_quiet_timer_defers_for_pending_event_with_missing_group_field(isolated_db, missing_field: str) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in locators:
+        process(worker, locator)
+    bad = seed_rule_and_event(isolated_db, number=7, seconds=40, state="UP")
+    with isolated_db.cursor() as cursor:
+        if missing_field == "device_id":
+            cursor.execute("UPDATE events SET device_id=NULL WHERE id=%s AND received_at=%s", (str(bad[0]), bad[1]))
+        else:
+            cursor.execute(
+                "UPDATE events SET attributes=attributes-'interface_name' WHERE id=%s AND received_at=%s",
+                (str(bad[0]), bad[1]),
+            )
+        cursor.execute(
+            "SELECT correlation_status,correlation_details ? 'guard' FROM events WHERE id=%s AND received_at=%s",
+            (str(bad[0]), bad[1]),
+        )
+        assert cursor.fetchone() == ("pending", False)
+    isolated_db.commit()
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "active"
+    isolated_db.commit()
+
+
 def test_repeated_state_does_not_extend_quiet_deadline(isolated_db) -> None:
     locators = [
         seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
@@ -706,6 +739,39 @@ def test_first_transition_after_recovery_counts_toward_five_new_transitions(isol
             "LINK_FLAP_QUIET_PERIOD",
             "LINK_FLAP_REACTIVATED",
         ]
+    isolated_db.commit()
+
+
+def test_recovered_episode_prune_preserves_true_transition_deadline(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+    second = seed_rule_and_event(isolated_db, number=2, seconds=5, state="DOWN")
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in (first, second):
+        worker.process_link_flap(
+            *locator, rule_key="interface_link_flap", config_version=1, handler_revision="1", scope="live",
+            source_cutoff=T0 + timedelta(seconds=400), time_verified=True, window_seconds=60, min_transitions=1,
+        )
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=65), True, safe_since=T0)) == 1
+    for index, seconds in enumerate((100, 150, 250, 350)):
+        locator = seed_rule_and_event(isolated_db, number=index + 3, seconds=seconds, state="UP")
+        result = CorrelationWorker(store).process_link_flap(
+            *locator, rule_key="interface_link_flap", config_version=1, handler_revision="1", scope="live",
+            source_cutoff=T0 + timedelta(seconds=400), time_verified=True, window_seconds=60, min_transitions=5,
+        )
+        assert result.count == (1 if index < 2 else 0)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT next_check_at,state_payload->>'last_transition_at',"
+            "state_payload->>'boundary_baseline_pruned',state_payload->'observations'->0->>'event_time' "
+            "FROM rule_group_states"
+        )
+        deadline, transition, baseline_pruned, first_retained = cursor.fetchone()
+        assert deadline == T0 + timedelta(seconds=160)
+        assert transition == (T0 + timedelta(seconds=100)).isoformat()
+        assert baseline_pruned == "true"
+        assert first_retained == (T0 + timedelta(seconds=150)).isoformat()
     isolated_db.commit()
 
 

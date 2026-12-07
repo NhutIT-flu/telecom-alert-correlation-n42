@@ -213,6 +213,8 @@ class PostgresCorrelationStore:
             True,
             datetime.fromisoformat(boundary["effective_at"]) if isinstance(boundary, dict) else None,
             boundary.get("history_version") if isinstance(boundary, dict) else None,
+            payload.get("boundary_baseline_pruned") is True,
+            datetime.fromisoformat(payload["last_transition_at"]) if payload.get("last_transition_at") else None,
         )
 
     def has_alert_history(self, group_key: GroupKey) -> bool:
@@ -441,25 +443,18 @@ class PostgresCorrelationStore:
         self._require_owner()
         if len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
             raise RuntimeError("checkpoint observation budget exceeded; history policy required")
-        episode_observations = episode_history(checkpoint.observations, checkpoint.episode_boundary)
-        last_transition = next(
-            (
-                episode_observations[index].event_time
-                for index in range(len(episode_observations) - 1, 0, -1)
-                if episode_observations[index].interface_state != episode_observations[index - 1].interface_state
-                and (
-                    checkpoint.episode_boundary is None
-                    or episode_observations[index].event_time > checkpoint.episode_boundary
-                )
-            ),
-            None,
+        episode_history(
+            checkpoint.observations, checkpoint.episode_boundary,
+            baseline_pruned=checkpoint.boundary_baseline_pruned,
         )
+        last_transition = checkpoint.last_transition_at
         next_check_at = (
             last_transition + timedelta(seconds=LINK_FLAP_QUIET_SECONDS) if last_transition is not None else None
         )
         payload = {
             "history_complete": True,
             "last_transition_at": last_transition.isoformat() if last_transition is not None else None,
+            "boundary_baseline_pruned": checkpoint.boundary_baseline_pruned,
             "episode_boundary": (
                 {
                     "effective_at": checkpoint.episode_boundary.isoformat(),
@@ -614,8 +609,12 @@ class PostgresCorrelationStore:
                     outcome = "flap_stopped_up" if observations[-1]["interface_state"] == "UP" else "flap_stopped_down"
                     cursor.execute(
                         """SELECT 1 FROM events e
-                           WHERE e.correlation_scope=%s AND e.device_id=%s
-                             AND e.attributes->>'interface_name'=%s
+                           WHERE e.correlation_scope=%s
+                             AND (e.device_id IS NULL OR (e.device_id=%s AND (
+                               e.attributes->>'interface_name'=%s
+                               OR NULLIF(BTRIM(e.attributes->>'interface_name'),'') IS NULL
+                               OR jsonb_typeof(e.attributes->'interface_name') IS DISTINCT FROM 'string'
+                             )))
                              AND e.event_type='interface_state_change'
                              AND e.normalization_status IN ('success','partial')
                              AND e.correlation_status='pending'

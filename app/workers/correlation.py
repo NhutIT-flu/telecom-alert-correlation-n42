@@ -29,6 +29,8 @@ class Checkpoint:
     history_complete: bool
     episode_boundary: datetime | None = None
     episode_history_version: int | None = None
+    boundary_baseline_pruned: bool = False
+    last_transition_at: datetime | None = None
 
 
 class LateRebuildRequired(ValueError):
@@ -160,7 +162,15 @@ class CorrelationWorker:
             if any(item.evaluation.threshold_met for item in affected):
                 self.store.defer_rebuild(group, event, batch_id, "LATE_THRESHOLD_RECONCILIATION")
                 raise LateRebuildRequired("late event changes a published threshold decision")
-            candidate = Checkpoint(durable.version + 1, rebuilt, True)
+            last_transition = next(
+                (
+                    rebuilt[index].event_time
+                    for index in range(len(rebuilt) - 1, 0, -1)
+                    if rebuilt[index].interface_state != rebuilt[index - 1].interface_state
+                ),
+                None,
+            )
+            candidate = Checkpoint(durable.version + 1, rebuilt, True, last_transition_at=last_transition)
             result = affected[-1].evaluation
             self.store.commit_result(
                 group_key=group,
@@ -172,11 +182,22 @@ class CorrelationWorker:
             )
             self._publish_cache(group, candidate)
             return result
-        retained = durable.observations + (observation,)
+        complete = durable.observations + (observation,)
         earliest = event.event_time - timedelta(seconds=2 * window_seconds)
-        first_kept = next((index for index, item in enumerate(retained) if item.event_time >= earliest), len(retained))
-        retained = retained[max(0, first_kept - 1) :]
-        if durable.episode_boundary is not None:
+        first_kept = next((index for index, item in enumerate(complete) if item.event_time >= earliest), len(complete))
+        retained_start = max(0, first_kept - 1)
+        retained = complete[retained_start:]
+        baseline_pruned = durable.boundary_baseline_pruned
+        if durable.episode_boundary is not None and not baseline_pruned:
+            first_post_boundary = next(
+                (index for index, item in enumerate(complete) if item.event_time > durable.episode_boundary),
+                len(complete),
+            )
+            if retained_start > first_post_boundary:
+                # The first post-recovery observation is gone. The retained predecessor
+                # is now the window baseline; joining it to the old baseline invents an edge.
+                baseline_pruned = True
+        if durable.episode_boundary is not None and not baseline_pruned:
             boundary_baseline = next(
                 (item for item in reversed(durable.observations) if item.event_time <= durable.episode_boundary),
                 None,
@@ -185,14 +206,24 @@ class CorrelationWorker:
                 raise ValueError("recovered episode has no boundary baseline")
             if boundary_baseline not in retained:
                 retained = (boundary_baseline,) + retained
+        last_transition = durable.last_transition_at
+        if durable.episode_boundary is not None and last_transition is not None:
+            if last_transition <= durable.episode_boundary:
+                last_transition = None
+        if durable.observations and observation.interface_state != durable.observations[-1].interface_state:
+            last_transition = observation.event_time
         candidate = Checkpoint(
             durable.version + 1,
             retained,
             durable.history_complete,
             durable.episode_boundary,
             durable.episode_history_version,
+            baseline_pruned,
+            last_transition,
         )
-        episode_observations = episode_history(candidate.observations, candidate.episode_boundary)
+        episode_observations = episode_history(
+            candidate.observations, candidate.episode_boundary, baseline_pruned=candidate.boundary_baseline_pruned
+        )
         result = evaluate_link_flap_window(
             episode_observations,
             group_key=group,

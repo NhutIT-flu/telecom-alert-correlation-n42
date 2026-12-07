@@ -111,8 +111,10 @@ def evaluate_link_flap_window(
     return WindowEvaluation(tuple(transition_ids), len(transition_ids), len(transition_ids) >= min_transitions)
 
 
-def episode_history(observations: tuple[Observation, ...], boundary: datetime | None) -> list[Observation]:
-    """Retain the state before recovery as a baseline, then only new observations."""
+def episode_history(
+    observations: tuple[Observation, ...], boundary: datetime | None, *, baseline_pruned: bool = False
+) -> list[Observation]:
+    """Use the recovery baseline until a newer retained baseline replaces it."""
     if boundary is None:
         return list(observations)
     _require_utc(boundary)
@@ -120,6 +122,8 @@ def episode_history(observations: tuple[Observation, ...], boundary: datetime | 
         (item for item in observations if item.event_time <= boundary), key=lambda item: item.event_time, default=None
     )
     if baseline is None:
+        if baseline_pruned and observations and all(item.event_time > boundary for item in observations):
+            return list(observations)
         raise HistoryIncomplete("episode boundary has no prior baseline")
     return [baseline, *(item for item in observations if item.event_time > boundary)]
 

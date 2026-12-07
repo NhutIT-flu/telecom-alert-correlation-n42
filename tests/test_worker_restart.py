@@ -280,7 +280,7 @@ def test_long_stream_retains_bounded_hot_history_and_baseline() -> None:
     assert retained[-1].event_time == T0 + timedelta(seconds=499)
 
 
-def test_recovered_episode_retains_one_boundary_baseline_after_prune() -> None:
+def test_recovered_episode_replaces_old_boundary_baseline_after_prune() -> None:
     prior = event(1, 5, "DOWN")
     items = [event(index + 2, 100 + index, "UP" if index % 2 == 0 else "DOWN") for index in range(300)]
     store = TransactionalStoreFake([prior, *items])
@@ -305,9 +305,44 @@ def test_recovered_episode_retains_one_boundary_baseline_after_prune() -> None:
             min_transitions=1000,
         )
     retained = store.checkpoints[GROUP].observations
-    assert retained[0].event_id == prior.event_id
+    assert retained[0].event_id != prior.event_id
+    assert store.checkpoints[GROUP].boundary_baseline_pruned
     assert retained[-1].event_time == T0 + timedelta(seconds=399)
-    assert len(retained) <= 123
+    assert len(retained) <= 122
+
+
+def test_recovered_episode_prune_does_not_invent_transition() -> None:
+    prior = event(1, 5, "DOWN")
+    items = [event(index + 2, seconds, "UP") for index, seconds in enumerate((100, 150, 250, 350))]
+    store = TransactionalStoreFake([prior, *items])
+    store.checkpoints[GROUP] = Checkpoint(
+        1,
+        (Observation(GROUP, prior.event_id, prior.event_time, "DOWN", prior.received_at),),
+        True,
+        T0 + timedelta(seconds=65),
+    )
+    for index, item in enumerate(items):
+        result = CorrelationWorker(store).process_link_flap(
+            item.event_id,
+            item.received_at,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=400),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=5,
+        )
+        assert result.count == (1 if index < 2 else 0)
+    checkpoint = store.checkpoints[GROUP]
+    assert checkpoint.boundary_baseline_pruned
+    assert [item.event_time for item in checkpoint.observations] == [
+        T0 + timedelta(seconds=150),
+        T0 + timedelta(seconds=250),
+        T0 + timedelta(seconds=350),
+    ]
+    assert checkpoint.last_transition_at == T0 + timedelta(seconds=100)
 
 
 def test_cache_has_group_limit_and_reports_size() -> None:
