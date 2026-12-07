@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-INIT_DB_PATH = Path(__file__).resolve().parents[2] / "docker" / "init-db.sql"
+INIT_DB_PATH = Path(__file__).resolve().parents[2] / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
 
 
 def parse_sql_statements(sql_content: str) -> List[str]:
@@ -31,7 +31,7 @@ def parse_sql_statements(sql_content: str) -> List[str]:
 
 
 def apply_init_ddl(conn: Any, sql_path: Optional[Path] = None) -> int:
-    """Áp dụng toàn bộ DDL nghiệp vụ trong một transaction duy nhất.
+    """Áp dụng DDL nghiệp vụ trong một transaction và trả về số batch đã chạy.
 
     Mọi câu lệnh thành công hoặc cùng rollback khi có lỗi. Không dùng
     autocommit để tránh để lại bảng/index được tạo trước câu lệnh lỗi.
@@ -41,21 +41,22 @@ def apply_init_ddl(conn: Any, sql_path: Optional[Path] = None) -> int:
 
     assert sql_path.exists(), f"Không tìm thấy tệp DDL: {sql_path}"
     content = sql_path.read_text(encoding="utf-8")
-    statements = parse_sql_statements(content)
+    # Strip the canonical script's outer transaction. The caller owns it here.
+    # Send the SQL as one batch so semicolons in PL/pgSQL bodies stay intact.
+    content = re.sub(r"\A((?:[ \t]*(?:--[^\n]*)?\n)*)[ \t]*BEGIN[ \t]*;", r"\1", content, flags=re.I)
+    content = re.sub(r"(?im)^[ \t]*COMMIT[ \t]*;\s*\Z", "", content)
+    if not content.strip():
+        return 0
 
     old_autocommit = conn.autocommit
     if conn.status != 0:
         conn.rollback()
     conn.autocommit = False
-    executed_count = 0
     try:
         with conn.cursor() as cur:
-            cur.execute("BEGIN")
-            for stmt in statements:
-                cur.execute(stmt)
-                executed_count += 1
+            cur.execute(content)
         conn.commit()
-        return executed_count
+        return 1
     except Exception:
         conn.rollback()
         raise
