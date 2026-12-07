@@ -1,6 +1,6 @@
 # N42-37 — Bằng chứng kiểm chứng LinkFlap
 
-Ngày đo: 2026-12-07. Code và ca kiểm thử: commit `d2a32ae` trên nhánh
+Ngày đo: 2026-12-07. Code và ca kiểm thử: commit `a38dd5b` trên nhánh
 `feature/N42-37-sliding-window-engine`. Specs chuẩn nằm ngoài repo ứng dụng tại
 `C:\Projects\vnpt\specs\003-link-flap\` và engine tại
 `C:\Projects\vnpt\specs\002-rule-engine\`.
@@ -17,16 +17,17 @@ Ngày đo: 2026-12-07. Code và ca kiểm thử: commit `d2a32ae` trên nhánh
   uv run --no-project --python 3.12 --with psycopg2-binary==2.9.10 --with pydantic==2.14.3 --with pytest==9.2.0 --with ruamel-yaml==0.18.16 python -m pytest -q tests/test_worker_restart.py tests/test_sliding_window.py tests/test_correlation_input.py tests/test_postgres_correlation_integration.py tests/test_rules_config.py
   ```
 
-- Kết quả thực tế: **151 passed**, 2 cảnh báo cấu hình pytest do môi trường đo không
+- Kết quả thực tế: **155 passed**, 2 cảnh báo cấu hình pytest do môi trường đo không
   cài `pytest-asyncio` (`asyncio_default_fixture_loop_scope`, `asyncio_mode`).
-  `black --check`, `flake8` và `git diff --check` đều sạch trên các file sửa.
+  `git diff --check` sạch. `black` và `flake8` đã qua ở lần bàn giao trước;
+  chưa chạy lại trên commit này vì môi trường hiện không có hai công cụ đó.
 
 ## Expected / Actual cho TC-COR-001–007
 
 Các kết quả dưới đây là unit hoặc PostgreSQL integration với event chuẩn hóa giả lập.
 Chúng chưa phải phép chạy UDP/API → parser → Storage v2 → dashboard.
 
-| Ca | Expected theo specs/003 | Actual trên commit `d2a32ae` | Phạm vi |
+| Ca | Expected theo specs/003 | Actual trên commit `a38dd5b` | Phạm vi |
 |---|---|---|---|
 | TC-COR-001 | Baseline + 5 chuyển trong 60 giây tạo 1 alert, đủ bằng chứng | Alert tạo ở chuyển thứ năm; `alert_events=6` gồm baseline và 5 chuyển | PostgreSQL pass |
 | TC-COR-002 | Baseline + 4 chuyển không tạo alert | 5 event được xử lý; `alerts=0` | PostgreSQL pass |
@@ -40,7 +41,17 @@ Ca bổ sung cho hai lỗi vừa sửa: sau recovery, trạng thái trước ran
 và chuyển đầu tiên sau ranh giới được tính; 5 chuyển mới tái phát ở chuyển thứ năm.
 Poller áp deadline cũ trước event nguồn muộn hơn, còn event đúng deadline được xét
 trước timer. Event pending có `event_time` trước deadline chặn timer kể cả khi
-`received_at` sau source cutoff. Test prune giữ một baseline ranh giới qua 300 event.
+`received_at` sau source cutoff.
+
+Hai ca hồi quy bổ sung trên commit `a38dd5b`:
+
+| Ca | Expected | Actual | Phạm vi |
+|---|---|---|---|
+| Prune sau recovery | Khi quan sát đầu sau ranh giới đã trượt khỏi state nóng, baseline mới là quan sát liền trước phần giữ lại; không tạo cạnh nhảy cóc từ baseline cũ | Với `DOWN@5`, boundary 65, `UP@100/150/250/350`: count lần lượt 1/1/0/0; `last_transition_at=100`, deadline=160, state bắt đầu tại 150 | Unit + PostgreSQL pass |
+| Pending thiếu khóa nhóm | Event chưa được poller chốt, thiếu `device_id` hoặc `interface_name` có thể che chuyển trạng thái trước deadline và phải chặn timer | Cả hai biến thể còn `pending`, chưa có guard; timer không recover alert active | PostgreSQL pass |
+
+Test stream 300 event xác nhận state nóng sau prune không còn giữ baseline tại ranh
+giới quá khứ khi quan sát đầu sau ranh giới đã bị cắt.
 
 ## Phép đo riêng bộ máy cửa sổ
 
