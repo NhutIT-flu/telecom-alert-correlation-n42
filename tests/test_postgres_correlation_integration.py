@@ -69,14 +69,15 @@ def seed_rule_and_event(
     state: str = "UP",
     received_seconds: int | None = None,
     interface_name: str = "Gi0/0",
+    device_id: UUID = DEVICE,
 ):
     event_id, raw_id = UUID(int=number), uuid4()
     received_at = T0 + timedelta(seconds=(seconds + 1 if received_seconds is None else received_seconds))
     event_time = T0 + timedelta(seconds=seconds)
     with db.cursor() as cursor:
         cursor.execute(
-            "INSERT INTO devices(id,hostname) VALUES (%s,'lab-device') ON CONFLICT DO NOTHING",
-            (str(DEVICE),),
+            "INSERT INTO devices(id,hostname) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+            (str(device_id), "lab-device" if device_id == DEVICE else f"lab-device-{device_id.int}"),
         )
         cursor.execute(
             """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
@@ -100,7 +101,7 @@ def seed_rule_and_event(
                 received_at,
                 str(raw_id),
                 event_time,
-                str(DEVICE),
+                str(device_id),
                 json.dumps({"interface_name": interface_name, "interface_state": state, "interface_layer": "physical"}),
                 '{"normalization_schema_version":1,"parser_revision":"synthetic-v1"}',
             ),
@@ -359,6 +360,69 @@ def test_five_transitions_create_one_alert_with_all_six_event_locators(isolated_
         assert cursor.fetchone()[0] == 6
         cursor.execute("SELECT count(*) FROM alert_state_history")
         assert cursor.fetchone()[0] == 1
+    isolated_db.commit()
+
+
+def test_four_transitions_do_not_create_alert(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+        for index in range(5)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    assert all(not process(CorrelationWorker(store), locator).threshold_met for locator in locators)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM alerts")
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT count(*) FROM events WHERE correlation_status='processed'")
+        assert cursor.fetchone()[0] == 5
+    isolated_db.commit()
+
+
+def test_device_and_interface_groups_do_not_combine_transitions(isolated_db) -> None:
+    groups = [(DEVICE, "Gi0/0"), (DEVICE, "Gi0/1"), (UUID(int=2), "Gi0/0")]
+    number = 1
+    for device_id, interface_name in groups:
+        for index in range(4):
+            seed_rule_and_event(
+                isolated_db,
+                number=number,
+                seconds=index * 5,
+                state="UP" if index % 2 == 0 else "DOWN",
+                interface_name=interface_name,
+                device_id=device_id,
+            )
+            number += 1
+    now = T0 + timedelta(seconds=90)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=now)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert CorrelationPoller(store, reader).run_once(now) == 12
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM alerts")
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT count(*) FROM rule_group_states")
+        assert cursor.fetchone()[0] == 3
+    isolated_db.commit()
+
+
+def test_twenty_transitions_keep_one_open_alert_and_all_evidence(isolated_db) -> None:
+    for index in range(21):
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 2, state="UP" if index % 2 == 0 else "DOWN")
+    now = T0 + timedelta(seconds=90)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(CoverageProof(now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=now)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    assert CorrelationPoller(store, reader).run_once(now) == 21
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status,event_count FROM alerts")
+        assert cursor.fetchall() == [("active", 21)]
+        cursor.execute("SELECT count(*) FROM alert_events")
+        assert cursor.fetchone()[0] == 21
     isolated_db.commit()
 
 

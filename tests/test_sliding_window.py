@@ -46,6 +46,21 @@ def test_boundary_excludes_exact_start_and_includes_end() -> None:
     assert evaluate(items, 59).transition_event_ids == (UUID(int=2), UUID(int=4))
 
 
+def test_five_transition_window_excludes_left_at_60_and_61_seconds() -> None:
+    def sequence(times: tuple[int, ...]) -> list[Observation]:
+        return [obs(-1, "UP", 1)] + [
+            obs(second, "DOWN" if index % 2 == 0 else "UP", index + 2) for index, second in enumerate(times)
+        ]
+
+    at_60 = sequence((0, 15, 30, 45, 60))
+    at_61 = sequence((0, 15, 30, 45, 61))
+    inside = sequence((1, 15, 30, 45, 60))
+    assert evaluate(at_60, 60).count == 4
+    assert evaluate(at_61, 61).count == 4
+    assert evaluate(inside, 60).count == 5
+    assert evaluate(inside, 60).threshold_met
+
+
 def test_fifth_transition_activates_but_repeated_state_does_not_count() -> None:
     items = [
         obs(0, "UP", 1),
