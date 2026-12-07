@@ -14,7 +14,7 @@ Ma trận này là kế hoạch bao phủ FR/NFR đến tiêu chí nghiệm thu,
 | Requirement | AC | Owner | Mã ca kiểm thử đặc tả | Evidence cần thu | Hiện trạng repo | Jira |
 |---|---|---|---|---|---|---|
 | FR-01 UDP ingest | AC-01 | BE1 | TC-ING-001–006, 014–015; TC-INT-001, 004 | Fixture/IDs gửi nhận, counters, raw/event đã lưu, log | Chỉ health endpoint; receiver chưa có | [N42-13](https://nhutp2945-1793259952237.atlassian.net/browse/N42-13), [N42-32](https://nhutp2945-1793259952237.atlassian.net/browse/N42-32) |
-| FR-02 REST ingest | AC-01 | BE1/BE2 | TC-ING-007–010, 016; TC-INT-004 | Request/response, status, event ID và persistence result | Nhánh N42-14 có route RAM. TC-ING-016 xác minh từ chối khi đầy; ACK sau commit chờ N42-62 | [N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14) |
+| FR-02 REST ingest | AC-01 | BE1/BE2 | TC-ING-007–010, 016; TC-INT-004; N42-62-CONTRACT-09 | Request/response, status, event ID/locator và persistence result | N42-62 đang review contract API v1. Route hiện hành `/api/v1/events/ingest` là enqueue RAM; route đích `/api/v1/events` và ACK persisted/queued cần N42-14/N42-31 triển khai | [N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14), [N42-31](https://nhutp2945-1793259952237.atlassian.net/browse/N42-31), [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62) |
 | FR-03 File import | AC-01, AC-07 | BE1/QA | TC-ING-011–013; TC-SEC-006 | File fixture, report theo dòng, encoding/duplicate/path cases | Chưa có importer; quy tắc encoding/idempotency cần chốt | [N42-22](https://nhutp2945-1793259952237.atlassian.net/browse/N42-22) |
 | FR-04 Parser/normalization | AC-02 | BE2 | TC-PAR-001–009, 012 | Corpus ≥200 mẫu/format đã chốt; expected/actual từng field, error counts | Main có parser N42-15. Corpus nghiệm thu AC-02 cần kết quả riêng | [N42-15](https://nhutp2945-1793259952237.atlassian.net/browse/N42-15), [N42-23](https://nhutp2945-1793259952237.atlassian.net/browse/N42-23), [N42-24](https://nhutp2945-1793259952237.atlassian.net/browse/N42-24), [N42-25](https://nhutp2945-1793259952237.atlassian.net/browse/N42-25) |
 | FR-05 Parse fallback | AC-02 | BE2 | TC-PAR-010–011; TC-ING-003 | Malformed input, raw giữ nguyên, parse status, không crash | Main có fallback trong parser N42-15. Tích hợp và evidence theo build | [N42-15](https://nhutp2945-1793259952237.atlassian.net/browse/N42-15) |
@@ -131,7 +131,7 @@ Owner: BE2 (Phạm Tấn Thành); QA/TL nghiệm thu và kết nối DB runtime 
 ### Bổ sung review N42-16 ngày 30/11/2026
 
 FR-06/AC-07 -> ca bổ sung cục bộ **N42-16-DDL-RECOVERY-01** (không thay mã TC-DB chính thức):
-`tests/test_database_recovery.py` gọi `tools/verify_n42_16_recovery.py` trên container TimescaleDB riêng, không dùng volume hoặc container `n42-db`.
+Lần kiểm chứng N42-16 lịch sử chạy runner trên container TimescaleDB riêng, không dùng volume hoặc container `n42-db`; runner không còn thuộc bộ test Storage v2 hiện hành.
 Gây lỗi unique index thiếu `event_timestamp` sau khi đã tạo hypertable/chỉ mục; psql thoát 3, schema còn dở dang.
 Áp lại DDL gốc, đối chiếu ba bảng, tám index tường minh, khóa chính, không có job retention/compression;
 áp lại lần hai cho public schema giống hệt, kiểm tra negative constraints và locator theo cặp khóa.
@@ -142,8 +142,27 @@ Run 30/11/2026: PASS, PostgreSQL 16.15 / TimescaleDB 2.31.0; bộ test gồm 12 
 ### Toàn vẹn dữ liệu N42-16 theo review tiếp theo, 30/11/2026
 
 FR-06/AC-07 → `N42-16-DB-INTEGRITY-01/02` (bổ sung TC-DB-002/003/004): lưu log thiếu PRI với facility/severity NULL và raw_payload nguyên trạng; miền số giữ nguyên. FK `(alert_id, event_timestamp)` đến `events(id, event_timestamp)` từ chối liên kết mồ côi, sai timestamp và bảo vệ bản tin đang làm bằng chứng; cascade từ alerts vẫn giữ.
-`docker/fix-n42-16-integrity.sql` nâng cấp DB sau rename trong transaction, không tự xóa orphan. Runner kiểm chứng cả bootstrap mới, nâng cấp schema cũ, lỗi FK/rollback và idempotence; [evidence thực](evidence/N42-16/recovery-20261130/README.md) có version, SHA nền và hash script. QA/TL sign-off chờ review. Model/parser nullable xuyên module chưa nằm trong kết quả kiểm thử SQL này.
+Script integrity từng nâng cấp DB N42-16 sau khi đổi tên bảng trong một transaction. [Evidence lịch sử](evidence/N42-16/recovery-20261130/README.md) ghi phiên bản, SHA nền và hash script. Schema hiện hành là Storage v2.
 
 ### Đổi tên bảng N42-16 ngày 30/11/2026
 
 Chủ task xác nhận đổi ba tên thành `events`/`alerts`/`alert_events`. FR-06/AC-07, TC-DB-001..005 giữ UUID và locator cũ. Ca cục bộ N42-16-DDL-RECOVERY-01 mở rộng kiểm chứng script rename trên DB có dữ liệu: giữ OID/số dòng/hypertable/FK/CASCADE, chạy lại no-op, mixed names bị từ chối và bootstrap sau rename không đổi schema. [Thiết kế và hướng dẫn chuyển đổi](N42-16_DESIGN.md#6-đổi-tên-bảng-ngày-30112026). Không suy ra các thay đổi ID, field hoặc bỏ phân vùng theo toàn bộ proposal BE3 đã được duyệt.
+
+## Implementation amendment N42-62 — 16/11/2026 (Cập nhật Review 27/11/2026)
+
+Local FR-02/AC-01 & FR-07/AC-03 → TC-ING-007..010, TC-UI-002: Hoàn thành hợp đồng API & Sự kiện phiên bản `1.0.0` đồng bộ giữa `docs/N42-62_DESIGN.md`, `docs/openapi-v1.yaml`, `app/schemas/event_contract.py` và `tests/fixtures/contract_v1/`:
+- **DEC-01 (Entity/DTO):** Thống nhất `AlertEvent` (UTC timestamp, `hostname`) và `EventView` (lược bỏ `raw_payload`, bổ sung `severity_label`).
+- **DEC-02 (REST Ingest & ACK Contract):** Chốt `POST /api/v1/events`, header `Idempotency-Key`, ràng buộc bắt buộc ID theo từng loại ACK: `201 persisted` (chỉ trả sau commit DB bền vững, bắt buộc `event_id`) và `202 queued` (hàng đợi RAM, bắt buộc `receipt_id`), cùng mã lỗi 400/409/422/503.
+- **DEC-03 (Query, Filter & Event Locator):** Chốt `GET /api/v1/events` với tham số `from`/`to` (bắt buộc timezone-aware và `from <= to`) + cursor `(event_timestamp, id)`. Chốt locator chi tiết `GET /api/v1/events/{id}?event_timestamp={ts}` dùng cặp khóa `(id, event_timestamp)` thống nhất 100% với N42-16.
+- **Hiện thực hóa & Kiểm thử:** Xác thực bằng `tests/test_event_contract.py` (bao gồm các ca từ chối ACK thiếu ID, datetime thiếu múi giờ, khoảng thời gian đảo `from > to`, và đối soát phiên bản OpenAPI `1.0.0`). Owner: BE2 (Phạm Tấn Thành).
+
+### Bổ sung review N42-62 ngày 30/11/2026
+
+Vòng 02/12/2026: FR-04/05/AC-02, TC-PAR/TC-UI → `N42-62-CONTRACT-08`. Test raw mentor → parse_cisco_syslog → EventView.from_alert_event(event) mặc định → JSON/list, không bơm lại metadata bằng tay. Adapter giữ vendor_severity/interface/state và origin từ producer, null/0 và override theo quy tắc rõ ràng; base model vẫn tương thích. Input/expected tại Test Case Specification; [evidence mục 10](N42-62_DESIGN.md#10-review-02122026-adapter-mặc-định-giữ-metadata-parser). BE2 thực thi, QA/TL sign-off chờ review; API/TimescaleDB đầu cuối và đồng bộ main chưa được xác nhận từ ca này.
+
+Vòng 01/12/2026: FR-04/05/AC-02 và FR-07/AC-03 → `N42-62-CONTRACT-05/06/07`. EventView/OpenAPI/fixture giữ vendor_severity, timestamp_origin, interface/state của hai mẫu XR; không bịa PRI hoặc mức nghiệp vụ. SQL cursor tham chiếu events thay bảng nối alert_events; test SQLite chạy đoạn SQL trong thiết kế. Query DTO từ chối UTC overflow bằng ValidationError (string/datetime, hai biên), giữ biên hợp lệ. Input/expected tại Test Case Specification, evidence mới [mục 9 N42-62_DESIGN.md](N42-62_DESIGN.md#9-review-01122026-giữ-thông-tin-xr-đúng-bảng-sql-an-toàn-biên-utc); BE2 unit test, QA/TL review. Parser/store/API runtime metadata XR và mapping severity N42-26 vẫn là dependency, không được xác nhận hoàn thành bởi test DTO.
+
+Vòng raw/batch: FR-02/AC-01 và FR-05/AC-02 → `N42-62-CONTRACT-03/04` (TC-ING-007..010/TC-PAR-011). DTO giữ nguyên raw_message sau JSON decode ở cả đơn/lô; IP chuẩn hóa riêng. Batch ACK ánh xạ đúng index 0..N-1 theo input, đủ locator mỗi persisted hoặc receipt mỗi queued, cùng status và đối chiếu số kết quả với request. Thành công toàn lô, không trả ACK đơn/thành công một phần cho batch. DTO, OpenAPI, fixture và test đồng bộ; expected/dependency ở Test Case Specification, evidence mục 8 N42-62_DESIGN.md. Hợp đồng all-or-nothing chờ TL duyệt; chưa khẳng định queue/transaction runtime đã hiện thực.
+
+FR-02/AC-01 và FR-07/AC-03 → ca cục bộ `N42-62-CONTRACT-01/02`, bổ sung TC-ING-007..010/TC-UI-002: EventView cho phép facility/severity null nhưng vẫn yêu cầu key và giữ miền số RFC; danh sách fixture gồm event có/thiếu PRI. ACK persisted bắt buộc đủ `(event_id, event_timestamp)` timezone-aware dùng cho GET chi tiết; queued chỉ có receipt_id, không trộn locator. DTO/OpenAPI/fixture đồng bộ 1.0.0.
+Input/expected/boundary/dependency tại phần bổ sung N42-62 trong Test Case Specification; thực thi tại `tests/test_event_contract.py`, evidence trong [thiết kế N42-62 mục 7](N42-62_DESIGN.md#7-review-toàn-vẹn-contract-ngày-30112026). BE2 thực thi; QA review coverage/TL sign-off chờ review. Đây là kiểm thử hợp đồng, không chứng minh runtime ACK sau DB commit, query API hay parser nullable đã triển khai.
