@@ -1,0 +1,85 @@
+# N42-37 — Bằng chứng kiểm chứng LinkFlap
+
+Ngày đo: 2026-12-07. Code và ca kiểm thử: commit `d2a32ae` trên nhánh
+`feature/N42-37-sliding-window-engine`. Specs chuẩn nằm ngoài repo ứng dụng tại
+`C:\Projects\vnpt\specs\003-link-flap\` và engine tại
+`C:\Projects\vnpt\specs\002-rule-engine\`.
+
+## Môi trường và lệnh kiểm chứng
+
+- Windows 11 build 26300, CPython 3.12.16; PostgreSQL 16/TimescaleDB lab trong
+  container `n42-db` ở trạng thái healthy. Mỗi ca tích hợp tạo DB tạm từ Storage v2
+  rồi xóa sau khi chạy; toàn bộ event là dữ liệu giả lập.
+- Đặt `N42_TEST_DB_DSN` đến PostgreSQL lab, sau đó chạy. Nếu thiếu biến này,
+  pytest sẽ skip ca DB và không tạo bằng chứng tích hợp:
+
+  ```powershell
+  uv run --no-project --python 3.12 --with psycopg2-binary==2.9.10 --with pydantic==2.14.3 --with pytest==9.2.0 --with ruamel-yaml==0.18.16 python -m pytest -q tests/test_worker_restart.py tests/test_sliding_window.py tests/test_correlation_input.py tests/test_postgres_correlation_integration.py tests/test_rules_config.py
+  ```
+
+- Kết quả thực tế: **151 passed**, 2 cảnh báo cấu hình pytest do môi trường đo không
+  cài `pytest-asyncio` (`asyncio_default_fixture_loop_scope`, `asyncio_mode`).
+  `black --check`, `flake8` và `git diff --check` đều sạch trên các file sửa.
+
+## Expected / Actual cho TC-COR-001–007
+
+Các kết quả dưới đây là unit hoặc PostgreSQL integration với event chuẩn hóa giả lập.
+Chúng chưa phải phép chạy UDP/API → parser → Storage v2 → dashboard.
+
+| Ca | Expected theo specs/003 | Actual trên commit `d2a32ae` | Phạm vi |
+|---|---|---|---|
+| TC-COR-001 | Baseline + 5 chuyển trong 60 giây tạo 1 alert, đủ bằng chứng | Alert tạo ở chuyển thứ năm; `alert_events=6` gồm baseline và 5 chuyển | PostgreSQL pass |
+| TC-COR-002 | Baseline + 4 chuyển không tạo alert | 5 event được xử lý; `alerts=0` | PostgreSQL pass |
+| TC-COR-003 | Chuyển thứ năm ở giây 61, chuyển ở giây 0 hết cửa sổ | Tại `T=61`, count=4, threshold=false | Unit pass |
+| TC-COR-004 | Mốc trái `T-60` bị loại; mốc phải `T` được tính | Chuỗi 0/15/30/45/60 có count=4; 1/15/30/45/60 có count=5 | Unit pass |
+| TC-COR-005 | Hai interface trên cùng thiết bị không cộng chung | Mỗi interface baseline + 3 chuyển; không alert, state tách nhóm | PostgreSQL pass |
+| TC-COR-006 | Cùng tên interface ở hai thiết bị không cộng chung | Hai thiết bị cùng `Gi0/0` có state riêng; không alert | PostgreSQL pass |
+| TC-COR-007 | 20 chuyển liên tiếp giữ 1 alert ID | 1 alert active, `alert_events=21`, `event_count=21` gồm baseline | PostgreSQL pass |
+
+Ca bổ sung cho hai lỗi vừa sửa: sau recovery, trạng thái trước ranh giới làm baseline
+và chuyển đầu tiên sau ranh giới được tính; 5 chuyển mới tái phát ở chuyển thứ năm.
+Poller áp deadline cũ trước event nguồn muộn hơn, còn event đúng deadline được xét
+trước timer. Event pending có `event_time` trước deadline chặn timer kể cả khi
+`received_at` sau source cutoff. Test prune giữ một baseline ranh giới qua 300 event.
+
+## Phép đo riêng bộ máy cửa sổ
+
+Lệnh đã chạy lúc 14:36:46 UTC trên commit `e2c7189`; script không đổi ở
+`d2a32ae`:
+
+```powershell
+python -m tools.benchmark_link_flap_engine --groups 1000 --observations-per-group 122 --iterations 2000
+```
+
+| Cache groups | Quan sát trong cache | Python bytes tăng theo `tracemalloc` |
+|---:|---:|---:|
+| 100 | 12.200 | 3.749.552 |
+| 500 | 61.000 | 18.737.856 |
+| 1.000 | 122.000 | 37.480.540 (35,74 MiB) |
+
+Trên 2.000 lần tính cửa sổ 122 quan sát: p50 **112,1 µs**, p95 **116,5 µs**,
+p99 **161,7 µs**, thông lượng **8.807,66 phép tính/giây**. Đây là một lần chạy
+CPython trên host lab, không phải SLA. `tracemalloc` đo cấp phát Python trong cache,
+không đo RSS, PostgreSQL, toàn worker hoặc toàn pipeline. Cache hiện chỉ được ghi và
+evict, còn đường xử lý event đọc checkpoint từ DB. Bộ 122.000 quan sát này là toàn
+state làm việc giả lập; không đồng nhất với giới hạn 5.000 mốc đệm ngưỡng trong
+SC-008. Chưa chạy tải 900.000 chuyển/giờ, burst 1.000 event hoặc đo độ trễ hai chặng
+tiếp nhận→đủ chốt và đủ chốt→hiển thị của SC-006/007.
+
+## Phụ thuộc trước nghiệm thu end-to-end
+
+1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`
+   và `state`. Chưa có producer được xác minh ghi `raw_syslogs`/`events` Storage v2
+   với `device_id`, `interface_name`, `interface_state`, `interface_layer`, thời gian
+   nguồn và metadata của hợp đồng 001; cũng chưa có bằng chứng coverage từ queue.
+   Đã kiểm tra `origin/main` tại `3b03229` ngày 2026-12-07; thay đổi mới thuộc
+   generator N42-11, chưa cung cấp adapter này.
+2. `app/services/rules.yaml` vẫn tắt LinkFlap. Phải xác minh contract producer,
+   công bố và kích hoạt rule revision trước khi chạy end-to-end. Các rule mẫu khác
+   thuộc registry/handler riêng, chưa được poller LinkFlap thực thi.
+3. Event `BLOCKED_REBUILD` được giữ pending với guard để tránh kết luận sai và
+   không chặn nhóm khác. Nạp thêm history, hòa giải alert/evidence và audit tính bù
+   vẫn chưa tự động; không gỡ guard thủ công nếu chưa có rebuild có căn cứ.
+4. Sau khi các phụ thuộc trên sẵn sàng, chạy lại TC-COR-001–007 từ UDP/API và
+   tải SC-006–008, ghi riêng số event nhận, xử lý, bỏ sót, backlog, CPU/RAM/WAL,
+   cùng độ trễ từng chặng. Kết quả synthetic ở trên không thay thế nghiệm thu này.
