@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.store.postgres_correlation import PostgresCorrelationStore
+from app.services.source_coverage import CutoffDecision
 from app.workers.correlation import CorrelationWorker
 
 psycopg2 = pytest.importorskip("psycopg2")
@@ -319,6 +320,149 @@ def test_five_transitions_create_one_alert_with_all_six_event_locators(isolated_
         assert cursor.fetchone()[0] == 6
         cursor.execute("SELECT count(*) FROM alert_state_history")
         assert cursor.fetchone()[0] == 1
+    isolated_db.commit()
+
+
+def test_quiet_timer_requires_safe_cutoff_and_is_idempotent(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    due = T0 + timedelta(seconds=25 + 60)
+    assert store.recover_due_alerts(CutoffDecision(due, False, "COVERAGE_UNSAFE")) == 0
+    assert store.recover_due_alerts(CutoffDecision(due - timedelta(microseconds=1), True)) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT status,signal_status FROM alerts")
+        assert cursor.fetchone() == ("OPEN", "active")
+    isolated_db.commit()
+    assert store.recover_due_alerts(CutoffDecision(due, True)) == 1
+    assert store.recover_due_alerts(CutoffDecision(due + timedelta(seconds=1), True)) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT status,signal_status,state_version,event_count FROM alerts")
+        assert cursor.fetchone() == ("RESOLVED", "recovered", 2, 6)
+        cursor.execute("SELECT reason_code,decision_source FROM alert_state_history ORDER BY state_version")
+        assert cursor.fetchall() == [("LINK_FLAP_ACTIVATED", "syslog"), ("LINK_FLAP_QUIET_PERIOD", "timer")]
+        cursor.execute("SELECT next_check_at FROM rule_group_states")
+        assert cursor.fetchone()[0] is None
+    isolated_db.commit()
+
+
+def test_quiet_timer_defers_when_new_event_is_pending(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    seed_rule_and_event(isolated_db, number=7, seconds=40, state="UP")
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True)) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchone()[0] == "active"
+    isolated_db.commit()
+
+
+def test_processed_event_extends_quiet_deadline(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    later = seed_rule_and_event(isolated_db, number=7, seconds=40, state="DOWN")
+    CorrelationWorker(store).process_link_flap(
+        *later,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=50),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=5,
+    )
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=85), True)) == 0
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True)) == 1
+
+
+def test_quiet_timer_history_error_rolls_back_recovery(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("""CREATE FUNCTION fail_timer() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN IF NEW.decision_source='timer' THEN RAISE EXCEPTION 'timer history failed';
+               END IF; RETURN NEW; END $$""")
+        cursor.execute("""CREATE TRIGGER fail_timer BEFORE INSERT ON alert_state_history
+                          FOR EACH ROW EXECUTE FUNCTION fail_timer()""")
+    isolated_db.commit()
+    due = CutoffDecision(T0 + timedelta(seconds=85), True)
+    with pytest.raises(psycopg2.Error, match="timer history failed"):
+        store.recover_due_alerts(due)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status,state_version FROM alerts")
+        assert cursor.fetchone() == ("active", 1)
+        cursor.execute("SELECT next_check_at FROM rule_group_states")
+        assert cursor.fetchone()[0] is not None
+        cursor.execute("DROP TRIGGER fail_timer ON alert_state_history")
+        cursor.execute("DROP FUNCTION fail_timer()")
+    isolated_db.commit()
+    assert store.recover_due_alerts(due) == 1
+
+
+def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
+    first = seed_rule_and_event(isolated_db)
+    second = seed_rule_and_event(isolated_db, number=2, seconds=5, state="DOWN")
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in (first, second):
+        worker.process_link_flap(
+            *locator,
+            rule_key="interface_link_flap",
+            config_version=1,
+            handler_revision="1",
+            scope="live",
+            source_cutoff=T0 + timedelta(seconds=30),
+            time_verified=True,
+            window_seconds=60,
+            min_transitions=1,
+        )
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=65), True)) == 1
+    third = seed_rule_and_event(isolated_db, number=3, seconds=100, state="UP")
+    worker.process_link_flap(
+        *third,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=110),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=1,
+    )
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT signal_status,event_count,state_version FROM alerts")
+        assert cursor.fetchall() == [("active", 3, 3)]
+        cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
+        assert [row[0] for row in cursor.fetchall()] == [
+            "LINK_FLAP_ACTIVATED",
+            "LINK_FLAP_QUIET_PERIOD",
+            "LINK_FLAP_REACTIVATED",
+        ]
     isolated_db.commit()
 
 

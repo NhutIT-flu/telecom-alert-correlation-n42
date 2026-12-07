@@ -1,16 +1,18 @@
 """Storage v2 adapter for one finalized LinkFlap event per transaction."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from app.models.normalized_event import NormalizedEvent
 from app.services.sliding_window import GroupKey, Observation, WindowEvaluation
+from app.services.source_coverage import CutoffDecision
 from app.store.correlation_events import project_pending_event
 from app.workers.correlation import Checkpoint
 
 MAX_CHECKPOINT_OBSERVATIONS = 10_000
+LINK_FLAP_QUIET_SECONDS = 60
 
 
 class PostgresCorrelationStore:
@@ -200,8 +202,8 @@ class PostgresCorrelationStore:
             version = 1
         else:
             alert_id, old_version, old_count, old_last_seen, signal, workflow = existing
-            if signal != "active" or workflow == "closed":
-                raise RuntimeError("existing alert is not active")
+            if workflow == "closed":
+                raise RuntimeError("existing alert is closed")
             before_state = {
                 "signal_status": signal,
                 "workflow_status": workflow,
@@ -222,7 +224,8 @@ class PostgresCorrelationStore:
             if not added:
                 raise RuntimeError("threshold event added no alert evidence")
             cursor.execute(
-                """UPDATE alerts SET event_count=event_count+%s,last_seen=GREATEST(last_seen,%s)
+                """UPDATE alerts SET event_count=event_count+%s,last_seen=GREATEST(last_seen,%s),
+                      signal_status='active'
                    WHERE id=%s RETURNING state_version,event_count,last_seen""",
                 (len(added), event.event_time, str(alert_id)),
             )
@@ -243,7 +246,11 @@ class PostgresCorrelationStore:
                 str(alert_id),
                 version,
                 event.event_time,
-                "LINK_FLAP_ACTIVATED" if existing is None else "LINK_FLAP_EXTENDED",
+                (
+                    "LINK_FLAP_ACTIVATED"
+                    if existing is None
+                    else ("LINK_FLAP_REACTIVATED" if signal == "recovered" else "LINK_FLAP_EXTENDED")
+                ),
                 json.dumps(before_state),
                 json.dumps(after_state),
                 json.dumps(added),
@@ -300,8 +307,8 @@ class PostgresCorrelationStore:
                     cursor.execute(
                         """INSERT INTO rule_group_states
                            (rule_id,correlation_scope,group_values,state_schema_version,state_payload,
-                            checkpoint_version,last_event_id,last_event_received_at)
-                           VALUES (%s,%s,%s::jsonb,1,%s::jsonb,1,%s,%s)
+                           checkpoint_version,last_event_id,last_event_received_at,next_check_at)
+                           VALUES (%s,%s,%s::jsonb,1,%s::jsonb,1,%s,%s,%s)
                            ON CONFLICT DO NOTHING""",
                         (
                             str(rule_id),
@@ -310,12 +317,14 @@ class PostgresCorrelationStore:
                             json.dumps(payload),
                             str(event.event_id),
                             event.received_at,
+                            event.event_time + timedelta(seconds=LINK_FLAP_QUIET_SECONDS),
                         ),
                     )
                 else:
                     cursor.execute(
                         """UPDATE rule_group_states SET state_payload=%s::jsonb,
                            checkpoint_version=%s,last_event_id=%s,last_event_received_at=%s,
+                           next_check_at=%s,
                            updated_at=now() WHERE rule_id=%s AND correlation_scope=%s
                            AND group_values=%s::jsonb AND checkpoint_version=%s""",
                         (
@@ -323,6 +332,7 @@ class PostgresCorrelationStore:
                             checkpoint.version,
                             str(event.event_id),
                             event.received_at,
+                            event.event_time + timedelta(seconds=LINK_FLAP_QUIET_SECONDS),
                             str(rule_id),
                             self.scope,
                             self._group_values(group_key),
@@ -355,3 +365,71 @@ class PostgresCorrelationStore:
                 )
                 if cursor.rowcount != 1:
                     raise RuntimeError("work receipt disappeared during commit")
+
+    def recover_due_alerts(self, decision: CutoffDecision, *, limit: int = 100) -> int:
+        """Resolve quiet groups only after verified source coverage passes their deadline."""
+        self._require_owner()
+        cutoff = decision.source_cutoff
+        if not decision.timer_allowed or cutoff is None:
+            return 0
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("limit must be positive")
+        resolved = 0
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                cursor.execute(
+                    """SELECT s.rule_id,s.group_values,s.next_check_at,a.id,a.state_version,
+                              a.signal_status,a.workflow_status,a.event_count,a.last_seen
+                       FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
+                       JOIN alerts a ON a.rule_key=r.rule_key AND a.correlation_scope=s.correlation_scope
+                         AND a.group_values=s.group_values AND a.workflow_status<>'closed'
+                       WHERE s.correlation_scope=%s AND s.next_check_at<=%s
+                         AND a.signal_status='active'
+                       ORDER BY s.next_check_at LIMIT %s FOR UPDATE OF s,a""",
+                    (self.scope, cutoff, limit),
+                )
+                due = cursor.fetchall()
+                for rule_id, group_values, deadline, alert_id, version, signal, workflow, count, last_seen in due:
+                    if signal != "active" or deadline > cutoff:
+                        continue
+                    cursor.execute(
+                        """SELECT 1 FROM events e
+                           WHERE e.correlation_scope=%s AND e.device_id=%s
+                             AND e.attributes->>'interface_name'=%s
+                             AND e.event_type='interface_state_change'
+                             AND e.normalization_status IN ('success','partial')
+                             AND e.correlation_status='pending'
+                             AND e.received_at<=%s LIMIT 1""",
+                        (self.scope, group_values["device_id"], group_values["interface_name"], cutoff),
+                    )
+                    if cursor.fetchone() is not None:
+                        continue
+                    before = {
+                        "signal_status": signal,
+                        "workflow_status": workflow,
+                        "event_count": count,
+                        "last_seen": last_seen.isoformat(),
+                    }
+                    after = dict(before, signal_status="recovered")
+                    cursor.execute(
+                        """UPDATE alerts SET signal_status='recovered'
+                           WHERE id=%s AND state_version=%s AND signal_status='active'
+                           RETURNING state_version""",
+                        (str(alert_id), version),
+                    )
+                    changed = cursor.fetchone()
+                    if changed is None:
+                        raise RuntimeError("alert changed while applying quiet timer")
+                    cursor.execute(
+                        """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
+                              decision_source,reason_code,before_state,after_state)
+                           VALUES (%s,%s,%s,'timer','LINK_FLAP_QUIET_PERIOD',%s::jsonb,%s::jsonb)""",
+                        (str(alert_id), changed[0], deadline, json.dumps(before), json.dumps(after)),
+                    )
+                    cursor.execute(
+                        """UPDATE rule_group_states SET next_check_at=NULL,updated_at=now()
+                           WHERE rule_id=%s AND correlation_scope=%s AND group_values=%s::jsonb""",
+                        (str(rule_id), self.scope, json.dumps(group_values)),
+                    )
+                    resolved += 1
+        return resolved
