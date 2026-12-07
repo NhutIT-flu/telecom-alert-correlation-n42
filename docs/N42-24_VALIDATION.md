@@ -35,7 +35,11 @@ Thực thi tại [`app/store/cisco_xr_validation.py`](../app/store/cisco_xr_vali
 | `state` | `events` | `attributes->>'state'` | Trạng thái vận hành (`DOWN` hoặc `UP`) |
 | `card_location` | `events` | `attributes->>'card_location'` | Vị trí card phần cứng (`LC/0/1/CPU0`) |
 | `vendor` / `program` / `mnemonic` / `category` / `message` | `events` | `vendor`, `program`, `mnemonic`, `category`, `message` | Lưu trực tiếp tại các cột tương ứng (`category = 'link_status'`) |
-| `parse_status` | `events` & `raw_syslogs` | `events.normalization_status`, `raw_syslogs.parse_status` | `parsed` → `'success'`; `partial` → `'partial'` |
+| `parse_status` | `events` & `raw_syslogs` | `events.normalization_status`, `raw_syslogs.parse_status` | `parsed` → `'success'`; `partial` → `'partial'`; `fallback` → không ghi `events`, cập nhật `raw_syslogs.parse_status = 'failed'` và `parse_error` |
+
+> **Xử lý nhánh lỗi (Raw-first & Fallback):**
+> - `persist_cisco_event_v2` commit `raw_syslogs` (`parse_status = 'pending'`) ở giao dịch 1 trước khi ghi `events` ở giao dịch 2. Nếu ghi `events` thất bại, giao dịch 2 rollback nhưng bản tin gốc trong `raw_syslogs` vẫn được bảo toàn.
+> - Bản tin `fallback` không được chèn vào `events` (tránh vào hàng đợi `correlation_status = 'pending'`) mà chỉ cập nhật `raw_syslogs` sang `parse_status = 'failed'` kèm `parse_error`.
 
 ---
 

@@ -26,6 +26,7 @@ from app.store.cisco_xr_validation import (
     CISCO_XR_VALIDATION_SAMPLES,
     TZ_PLUS_7,
     map_cisco_event_to_storage_v2,
+    persist_cisco_event_v2,
     validate_cisco_xr_samples_on_db,
 )
 
@@ -119,6 +120,22 @@ def test_map_cisco_xr_up_down_to_storage_v2_unit() -> None:
         assert raw_row["parse_status"] == "success"
 
 
+def test_map_cisco_fallback_to_storage_v2_unit() -> None:
+    """Bản tin fallback không tạo event_row và được ghi nhận failed ở raw_syslogs."""
+    received_at = datetime(2026, 11, 13, 2, 6, 46, tzinfo=timezone.utc)
+    raw_bad = "<199>LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : bad"
+    fallback_ev = parse_cisco_syslog(raw_bad, "192.0.2.10", received_at=received_at, source_timezone=TZ_PLUS_7)
+
+    assert fallback_ev.parse_status == "fallback"
+    assert fallback_ev.parse_error == "invalid_pri"
+
+    mapped = map_cisco_event_to_storage_v2(fallback_ev)
+    assert mapped.event_row is None
+    assert mapped.raw_row["raw_payload"] == raw_bad
+    assert mapped.raw_row["parse_status"] == "failed"
+    assert mapped.raw_row["parse_error"] == "invalid_pri"
+
+
 @pytest.mark.skipif(not _docker_available(), reason="Requires Docker Engine")
 def test_cisco_xr_up_down_storage_v2_timescaledb_validation() -> None:
     """Ghi 2 mẫu Cisco IOS XR UP/DOWN vào TimescaleDB Storage v2 và đối soát qua locator."""
@@ -210,6 +227,63 @@ def test_cisco_xr_up_down_storage_v2_timescaledb_validation() -> None:
                     )
                     chunk_row = cur.fetchone()
                     assert chunk_row is not None and chunk_row[0]
+
+            # Kiểm chứng 1 (Fallback): bản tin fallback chỉ cập nhật raw_syslogs='failed', không vào bảng events
+            raw_bad = "<199>LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : bad"
+            fallback_ev = parse_cisco_syslog(raw_bad, "192.0.2.10", received_at=received_at, source_timezone=TZ_PLUS_7)
+            fb_event_id, fb_recv_at, fb_raw_id = persist_cisco_event_v2(conn, fallback_ev)
+            assert fb_event_id is None
+            assert fb_recv_at == received_at
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT raw_payload, parse_status, parse_error, event_id, event_received_at
+                    FROM public.raw_syslogs
+                    WHERE raw_id = %s::uuid;
+                    """,
+                    (str(fb_raw_id),),
+                )
+                fb_raw_row = cur.fetchone()
+                assert fb_raw_row == (raw_bad, "failed", "invalid_pri", None, None)
+
+                cur.execute(
+                    "SELECT count(*) FROM public.events WHERE creator_raw_id = %s::uuid;",
+                    (str(fb_raw_id),),
+                )
+                assert cur.fetchone()[0] == 0
+
+            # Kiểm chứng 2 (Event insert failure): ghi events lỗi vẫn giữ nguyên raw_syslogs đã commit
+            valid_ev = parse_cisco_syslog(
+                CISCO_XR_VALIDATION_SAMPLES[0]["raw_message"],
+                "192.0.2.10",
+                received_at=received_at,
+                source_timezone=TZ_PLUS_7,
+            )
+            broken_ev = valid_ev.model_copy(update={"program": "x" * 101})
+
+            with pytest.raises(psycopg2.Error):
+                persist_cisco_event_v2(conn, broken_ev)
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT count(*) FROM public.events WHERE id = %s::uuid;",
+                    (str(broken_ev.id),),
+                )
+                assert cur.fetchone()[0] == 0
+
+                cur.execute(
+                    """
+                    SELECT raw_payload, parse_status, event_id, event_received_at
+                    FROM public.raw_syslogs
+                    WHERE raw_payload = %s AND parse_status = 'pending'
+                    ORDER BY received_at DESC
+                    LIMIT 1;
+                    """,
+                    (broken_ev.raw_payload,),
+                )
+                preserved_raw = cur.fetchone()
+                assert preserved_raw == (broken_ev.raw_payload, "pending", None, None)
         finally:
             conn.close()
     finally:

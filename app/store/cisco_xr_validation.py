@@ -86,7 +86,7 @@ class StorageV2MappedRows:
     """Cặp dữ liệu ánh xạ từ CiscoAlertEvent sang bảng raw_syslogs và events."""
 
     raw_row: Dict[str, Any]
-    event_row: Dict[str, Any]
+    event_row: Optional[Dict[str, Any]]
 
 
 def _resolve_time_status(event: CiscoAlertEvent) -> str:
@@ -98,11 +98,13 @@ def _resolve_time_status(event: CiscoAlertEvent) -> str:
     return "unknown"
 
 
-def _resolve_normalization_status(event: CiscoAlertEvent) -> str:
-    """Ánh xạ parse_status của parser sang normalization_status (success/partial)."""
+def _resolve_normalization_status(event: CiscoAlertEvent) -> Optional[str]:
+    """Ánh xạ parse_status của parser sang normalization_status (success/partial) hoặc None nếu fallback."""
     if event.parse_status == "parsed":
         return "success"
-    return "partial"
+    if event.parse_status == "partial":
+        return "partial"
+    return None
 
 
 def map_cisco_event_to_storage_v2(
@@ -119,6 +121,20 @@ def map_cisco_event_to_storage_v2(
     - Lưu raw_payload nguyên trạng ở raw_syslogs (bảng events không chứa cột raw_payload).
     """
     norm_status = _resolve_normalization_status(event)
+    if norm_status is None:
+        raw_error = (event.parse_error or "").strip() or "fallback"
+        raw_row: Dict[str, Any] = {
+            "raw_payload": event.raw_payload,
+            "received_at": event.received_at,
+            "ingest_source": ingest_source,
+            "correlation_scope": correlation_scope,
+            "source_metadata": {"source_ip": event.source_ip},
+            "processing_metadata": {},
+            "parse_status": "failed",
+            "parse_error": raw_error,
+        }
+        return StorageV2MappedRows(raw_row=raw_row, event_row=None)
+
     time_status = _resolve_time_status(event)
     severity_label = SEVERITY_LABELS.get(event.severity, "UNKNOWN") if event.severity is not None else "UNKNOWN"
 
@@ -135,7 +151,7 @@ def map_cisco_event_to_storage_v2(
         "timestamp_origin": event.timestamp_origin,
     }
 
-    raw_row: Dict[str, Any] = {
+    raw_row = {
         "raw_payload": event.raw_payload,
         "received_at": event.received_at,
         "ingest_source": ingest_source,
@@ -178,10 +194,17 @@ def persist_cisco_event_v2(
     *,
     ingest_source: str = "udp",
     correlation_scope: str = "live",
-) -> Tuple[UUID, datetime, UUID]:
+) -> Tuple[Optional[UUID], datetime, UUID]:
     """Ghi một CiscoAlertEvent vào TimescaleDB Storage v2 theo luồng raw-first.
 
-    Trả về tuple locator: (event_id, received_at, creator_raw_id).
+    - Giao dịch 1: Commit biên nhận vào raw_syslogs (parse_status='pending') trước để bảo toàn bản tin gốc.
+    - Giao dịch 2:
+      + Nếu event là fallback (event_row is None): cập nhật raw_syslogs sang parse_status='failed',
+        không ghi vào bảng events (tránh đưa bản tin chưa parse được vào hàng đợi tương quan).
+      + Nếu event đã chuẩn hóa (parsed/partial): ghi vào events rồi cập nhật locator cho raw_syslogs.
+      + Nếu ghi events thất bại: rollback giao dịch 2, bản tin gốc tại raw_syslogs vẫn được giữ nguyên.
+
+    Trả về tuple locator: (event_id hoặc None nếu fallback, received_at, creator_raw_id).
     """
     mapped = map_cisco_event_to_storage_v2(
         event,
@@ -195,92 +218,111 @@ def persist_cisco_event_v2(
     if old_autocommit:
         conn.autocommit = False
     try:
-        with conn.cursor() as cur:
-            # Bước 1: Commit/tạo biên nhận raw_syslogs trước (trạng thái pending)
-            cur.execute(
-                """
-                INSERT INTO public.raw_syslogs (
-                    raw_payload, received_at, ingest_source, correlation_scope,
-                    source_metadata, processing_metadata, parse_status
+        # Giao dịch 1: Commit biên nhận raw_syslogs trước để không mất bản tin gốc khi bước sau lỗi
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO public.raw_syslogs (
+                        raw_payload, received_at, ingest_source, correlation_scope,
+                        source_metadata, processing_metadata, parse_status
+                    )
+                    VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, 'pending')
+                    RETURNING raw_id;
+                    """,
+                    (
+                        raw["raw_payload"],
+                        raw["received_at"],
+                        raw["ingest_source"],
+                        raw["correlation_scope"],
+                        json.dumps(raw["source_metadata"]),
+                        json.dumps(raw["processing_metadata"]),
+                    ),
                 )
-                VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, 'pending')
-                RETURNING raw_id;
-                """,
-                (
-                    raw["raw_payload"],
-                    raw["received_at"],
-                    raw["ingest_source"],
-                    raw["correlation_scope"],
-                    json.dumps(raw["source_metadata"]),
-                    json.dumps(raw["processing_metadata"]),
-                ),
-            )
-            creator_raw_id = UUID(str(cur.fetchone()[0]))
+                creator_raw_id = UUID(str(cur.fetchone()[0]))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
-            # Bước 2: Ghi bản ghi chuẩn hóa vào bảng events (hypertable)
-            cur.execute(
-                """
-                INSERT INTO public.events (
-                    id, received_at, creator_raw_id, event_time, time_status,
-                    event_type, correlation_scope, normalization_status, correlation_status,
-                    attributes, source_metadata, correlation_details,
-                    source_ip, hostname, facility, severity,
-                    vendor, program, mnemonic, category, message
+        # Giao dịch 2: Xử lý fallback hoặc ghi events + cập nhật locator raw_syslogs
+        try:
+            with conn.cursor() as cur:
+                if ev is None:
+                    cur.execute(
+                        """
+                        UPDATE public.raw_syslogs
+                        SET parse_status = 'failed',
+                            parse_error = %s
+                        WHERE raw_id = %s::uuid;
+                        """,
+                        (raw["parse_error"], str(creator_raw_id)),
+                    )
+                    conn.commit()
+                    return None, event.received_at, creator_raw_id
+
+                cur.execute(
+                    """
+                    INSERT INTO public.events (
+                        id, received_at, creator_raw_id, event_time, time_status,
+                        event_type, correlation_scope, normalization_status, correlation_status,
+                        attributes, source_metadata, correlation_details,
+                        source_ip, hostname, facility, severity,
+                        vendor, program, mnemonic, category, message
+                    )
+                    VALUES (
+                        %s::uuid, %s, %s::uuid, %s, %s,
+                        %s, %s, %s, %s,
+                        %s::jsonb, %s::jsonb, %s::jsonb,
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s
+                    );
+                    """,
+                    (
+                        ev["id"],
+                        ev["received_at"],
+                        str(creator_raw_id),
+                        ev["event_time"],
+                        ev["time_status"],
+                        ev["event_type"],
+                        ev["correlation_scope"],
+                        ev["normalization_status"],
+                        ev["correlation_status"],
+                        json.dumps(ev["attributes"]),
+                        json.dumps(ev["source_metadata"]),
+                        json.dumps(ev["correlation_details"]),
+                        ev["source_ip"],
+                        ev["hostname"],
+                        ev["facility"],
+                        ev["severity"],
+                        ev["vendor"],
+                        ev["program"],
+                        ev["mnemonic"],
+                        ev["category"],
+                        ev["message"],
+                    ),
                 )
-                VALUES (
-                    %s::uuid, %s, %s::uuid, %s, %s,
-                    %s, %s, %s, %s,
-                    %s::jsonb, %s::jsonb, %s::jsonb,
-                    %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s
-                );
-                """,
-                (
-                    ev["id"],
-                    ev["received_at"],
-                    str(creator_raw_id),
-                    ev["event_time"],
-                    ev["time_status"],
-                    ev["event_type"],
-                    ev["correlation_scope"],
-                    ev["normalization_status"],
-                    ev["correlation_status"],
-                    json.dumps(ev["attributes"]),
-                    json.dumps(ev["source_metadata"]),
-                    json.dumps(ev["correlation_details"]),
-                    ev["source_ip"],
-                    ev["hostname"],
-                    ev["facility"],
-                    ev["severity"],
-                    ev["vendor"],
-                    ev["program"],
-                    ev["mnemonic"],
-                    ev["category"],
-                    ev["message"],
-                ),
-            )
 
-            # Bước 3: Cập nhật locator và parse_status cho raw creator trước khi COMMIT
-            cur.execute(
-                """
-                UPDATE public.raw_syslogs
-                SET parse_status = %s,
-                    event_id = %s::uuid,
-                    event_received_at = %s
-                WHERE raw_id = %s::uuid;
-                """,
-                (
-                    raw["parse_status"],
-                    ev["id"],
-                    ev["received_at"],
-                    str(creator_raw_id),
-                ),
-            )
-        conn.commit()
-        return event.id, event.received_at, creator_raw_id
-    except Exception:
-        conn.rollback()
-        raise
+                cur.execute(
+                    """
+                    UPDATE public.raw_syslogs
+                    SET parse_status = %s,
+                        event_id = %s::uuid,
+                        event_received_at = %s
+                    WHERE raw_id = %s::uuid;
+                    """,
+                    (
+                        raw["parse_status"],
+                        ev["id"],
+                        ev["received_at"],
+                        str(creator_raw_id),
+                    ),
+                )
+            conn.commit()
+            return event.id, event.received_at, creator_raw_id
+        except Exception:
+            conn.rollback()
+            raise
     finally:
         if old_autocommit:
             conn.autocommit = old_autocommit
@@ -318,6 +360,7 @@ def validate_cisco_xr_samples_on_db(
             source_timezone=TZ_PLUS_7,
         )
         event_id, ev_recv_at, creator_raw_id = persist_cisco_event_v2(conn, parsed)
+        assert event_id is not None, f"Mẫu {sample['sample_id']} không tạo được event_id"
         actual = fetch_cisco_event_validation_row(conn, event_id, ev_recv_at)
         assert actual is not None, f"Không tìm thấy bản ghi đối soát qua locator ({event_id}, {ev_recv_at})"
 
