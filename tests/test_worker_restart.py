@@ -1,0 +1,135 @@
+"""N42-37 crash boundaries using a transactional store fake, not a DB claim."""
+
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+import pytest
+
+from app.models.normalized_event import NormalizedEvent
+from app.services.correlation_input import InputDecision
+from app.services.sliding_window import GroupKey, HistoryIncomplete, WindowEvaluation
+from app.workers.correlation import Checkpoint, CorrelationWorker, LateRebuildRequired
+
+
+T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
+DEVICE = UUID("00000000-0000-4000-8000-000000000001")
+GROUP = GroupKey("interface_link_flap", 1, "1", "live", DEVICE, "Gi0/0")
+
+
+def event(number: int, seconds: int, state: str) -> NormalizedEvent:
+    return NormalizedEvent.model_validate(
+        {
+            "event_id": UUID(int=number), "event_type": "interface_state_change",
+            "event_time": T0 + timedelta(seconds=seconds), "time_status": "parsed",
+            "received_at": T0 + timedelta(seconds=seconds + 1), "device_id": DEVICE,
+            "correlation_scope": "live",
+            "fields": {"interface_name": "Gi0/0", "interface_state": state, "interface_layer": "physical"},
+            "normalization_schema_version": 1, "parser_revision": "synthetic-v1",
+        }
+    )
+
+
+class TransactionalStoreFake:
+    def __init__(self, events: list[NormalizedEvent]) -> None:
+        self.events = {(item.event_id, item.received_at): item for item in events}
+        self.completed: set[tuple[UUID, datetime]] = set()
+        self.checkpoints: dict[GroupKey, Checkpoint] = {}
+        self.results: list[WindowEvaluation] = []
+        self.fail_commit = False
+
+    def load_pending_event(self, event_id: UUID, received_at: datetime) -> NormalizedEvent | None:
+        locator = (event_id, received_at)
+        return None if locator in self.completed else self.events[locator]
+
+    def load_checkpoint(self, group_key: GroupKey) -> Checkpoint:
+        return self.checkpoints.get(group_key, Checkpoint(0, (), True))
+
+    def commit_result(
+        self, *, group_key: GroupKey, expected_version: int, event: NormalizedEvent,
+        checkpoint: Checkpoint, evaluation: WindowEvaluation,
+    ) -> None:
+        if self.fail_commit:
+            raise OSError("simulated transaction rollback")
+        assert self.load_checkpoint(group_key).version == expected_version
+        locator = (event.event_id, event.received_at)
+        assert locator not in self.completed
+        self.checkpoints[group_key] = checkpoint
+        self.results.append(evaluation)
+        self.completed.add(locator)
+
+
+def process(worker: CorrelationWorker, item: NormalizedEvent, **kwargs: object):
+    return worker.process_link_flap(
+        item.event_id, item.received_at, rule_key="interface_link_flap",
+        config_version=1, handler_revision="1", scope="live", source_cutoff=T0 + timedelta(seconds=30),
+        time_verified=True, window_seconds=60, min_transitions=5, **kwargs,
+    )
+
+
+def test_restart_after_commit_before_cache_swap_does_not_reapply_event() -> None:
+    first, second = event(1, 0, "UP"), event(2, 5, "DOWN")
+    store = TransactionalStoreFake([first, second])
+    crashed_worker = CorrelationWorker(store)
+
+    class CrashingCache(dict):
+        def __setitem__(self, key: GroupKey, value: Checkpoint) -> None:
+            raise RuntimeError("crash after commit")
+
+    crashed_worker.cache = CrashingCache()
+    with pytest.raises(RuntimeError, match="crash after commit"):
+        process(crashed_worker, first)
+    assert crashed_worker.cache == {}
+    assert store.checkpoints[GROUP].version == 1
+    assert (first.event_id, first.received_at) in store.completed
+
+    restarted = CorrelationWorker(store)
+    assert process(restarted, first) is None
+    result = process(restarted, second)
+    assert isinstance(result, WindowEvaluation) and result.count == 1
+    assert store.checkpoints[GROUP].version == 2
+    assert len(store.results) == 2
+
+
+def test_failed_commit_keeps_event_pending_and_cache_unchanged() -> None:
+    first = event(1, 0, "UP")
+    store = TransactionalStoreFake([first])
+    store.fail_commit = True
+    worker = CorrelationWorker(store)
+    with pytest.raises(OSError, match="rollback"):
+        process(worker, first)
+    assert not store.checkpoints and not store.completed and not worker.cache
+    store.fail_commit = False
+    assert isinstance(process(CorrelationWorker(store), first), WindowEvaluation)
+    assert store.checkpoints[GROUP].version == 1
+
+
+def test_missing_history_fails_before_commit() -> None:
+    item = event(2, 5, "DOWN")
+    store = TransactionalStoreFake([item])
+    store.checkpoints[GROUP] = Checkpoint(4, (), False)
+    with pytest.raises(HistoryIncomplete):
+        process(CorrelationWorker(store), item)
+    assert store.checkpoints[GROUP].version == 4
+    assert not store.completed
+
+
+def test_late_event_needs_rebuild_before_any_commit() -> None:
+    first, late = event(1, 10, "DOWN"), event(2, 5, "UP")
+    store = TransactionalStoreFake([first, late])
+    process(CorrelationWorker(store), first)
+    with pytest.raises(LateRebuildRequired):
+        process(CorrelationWorker(store), late)
+    assert store.checkpoints[GROUP].version == 1
+    assert (late.event_id, late.received_at) not in store.completed
+
+
+def test_unfinalized_event_stays_pending_without_checkpoint() -> None:
+    item = event(1, 5, "DOWN")
+    store = TransactionalStoreFake([item])
+    result = CorrelationWorker(store).process_link_flap(
+        item.event_id, item.received_at, rule_key="interface_link_flap",
+        config_version=1, handler_revision="1", scope="live", source_cutoff=T0,
+        time_verified=True, window_seconds=60, min_transitions=5,
+    )
+    assert result == InputDecision("DEFER", "NOT_FINALIZED_YET")
+    assert not store.completed and not store.checkpoints
