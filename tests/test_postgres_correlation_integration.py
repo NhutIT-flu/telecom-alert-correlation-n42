@@ -10,6 +10,7 @@ import pytest
 from app.store.postgres_correlation import PostgresCorrelationStore
 from app.services.source_coverage import CutoffDecision
 from app.workers.correlation import CorrelationWorker
+from app.workers.coverage_publisher import CoverageProof, PostgresCoveragePublisher
 from app.workers.recovery_timer import PostgresCoverageReader, RecoveryTimer
 
 psycopg2 = pytest.importorskip("psycopg2")
@@ -515,6 +516,38 @@ def test_periodic_timer_fails_closed_without_coverage_evidence(isolated_db) -> N
         )
     isolated_db.commit()
     assert RecoveryTimer(store, reader).run_once(now) == 0
+
+
+def test_verified_publisher_drives_event_alert_to_recovery(isolated_db) -> None:
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
+    store.acquire_owner()
+    for locator in locators:
+        process(CorrelationWorker(store), locator)
+    now = T0 + timedelta(seconds=90)
+    proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(proof, now_utc=now)
+    timer = RecoveryTimer(store, PostgresCoverageReader(isolated_db, scope="live", component="normalizer"))
+    assert timer.run_once(now) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT status FROM alerts")
+        assert cursor.fetchone()[0] == "RESOLVED"
+    isolated_db.commit()
+
+
+def test_publisher_rejects_unprocessed_event_even_with_drained_proof(isolated_db) -> None:
+    seed_rule_and_event(isolated_db)
+    now = T0 + timedelta(seconds=90)
+    proof = CoverageProof(now - timedelta(seconds=3), True, False, True, 0)
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    assert publisher.publish(proof, now_utc=now) is False
+    reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
+    snapshot = reader.read(now)
+    assert snapshot.backlog_at_or_before_cutoff is True
 
 
 def test_unknown_commit_response_is_resolved_from_durable_progress(isolated_db) -> None:

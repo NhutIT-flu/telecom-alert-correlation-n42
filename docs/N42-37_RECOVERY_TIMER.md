@@ -10,6 +10,14 @@ $env:N42_CORRELATION_SCOPE = 'live'
 python -m app.workers.recovery_timer
 ```
 
+`PostgresCoveragePublisher.publish(CoverageProof(...), now_utc=...)` writes the
+coverage row. The upstream ingress/normalization worker must supply an attested
+`safe_received_through`, `ingress_drained`, `unresolved_gap`, clock verification,
+and clock margin. The publisher checks raw and normalized event backlog in the
+database before marking the coverage safe. It cannot infer that an in-memory
+receiver queue is empty; the upstream worker must prove that fact. Do not call
+the publisher with `ingress_drained=True` merely because a database query is empty.
+
 The configured component must write a row to `pipeline_runtime_status` for the
 same scope. `coverage_started_at` and a heartbeat no older than 10 seconds are
 required. `details` must contain `safe_received_through` (UTC ISO timestamp),
@@ -19,7 +27,7 @@ stale evidence blocks recovery. The source cutoff retains the shared three
 second reorder delay before applying the clock margin.
 
 Set `N42_RECOVERY_POLL_SECONDS` to change the default one second polling interval.
-The coverage publisher is a separate dependency; the timer does not manufacture
+The upstream proof producer is a separate dependency; the timer does not manufacture
 its own safety evidence. Recovery and its history row commit together. Restarting
 the timer reads the durable alert and checkpoint state and does not repeat a
 completed recovery.
