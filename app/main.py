@@ -52,8 +52,22 @@ def _parse_int_env(
     return value
 
 
+def _configure_app_logging() -> None:
+    """Đảm bảo logger 'app' xuất log INFO khi chạy dưới Uvicorn (vốn không cấu hình root logger)."""
+    app_logger = logging.getLogger("app")
+    if app_logger.level == logging.NOTSET:
+        app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        app_logger.addHandler(handler)
+        app_logger.propagate = False
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    _configure_app_logging()
     # Khởi tạo cấu hình tập luật
     application.state.rule_configuration = load_rule_configuration(RULES_PATH)
 

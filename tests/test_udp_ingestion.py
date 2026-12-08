@@ -596,3 +596,31 @@ class TestUDPIngestion:
         assert bench.main(["--count", "5", "--consumer-delay-ms", "nan"]) == 2
         assert bench.main(["--count", "5", "--payload-bytes", "-5"]) == 2
         assert bench.main(["--count", "5", "--payload-bytes", "70000", "--buffers", "262144"]) == 1
+
+    def test_configure_app_logging_attaches_info_handler_when_missing(self, monkeypatch):
+        """Đảm bảo logger 'app' có handler INFO khi chạy độc lập dưới Uvicorn."""
+        from app.main import _configure_app_logging
+
+        root_logger = logging.getLogger()
+        app_logger = logging.getLogger("app")
+        old_root_handlers = list(root_logger.handlers)
+        old_app_handlers = list(app_logger.handlers)
+        old_app_level = app_logger.level
+        old_propagate = app_logger.propagate
+
+        try:
+            root_logger.handlers = []
+            app_logger.handlers = []
+            app_logger.setLevel(logging.NOTSET)
+            app_logger.propagate = True
+
+            _configure_app_logging()
+
+            assert app_logger.level == logging.INFO
+            assert len(app_logger.handlers) == 1
+            assert app_logger.propagate is False
+        finally:
+            root_logger.handlers = old_root_handlers
+            app_logger.handlers = old_app_handlers
+            app_logger.setLevel(old_app_level)
+            app_logger.propagate = old_propagate
