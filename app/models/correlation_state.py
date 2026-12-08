@@ -16,6 +16,8 @@ class Checkpoint:
     episode_history_version: int | None = None
     boundary_baseline_pruned: bool = False
     last_transition_at: datetime | None = None
+    handoff_alert_id: UUID | None = None
+    handoff_floor: datetime | None = None
 
     def __post_init__(self):
         if type(self.version) is not int or self.version < 0:
@@ -24,7 +26,11 @@ class Checkpoint:
             raise ValueError("checkpoint must contain immutable observations and a boolean completeness")
         if type(self.boundary_baseline_pruned) is not bool:
             raise ValueError("invalid boundary baseline flag")
-        for instant in (self.episode_boundary, self.last_transition_at):
+        if self.handoff_alert_id is not None and not isinstance(self.handoff_alert_id, UUID):
+            raise ValueError("invalid checkpoint handoff alert id")
+        if self.handoff_alert_id is not None and self.handoff_floor is None:
+            raise ValueError("closed-alert handoff requires a source boundary")
+        for instant in (self.episode_boundary, self.last_transition_at, self.handoff_floor):
             if instant is not None:
                 _require_utc(instant)
         for item in self.observations:
@@ -65,6 +71,8 @@ def restore_checkpoint(group: GroupKey, payload: dict, version: int, schema_vers
             boundary.get("history_version") if boundary is not None else None,
             payload.get("boundary_baseline_pruned", False),
             datetime.fromisoformat(payload["last_transition_at"]) if payload.get("last_transition_at") else None,
+            UUID(payload["handoff_alert_id"]) if payload.get("handoff_alert_id") else None,
+            datetime.fromisoformat(payload["handoff_floor"]) if payload.get("handoff_floor") else None,
         )
         return state
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -85,6 +93,8 @@ def checkpoint_payload(checkpoint: Checkpoint) -> dict:
     return {
         "history_complete": True,
         "last_transition_at": checkpoint.last_transition_at.isoformat() if checkpoint.last_transition_at else None,
+        "handoff_alert_id": str(checkpoint.handoff_alert_id) if checkpoint.handoff_alert_id else None,
+        "handoff_floor": checkpoint.handoff_floor.isoformat() if checkpoint.handoff_floor else None,
         "boundary_baseline_pruned": checkpoint.boundary_baseline_pruned,
         "episode_boundary": (
             {

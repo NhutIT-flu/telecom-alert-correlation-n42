@@ -137,6 +137,31 @@ alert closed, ngoài horizon, giới hạn số quan sát và request không m�
 Hai cảnh báo pytest do môi trường thiếu pytest-asyncio. Black/flake8 và quét dữ
 liệu nhạy cảm đạt.
 
+## Quyền sở hữu revision T060
+
+`RevisionOwner` đọc alert chưa đóng theo rule, group và scope từ DB. Alert
+recovered tiếp tục ghim revision cũ qua restart hoặc mất cache. Batch kiểm lại
+owner dưới khóa hàng trước khi đánh giá. Nếu CLOSE xảy ra sau khi ghi receipt,
+batch rollback lượt đánh giá, giữ input pending và chọn lại revision.
+
+Sau CLOSE, revision đang bật dựng checkpoint từ một baseline đủ điều kiện
+trong cùng group, layer và vùng coverage. Checkpoint giữ locator alert đã đóng
+và mốc handoff để lần xử lý sau tiếp tục đúng episode. Transition phải có giờ
+nguồn lớn hơn `activated_at`, mốc handoff và ranh giới recovery áp dụng. Event
+tại hoặc trước mốc có thể làm baseline khi phù hợp. Handoff chỉ mượn quan sát,
+không copy bộ đếm của revision cũ.
+
+Registry từ chối mốc chuyển đổi có group key hoặc layer khác khi cùng rule còn
+alert chưa đóng. Phải restart owner có kiểm soát sau khi công bố revision. Đổi
+group key cần migration có phê duyệt. Replay giữ scope riêng và không lấy mốc
+kích hoạt live làm ranh giới dữ liệu.
+
+Hồi quy ngày 2026-12-09 trên PostgreSQL 16/TimescaleDB lab đạt **289 passed**.
+Năm ca mới kiểm cold owner, đổi revision sau CLOSE, activation tại đúng mốc,
+CLOSE sau claim, đổi layer có owner cũ và tính bù quanh baseline mượn. Black,
+flake8 và quét dữ liệu nhạy cảm đạt. Hai cảnh báo pytest do môi trường thiếu
+pytest-asyncio.
+
 ## Phụ thuộc trước nghiệm thu end-to-end
 
 1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`

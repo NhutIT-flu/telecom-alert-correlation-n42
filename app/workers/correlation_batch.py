@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from app.models.correlation_batch import (
     BatchDeferred,
     BatchFailed,
+    BatchOwnerChanged,
     BatchShutdown,
     MAX_RECEIPT_BYTES,
     PlannedInput,
@@ -220,6 +221,7 @@ class BatchExecutor:
                     "rule_id": str(candidate.rule_id),
                 }
                 rule = candidate.rule
+                owner = transaction.lock_revision(candidate, event)
                 decision = classify_rule_input(
                     event,
                     rule,
@@ -241,12 +243,37 @@ class BatchExecutor:
                     raise BatchDeferred(event, rule.rule_id, group, "GROUP_REBUILD_BARRIER")
                 state = transaction.checkpoint(group)
                 context = EvaluationContext(
-                    group, source_cutoff, datetime.now(timezone.utc), evaluation_time=event.event_time
+                    group,
+                    source_cutoff,
+                    datetime.now(timezone.utc),
+                    evaluation_time=event.event_time,
+                    safe_since=timer_decision.safe_since,
+                    activation_floor=rule.activated_at if group.correlation_scope == "live" else None,
                 )
                 if state.version == 0:
                     if state != Checkpoint(0, (), True):
                         raise ValueError("invalid initial checkpoint")
                     state = rule.handler.initialize(context)
+                state, closed_conflict = transaction.revision_state(
+                    candidate,
+                    group,
+                    event,
+                    context,
+                    state,
+                    owner,
+                    receipt["clock_verified"],
+                )
+                if closed_conflict:
+                    dispositions[-1].update(kind="NOT_APPLICABLE", reason_code="LATE_CONFLICT_CLOSED")
+                    rebuilt.append(
+                        {
+                            "rule_id": str(rule.rule_id),
+                            "status": "CLOSED_CONFLICT",
+                            "reason_code": "LATE_CONFLICT_CLOSED",
+                            "effective_at": event.event_time.isoformat(),
+                        }
+                    )
+                    continue
                 try:
                     facts = rule.handler.on_event(event.model_copy(deep=True), state, context)
                 except AmbiguousOrdering:
@@ -266,12 +293,12 @@ class BatchExecutor:
                         )
                     )
                     # A diagnostic-only evaluation must not become applied history.
-                    if rebuilt[-1]["status"] in ("OUT_OF_HORIZON", "CLOSED_CONFLICT"):
+                    if rebuilt[-1]["status"] in ("OUT_OF_HORIZON", "CLOSED_CONFLICT", "PRE_HANDOFF"):
                         dispositions[-1].update(kind="NOT_APPLICABLE", reason_code=rebuilt[-1]["reason_code"])
                     continue
                 if facts.evaluation_status != "READY":
                     raise BatchDeferred(event, rule.rule_id, group, facts.reason_code)
-                transaction.apply(candidate, event, group, state, facts)
+                transaction.apply(event, group, state, facts)
             if should_abort():
                 raise BatchShutdown("shutdown grace expired")
             self.failure_context = {"phase": "event_finalization", "event_locator": locator(event)}
@@ -389,11 +416,19 @@ class BatchExecutor:
                     if should_abort():
                         raise BatchShutdown("shutdown grace expired")
                     for group in transaction.touched & cache.keys():
-                        cache[group] = transaction.checkpoint(group)
+                        state = transaction.checkpoint(group)
+                        if state.version:
+                            cache[group] = state
+                        else:
+                            del cache[group]
                     self.failure_context = {"phase": "commit"}
                     transaction.finish()
             except BatchDeferred as deferred:
                 self.repository.defer(receipt, deferred)
+                self.last_deferred = True
+                return 0
+            except BatchOwnerChanged:
+                self.repository.replan_closed_owner(receipt)
                 self.last_deferred = True
                 return 0
             except BatchShutdown:
@@ -404,7 +439,11 @@ class BatchExecutor:
                 outcome = self.repository.outcome(receipt)
                 if outcome == "COMMITTED":
                     for group in transaction.touched & cache.keys():
-                        cache[group] = self.store.load_checkpoint(group)
+                        state = self.store.load_checkpoint(group)
+                        if state.version:
+                            cache[group] = state
+                        else:
+                            del cache[group]
                     break
                 if self.transient(error) and receipt["attempts"] <= self.max_retries:
                     if stop_retry() or should_abort():

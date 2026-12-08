@@ -52,7 +52,7 @@ def load_link_history(cursor, rule, group, state, event, request, decision, cloc
         return incomplete(request, "HISTORY_COVERAGE_GAP")
     # The latest applied observation is the end of the frozen work prefix.
     # A previous episode can contribute a baseline but not a new transition.
-    floor = max(start, state.episode_boundary or start, decision.safe_since)
+    floor = max(start, state.episode_boundary or start, state.handoff_floor or start, decision.safe_since)
     if floor > request.end:
         return incomplete(request, "HISTORY_COVERAGE_UNPROVEN")
     predicates = """

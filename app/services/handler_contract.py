@@ -106,11 +106,12 @@ class EvaluationContext:
     signal_active: bool = False
     evaluation_time: datetime | None = None
     history: HistoryContext | None = None
+    activation_floor: datetime | None = None
 
     def __post_init__(self):
         if not isinstance(self.group_key, (GroupKey, GroupIdentity)) or self.mode not in ("live", "rebuild"):
             raise ValueError("invalid handler identity or evaluation mode")
-        for value in (self.source_cutoff, self.now_utc, self.safe_since, self.evaluation_time):
+        for value in (self.source_cutoff, self.now_utc, self.safe_since, self.evaluation_time, self.activation_floor):
             if value is not None:
                 _require_utc(value)
         if type(self.timer_allowed) is not bool or type(self.signal_active) is not bool:

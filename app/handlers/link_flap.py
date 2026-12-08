@@ -98,6 +98,20 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
         if result.effective_at is not None:
             if any(observations[event_id].event_time > result.effective_at for event_id in result.evidence_ids):
                 raise ValueError("handler evidence is after the decision")
+        floor = self._transition_floor(original, context)
+        if (
+            floor is not None
+            and result.decision == "ACTIVATE"
+            and any(observations[event_id].event_time <= floor for event_id in result.evidence_ids)
+        ):
+            raise ValueError("activation evidence precedes the revision or episode boundary")
+
+    @staticmethod
+    def _transition_floor(state, context):
+        return max(
+            (t for t in (state.episode_boundary, state.handoff_floor, context.activation_floor) if t is not None),
+            default=None,
+        )
 
     def on_event(self, event: NormalizedEvent, state: Checkpoint, context: EvaluationContext) -> RuleResult[Checkpoint]:
         self._check_state(state, context)
@@ -141,16 +155,14 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
         if prior is not None and prior != observation:
             raise ValueError("conflicting duplicate event locator")
         last_transition = state.last_transition_at
-        if (
-            state.episode_boundary is not None
-            and last_transition is not None
-            and last_transition <= state.episode_boundary
-        ):
+        floor = self._transition_floor(state, context)
+        if floor is not None and last_transition is not None and last_transition <= floor:
             last_transition = None
         if (
             prior is None
             and state.observations
             and observation.interface_state != state.observations[-1].interface_state
+            and (floor is None or observation.event_time > floor)
         ):
             last_transition = observation.event_time
         candidate = replace(
@@ -168,7 +180,7 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             window_seconds=self.window_seconds,
             min_transitions=self.min_transitions,
             history_complete=candidate.history_complete,
-            transition_floor=candidate.episode_boundary,
+            transition_floor=min(floor, event.event_time) if floor is not None else None,
         )
         return RuleResult(
             new_state=candidate,
@@ -239,9 +251,14 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
         active, deadline = active_before_input, None
         transitions, spans = deque(), []
         first_positive = last_positive = None
+        floor = self._transition_floor(state, context)
         original_transition = state.last_transition_at
         last_transition = (
-            original_transition if original_transition and original_transition < rebuilt[0].event_time else None
+            original_transition
+            if original_transition
+            and original_transition < rebuilt[0].event_time
+            and (floor is None or original_transition > floor)
+            else None
         )
         previous = None
         for index, item in enumerate(rebuilt):
@@ -254,7 +271,7 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             if (
                 previous
                 and item.interface_state != previous.interface_state
-                and (state.episode_boundary is None or item.event_time > state.episode_boundary)
+                and (floor is None or item.event_time > floor)
             ):
                 transitions.append(index)
                 last_transition = item.event_time
@@ -298,7 +315,8 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             return RuleResult(new_state=None, evaluation_status="INCOMPLETE", reason_code="HISTORY_INCOMPLETE")
         if not state.observations or state.last_transition_at is None:
             raise ValueError("active quiet recovery requires transition and final observation")
-        if state.episode_boundary is not None and state.last_transition_at <= state.episode_boundary:
+        floor = self._transition_floor(state, context)
+        if floor is not None and state.last_transition_at <= floor:
             return RuleResult(new_state=state, reason_code="EPISODE_ALREADY_RECOVERED")
         deadline = max(state.last_transition_at, context.safe_since) + timedelta(seconds=self.quiet_seconds)
         if not context.timer_allowed or deadline > context.source_cutoff:

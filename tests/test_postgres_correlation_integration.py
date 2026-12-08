@@ -87,9 +87,9 @@ def seed_rule_and_event(
         cursor.execute(
             """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
                enabled,activated_at,alert_severity,definition)
-               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),4,%s::jsonb)
+               VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,%s,4,%s::jsonb)
                ON CONFLICT DO NOTHING""",
-            (str(RULE), rule_definition),
+            (str(RULE), T0 - timedelta(seconds=1), rule_definition),
         )
         cursor.execute(
             """INSERT INTO raw_syslogs(raw_id,raw_payload,received_at,ingest_source,
@@ -137,7 +137,7 @@ def process(worker, locator):
     )
 
 
-def add_registry_rule(db, *, number=38, rule_key="second_link_flap", version="1", threshold=5):
+def add_registry_rule(db, *, number=38, rule_key="second_link_flap", version="1", threshold=5, activated_at=T0):
     definition = json.loads(LINK_RULE_DEFINITION)
     definition["parameters"]["min_transitions"] = threshold
     with db.cursor() as cursor:
@@ -145,7 +145,7 @@ def add_registry_rule(db, *, number=38, rule_key="second_link_flap", version="1"
             """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
             enabled,activated_at,alert_severity,definition)
             VALUES (%s,%s,%s,'synthetic registry rule','link_flap','1',true,%s,4,%s::jsonb)""",
-            (str(UUID(int=number)), rule_key, version, T0, json.dumps(definition)),
+            (str(UUID(int=number)), rule_key, version, activated_at, json.dumps(definition)),
         )
     db.commit()
 

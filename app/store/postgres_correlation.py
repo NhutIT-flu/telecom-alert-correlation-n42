@@ -15,6 +15,7 @@ from app.services.sliding_window import GroupKey, WindowEvaluation, canonical_ru
 from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.source_coverage import CutoffDecision
 from app.services.result_committer import AlertSnapshot, ResultCommitter
+from app.services.revision_owner import RevisionOwner
 from app.services.rule_registry import RegistryError, RegistrySnapshot, RuleRegistry, default_registrations
 from app.store.correlation_events import project_pending_event
 
@@ -27,6 +28,7 @@ class PostgresCorrelationStore:
         self.connection = connection
         self.scope = scope
         self.lifecycle = ResultCommitter(connection, scope)
+        self.revision_owner = RevisionOwner(scope)
         self.owner_instance_id = owner_instance_id
         self.owner_lock_key = owner_lock_key
         self._owns_lock = False
@@ -379,12 +381,16 @@ class PostgresCorrelationStore:
         with self.connection:
             with self.connection.cursor() as cursor:
                 cursor.execute(
-                    """SELECT rule_id FROM rule_group_states WHERE correlation_scope=%s
-                    UNION SELECT r.id FROM alerts a JOIN rules r ON r.rule_key=a.rule_key AND r.version=a.rule_version
-                    WHERE a.correlation_scope=%s AND a.workflow_status<>'closed'""",
-                    (self.scope, self.scope),
+                    """SELECT DISTINCT r.id FROM alerts a JOIN rules r
+                       ON r.rule_key=a.rule_key AND r.version=a.rule_version
+                       WHERE a.correlation_scope=%s AND a.workflow_status<>'closed'""",
+                    (self.scope,),
                 )
-                required = {UUID(str(row[0])) for row in cursor.fetchall()}
+                unclosed = {UUID(str(row[0])) for row in cursor.fetchall()}
+                cursor.execute(
+                    "SELECT DISTINCT rule_id FROM rule_group_states WHERE correlation_scope=%s", (self.scope,)
+                )
+                required = unclosed | {UUID(str(row[0])) for row in cursor.fetchall()}
                 cursor.execute(
                     """SELECT details->'inflight' FROM pipeline_runtime_status
                                 WHERE component='correlation' AND correlation_scope=%s""",
@@ -410,51 +416,15 @@ class PostgresCorrelationStore:
                     if row["enabled"] or row["activated_at"] is None or row["id"] in required:
                         rows.append(row)
         snapshot = self._rule_registry.load(rows, scope=self.scope, required_rule_ids=required)
+        self.revision_owner.validate_grouping(snapshot, unclosed)
         self._registry_snapshot = snapshot
         return snapshot
 
     def lookup_rule_owners(self, event: NormalizedEvent, snapshot: RegistrySnapshot) -> dict[str, UUID]:
         """Read current unclosed owners, including recovered alerts absent from RAM."""
         self._require_owner()
-        if event.correlation_scope != self.scope or snapshot.scope != self.scope:
-            raise RegistryError("owner lookup scope mismatch")
-        groups: dict[str, set[tuple[str, ...]]] = {}
-        for rule in snapshot.subscribed(event.event_type):
-            groups.setdefault(rule.rule_key, set()).add(rule.group_by)
-        owners = {}
-        with self.connection:
-            with self.connection.cursor() as cursor:
-                for key, shapes in groups.items():
-                    if len(shapes) != 1:
-                        raise RegistryError("grouping changes require controlled owner migration")
-                    values = {}
-                    for name in next(iter(shapes)):
-                        value = (
-                            str(event.device_id) if name == "device_id" and event.device_id else event.fields.get(name)
-                        )
-                        if (
-                            value is None
-                            or isinstance(value, (dict, list))
-                            or (isinstance(value, str) and not value.strip())
-                        ):
-                            break
-                        values[name] = value
-                    else:
-                        cursor.execute(
-                            """SELECT r.id FROM alerts a
-                            JOIN rules r ON r.rule_key=a.rule_key AND r.version=a.rule_version
-                            WHERE a.rule_key=%s AND a.correlation_scope=%s AND a.group_values=%s::jsonb
-                              AND a.workflow_status<>'closed'""",
-                            (key, self.scope, json.dumps(values)),
-                        )
-                        rows = cursor.fetchall()
-                        if len(rows) > 1:
-                            raise RegistryError("ambiguous unclosed revision owner")
-                        if rows:
-                            owner_id = UUID(str(rows[0][0]))
-                            snapshot.by_id(owner_id)
-                            owners[key] = owner_id
-        return owners
+        with self.connection, self.connection.cursor() as cursor:
+            return self.revision_owner.lookup(cursor, event, snapshot)
 
     def list_pending_finalized(
         self, *, source_cutoff: datetime, limit: int
@@ -627,7 +597,7 @@ class PostgresCorrelationStore:
         cursor.execute(
             """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
                       a.signal_status,a.workflow_status,a.event_count,a.last_seen,a.evidence_review_required,
-                      r.rule_key,r.version,r.handler_revision,r.definition,s.checkpoint_version
+                      r.rule_key,r.version,r.handler_revision,r.definition,s.checkpoint_version,r.activated_at
                FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
                JOIN alerts a ON a.rule_key=r.rule_key AND a.rule_version=r.version
                  AND a.correlation_scope=s.correlation_scope
@@ -655,6 +625,7 @@ class PostgresCorrelationStore:
             handler_revision,
             definition_payload,
             checkpoint_version,
+            activated_at,
         ) in due:
             group = GroupKey(
                 rule_key,
@@ -679,6 +650,7 @@ class PostgresCorrelationStore:
                 timer_allowed=False,
                 safe_since=decision.safe_since,
                 signal_active=signal == "active",
+                activation_floor=activated_at if self.scope == "live" else None,
             )
             facts = handler.on_time(state, context)
             validate_result(handler.metadata, facts, state, context)

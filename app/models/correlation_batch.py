@@ -20,6 +20,10 @@ class BatchShutdown(RuntimeError):
     """Rollback at the shutdown grace boundary; preserve work for restart."""
 
 
+class BatchOwnerChanged(RuntimeError):
+    """A committed CLOSE invalidated the planned revision; replan pending input."""
+
+
 class BatchDeferred(RuntimeError):
     def __init__(self, event, rule_id, group, reason_code):
         super().__init__(reason_code)

@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from app.models.correlation_batch import BatchDeferred, BatchFailed, fingerprint, input_guard
+from app.models.correlation_batch import BatchDeferred, BatchFailed, BatchOwnerChanged, fingerprint, input_guard
 from app.models.correlation_state import Checkpoint, checkpoint_payload, restore_checkpoint
 from app.services.correlation_history import load_link_history, resolve_history
 from app.services.handler_contract import HistoryContext
@@ -277,6 +277,12 @@ class PostgresBatchStore:
         if cursor.rowcount != 1:
             raise BatchFailed("receipt changed before completion")
 
+    def replan_closed_owner(self, receipt):
+        with self.connection, self.connection.cursor() as cursor:
+            self.assert_owner(cursor)
+            self._match(self._read_receipt(cursor, True), receipt)
+            self._clear(cursor, receipt)
+
     def stopped(self):
         with self.connection:
             with self.connection.cursor() as cursor:
@@ -401,6 +407,42 @@ class BatchTransaction:
         row = self.cursor.fetchone()
         return restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
 
+    def lock_revision(self, candidate, event):
+        resolver = self.store.revision_owner
+        values = resolver.group_values(candidate.rule, event)
+        if values is None:
+            return None
+        owner = resolver.current(self.cursor, candidate.rule.rule_key, values, lock=True)
+        if (owner and owner != candidate.rule_id) or (not owner and not candidate.allow_new_group):
+            raise BatchOwnerChanged("unclosed revision owner changed before evaluation")
+        return owner
+
+    def revision_state(self, candidate, group, event, context, state, owner, clock_verified):
+        if owner:
+            if state.version == 0:
+                raise BatchFailed("unclosed alert has no checkpoint for its pinned revision")
+            return state, False
+        resolver = self.store.revision_owner
+        previous_id, floor = resolver.latest_closed(self.cursor, group.rule_key, self.store._group_values(group))
+        if floor is not None and event.event_time <= floor:
+            self.touched.add(group)
+            return state, True
+        if state.version > 0 and state.handoff_alert_id == previous_id:
+            return state, False
+        baseline = resolver.baseline(self.cursor, candidate.rule, group, event, context, clock_verified)
+        if baseline is not None:
+            floor = max(floor, baseline.event_time) if floor is not None else baseline.event_time
+        return (
+            Checkpoint(
+                state.version,
+                (baseline,) if baseline else (),
+                True,
+                handoff_alert_id=previous_id,
+                handoff_floor=floor,
+            ),
+            False,
+        )
+
     def blocked_history(self, rule_id, event):
         self.cursor.execute(
             """SELECT 1 FROM events WHERE correlation_scope=%s AND correlation_status='pending'
@@ -469,6 +511,9 @@ class BatchTransaction:
                 defer("HISTORY_CLOSED_CONFLICT_WITH_OPEN_EPISODE")
             self.touched.add(group)
             return diagnostic("CLOSED_CONFLICT", "LATE_CONFLICT_CLOSED", event.event_time)
+        if state.handoff_floor is not None and event.event_time < state.handoff_floor:
+            self.touched.add(group)
+            return diagnostic("PRE_HANDOFF", "LATE_BASELINE_SUPERSEDED", event.event_time)
         boundary = state.episode_boundary
         revisiting_recovery = boundary is not None and event.event_time <= boundary
         replay_state = state
@@ -654,18 +699,8 @@ class BatchTransaction:
         self.touched.add(group)
         return diagnostic(status, reason, effective_at)
 
-    def apply(self, candidate, event, group, original, facts):
+    def apply(self, event, group, original, facts):
         checkpoint = replace(facts.new_state, version=original.version + 1)
-        self.cursor.execute(
-            """SELECT rule_version FROM alerts WHERE rule_key=%s AND correlation_scope=%s
-            AND group_values=%s::jsonb AND workflow_status<>'closed' FOR UPDATE""",
-            (group.rule_key, self.store.scope, self.store._group_values(group)),
-        )
-        owner = self.cursor.fetchone()
-        if (owner is not None and owner[0] != candidate.rule.version) or (
-            not candidate.allow_new_group and owner is None
-        ):
-            raise BatchFailed("unclosed owner changed during batch")
         self.store._write_checkpoint(self.cursor, group, original.version, event, checkpoint, facts.next_check_at)
         if facts.decision == "ACTIVATE":
             evaluation = WindowEvaluation(facts.evidence_ids, len(facts.evidence_ids), True)
