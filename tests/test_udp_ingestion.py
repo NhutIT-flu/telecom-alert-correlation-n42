@@ -510,6 +510,20 @@ class TestUDPIngestion:
         assert ev_juniper_ifalias.facility is None
         assert ev_juniper_ifalias.severity is None
 
+        juniper_corrupted_tag_and_ifalias = RawEvent(
+            payload=(
+                b"Nov 31 23:55:38.522 2026 MX2010_RE0 mib2d[11256]: %\x14AEMON-4-SNMP_TRAP_LINK_DOWN: "
+                b"ifAlias %IP-4-DUPADDR: peer, ifOperStatus down(2), ifName ge-0/0/1"
+            ),
+            source_ip="10.10.1.2",
+            received_at=rec_at,
+            channel="udp",
+        )
+        ev_juniper_fuzz = normalize_raw_event(juniper_corrupted_tag_and_ifalias)
+        assert ev_juniper_fuzz.parse_status == "fallback"
+        assert ev_juniper_fuzz.facility is None
+        assert ev_juniper_fuzz.severity is None
+
     def test_consumer_applies_source_timezone_for_offsetless_logs(self):
         """Review fix: Áp dụng source_timezone (+07:00 và Asia/Ho_Chi_Minh) cho bản tin thiếu offset."""
         rec_at = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
@@ -624,3 +638,96 @@ class TestUDPIngestion:
             app_logger.handlers = old_app_handlers
             app_logger.setLevel(old_app_level)
             app_logger.propagate = old_propagate
+
+    async def test_benchmark_reconciles_ids_accurately_when_send_fails_mid_burst(self, monkeypatch):
+        """TL review fix: Lỗi gửi ở gói giữa không làm sai unique_ids_received / missing_ids_count."""
+        summary = bench.reconcile_received_ids(
+            4,
+            [0, 2, 4, 5, 1],
+            unparsed_count=0,
+            expected_ids=[0, 2, 4, 5],
+        )
+        assert summary.unique_ids_received == 4
+        assert summary.missing_ids_count == 0
+        assert summary.duplicate_ids_count == 0
+        assert summary.unparsed_payloads == 1
+
+        real_sendto = socket.socket.sendto
+        call_index = 0
+
+        def flaky_sendto(self_sock, data, address):
+            nonlocal call_index
+            if b"run=b262144 " in data:
+                idx = call_index
+                call_index += 1
+                if idx in (1, 3):
+                    raise OSError("simulated send failure")
+            return real_sendto(self_sock, data, address)
+
+        monkeypatch.setattr(socket.socket, "sendto", flaky_sendto)
+
+        result = await bench.run_single_benchmark(
+            label="Flaky-Sender",
+            so_rcvbuf=262144,
+            queue_size=200,
+            count=6,
+            rate_pps=0,
+            payload_bytes=0,
+            consumer_delay_ms=0.0,
+            drain_timeout_sec=1.0,
+        )
+        assert result.sent_count == 4
+        assert result.send_errors == 2
+        assert result.udp_received_total == 4
+        assert result.unique_ids_received == 4
+        assert result.missing_ids_count == 0
+        assert result.duplicate_ids_count == 0
+        assert result.unparsed_payloads == 0
+
+    async def test_benchmark_read_pause_validation_and_os_buffer_overflow(self, monkeypatch):
+        """TL review fix: Tùy chọn --read-pause-ms kiểm chứng tràn SO_RCVBUF tầng OS và validate tham số."""
+        assert bench.main(["--count", "5", "--read-pause-ms", "-1"]) == 2
+        assert bench.main(["--count", "5", "--read-pause-ms", "nan"]) == 2
+
+        result = await bench.run_single_benchmark(
+            label="Small-Buf-Overflow",
+            so_rcvbuf=32768,
+            queue_size=1000,
+            count=400,
+            rate_pps=0,
+            payload_bytes=1024,
+            consumer_delay_ms=0.0,
+            drain_timeout_sec=1.0,
+            read_pause_ms=150.0,
+        )
+        assert result.read_pause_ms == 150.0
+        assert result.sent_count == 400
+        assert result.estimated_pre_app_drops > 0
+        assert result.udp_queue_full_drops == 0
+        assert result.missing_ids_count == result.estimated_pre_app_drops
+
+        pause_calls = []
+
+        class _FakePauseTransport:
+            def pause_reading(self):
+                pause_calls.append("pause")
+
+            def resume_reading(self):
+                pause_calls.append("resume")
+
+        class _FakeServer:
+            transport = _FakePauseTransport()
+            bound_port = 5514
+
+        monkeypatch.setattr(bench, "_send_burst_sync", lambda *args: ([0, 1], 0))
+        sent_ids, errors = await bench._run_sender_with_optional_read_pause(
+            server=_FakeServer(),  # type: ignore[arg-type]
+            run_id="r",
+            count=2,
+            rate_pps=0,
+            payload_bytes=0,
+            read_pause_ms=10.0,
+        )
+        assert sent_ids == [0, 1]
+        assert errors == 0
+        assert pause_calls == ["pause", "resume"]

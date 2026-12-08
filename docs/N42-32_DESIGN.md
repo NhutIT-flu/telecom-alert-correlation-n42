@@ -54,7 +54,8 @@ Nhằm đồng bộ đặc tả `UC-03` (`E2`) với yêu cầu gỡ `BLOCKED` c
 ## 4. Phân biệt mất gói & Công cụ đo (`tools/udp_buffer_benchmark.py`)
 
 Công cụ `tools/udp_buffer_benchmark.py` phục vụ chạy đo Trước/Sau với các mức `SO_RCVBUF` khác nhau:
-- Nhúng `run_id`, `seq_id`, `ts_ns` trong từng gói phát để đối soát **ID thiếu / ID trùng**.
+- Nhúng `run_id`, `seq_id`, `ts_ns` trong từng gói phát để đối soát **ID thiếu / ID trùng** dựa trên đúng tập `sent_ids` gửi thành công (tránh đếm sai nếu có gói gặp lỗi `OSError` khi gửi).
+- Hỗ trợ `--read-pause-ms` để tạm dừng đọc socket trong lúc phát burst, làm đầy thật `SO_RCVBUF` tầng OS nhằm so sánh khả năng chống rớt gói giữa các mức buffer (ví dụ `256 KiB` vs `4 MiB`).
 - Tách bạch rõ 3 nguyên nhân mất/loại:
   1. **Mất trước bộ nhận (tầng OS/socket):** `estimated_pre_app_drops = sent_count - udp_received_total` và biến thiên `RcvbufErrors` / `InErrors` từ `/proc/net/snmp` trên Linux.
   2. **Loại vì đầy hàng đợi:** `udp_queue_full_drops`.

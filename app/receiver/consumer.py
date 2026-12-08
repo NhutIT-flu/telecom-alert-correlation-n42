@@ -102,10 +102,14 @@ def _sanitize_log_value(value: Any) -> str:
 
 
 def _looks_like_juniper(text: str) -> bool:
-    """Nhận diện chữ ký Juniper Junos kể cả khi bản tin lỗi timestamp/header."""
+    """Nhận diện chữ ký Juniper Junos kể cả khi bản tin lỗi timestamp/header hoặc tag bị đột biến."""
+    if RE_HUAWEI_MARKER.search(text):
+        return False
+    if RE_JUNIPER_MARKER.search(text):
+        return True
     if _has_non_juniper_marker(text):
         return False
-    return bool(RE_JUNIPER_MARKER.search(text) or RE_DAEMON_TAG_BOUNDARY.search(text))
+    return bool(RE_DAEMON_TAG_BOUNDARY.search(text))
 
 
 def _looks_like_cisco(text: str) -> bool:

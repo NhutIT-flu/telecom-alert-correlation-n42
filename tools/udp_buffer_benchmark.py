@@ -17,7 +17,7 @@ import re
 import socket
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -61,6 +61,7 @@ class BenchmarkRunResult:
     queue_size: int
     queue_max_depth: int
     rate_target_pps: int
+    read_pause_ms: float
     sent_count: int
     send_errors: int
     udp_received_total: int
@@ -141,22 +142,34 @@ def build_tagged_syslog(run_id: str, seq_id: int, ts_ns: int, payload_bytes: int
     return base
 
 
-def reconcile_received_ids(expected_count: int, observed_ids: List[int], unparsed_count: int = 0) -> ReconcileSummary:
-    """Đối soát danh sách seq_id đã nhận so với dải [0, expected_count)."""
+def reconcile_received_ids(
+    expected_count: int,
+    observed_ids: List[int],
+    unparsed_count: int = 0,
+    expected_ids: Optional[Iterable[int]] = None,
+) -> ReconcileSummary:
+    """Đối soát danh sách seq_id đã nhận với tập expected_ids (hoặc [0, expected_count) nếu không truyền)."""
+    valid_ids = set(expected_ids) if expected_ids is not None else None
     seen = set()
     duplicates = 0
+    unexpected = 0
     for seq_id in observed_ids:
-        if 0 <= seq_id < expected_count:
+        is_expected = (seq_id in valid_ids) if valid_ids is not None else (0 <= seq_id < expected_count)
+        if is_expected:
             if seq_id in seen:
                 duplicates += 1
             else:
                 seen.add(seq_id)
-    missing = max(0, expected_count - len(seen))
+        else:
+            unexpected += 1
+
+    total_expected = len(valid_ids) if valid_ids is not None else expected_count
+    missing = max(0, total_expected - len(seen))
     return ReconcileSummary(
         unique_ids_received=len(seen),
         missing_ids_count=missing,
         duplicate_ids_count=duplicates,
-        unparsed_payloads=unparsed_count,
+        unparsed_payloads=unparsed_count + unexpected,
     )
 
 
@@ -174,8 +187,8 @@ def _send_burst_sync(
     count: int,
     rate_pps: int,
     payload_bytes: int,
-) -> Tuple[int, int]:
-    """Gửi tuần tự count gói UDP có gắn seq_id từ socket sender."""
+) -> Tuple[List[int], int]:
+    """Gửi tuần tự count gói UDP có gắn seq_id từ socket sender và trả về danh sách ID gửi thành công."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         try:
@@ -184,7 +197,7 @@ def _send_burst_sync(
             pass
 
         target = (host, port)
-        sent = 0
+        sent_ids: List[int] = []
         errors = 0
         start = time.perf_counter()
         interval = (1.0 / rate_pps) if rate_pps > 0 else 0.0
@@ -198,7 +211,7 @@ def _send_burst_sync(
             )
             try:
                 sock.sendto(payload, target)
-                sent += 1
+                sent_ids.append(seq_id)
             except OSError:
                 errors += 1
 
@@ -208,7 +221,7 @@ def _send_burst_sync(
                 if sleep_sec > 0.001:
                     time.sleep(sleep_sec)
 
-        return sent, errors
+        return sent_ids, errors
     finally:
         sock.close()
 
@@ -221,6 +234,7 @@ def validate_benchmark_options(
     payload_bytes: int,
     consumer_delay_ms: float,
     drain_timeout_sec: float,
+    read_pause_ms: float = 0.0,
 ) -> None:
     """Kiểm tra tính hợp lệ của toàn bộ tham số đo (chặn số âm, bool, NaN, Inf)."""
     for name, val, min_val in (
@@ -235,9 +249,65 @@ def validate_benchmark_options(
     for name, val in (
         ("consumer-delay-ms", consumer_delay_ms),
         ("drain-timeout", drain_timeout_sec),
+        ("read-pause-ms", read_pause_ms),
     ):
         if isinstance(val, bool) or not math.isfinite(val) or val < 0.0:
             raise ValueError(f"{name} phải là số hữu hạn >= 0, nhận được: {val!r}")
+
+
+async def _run_sender_with_optional_read_pause(
+    *,
+    server: SyslogReceiverServer,
+    run_id: str,
+    count: int,
+    rate_pps: int,
+    payload_bytes: int,
+    read_pause_ms: float,
+) -> Tuple[List[int], int]:
+    """Chạy sender trên thread nền, tùy chọn tạm dừng đọc socket để dồn gói vào SO_RCVBUF của OS."""
+    loop = asyncio.get_running_loop()
+    if read_pause_ms <= 0.0 or server.transport is None:
+        return await loop.run_in_executor(
+            None,
+            _send_burst_sync,
+            "127.0.0.1",
+            server.bound_port,
+            run_id,
+            count,
+            rate_pps,
+            payload_bytes,
+        )
+
+    pause_sec = read_pause_ms / 1000.0
+    transport = server.transport
+    paused = False
+    try:
+        transport.pause_reading()
+        paused = True
+    except NotImplementedError:
+        paused = False
+
+    send_future = loop.run_in_executor(
+        None,
+        _send_burst_sync,
+        "127.0.0.1",
+        server.bound_port,
+        run_id,
+        count,
+        rate_pps,
+        payload_bytes,
+    )
+
+    if paused:
+        try:
+            await asyncio.sleep(pause_sec)
+        finally:
+            transport.resume_reading()
+    else:
+        # Windows ProactorEventLoop chưa hỗ trợ pause_reading(); tạm giữ loop ngắn để OS dồn SO_RCVBUF.
+        time.sleep(pause_sec)
+
+    return await send_future
 
 
 async def run_single_benchmark(
@@ -250,6 +320,7 @@ async def run_single_benchmark(
     payload_bytes: int,
     consumer_delay_ms: float,
     drain_timeout_sec: float,
+    read_pause_ms: float = 0.0,
 ) -> BenchmarkRunResult:
     """Chạy một lượt đo hoàn chỉnh với một mức SO_RCVBUF xác định."""
     validate_benchmark_options(
@@ -259,6 +330,7 @@ async def run_single_benchmark(
         payload_bytes=payload_bytes,
         consumer_delay_ms=consumer_delay_ms,
         drain_timeout_sec=drain_timeout_sec,
+        read_pause_ms=read_pause_ms,
     )
     run_id = f"b{so_rcvbuf}"
     rmem_max = _read_proc_int(PROC_RMEM_MAX)
@@ -308,15 +380,15 @@ async def run_single_benchmark(
         wall_start = time.perf_counter()
         cpu_start = time.process_time()
 
-        sent_count, send_errors = await asyncio.to_thread(
-            _send_burst_sync,
-            "127.0.0.1",
-            server.bound_port,
-            run_id,
-            count,
-            rate_pps,
-            payload_bytes,
+        sent_ids, send_errors = await _run_sender_with_optional_read_pause(
+            server=server,
+            run_id=run_id,
+            count=count,
+            rate_pps=rate_pps,
+            payload_bytes=payload_bytes,
+            read_pause_ms=read_pause_ms,
         )
+        sent_count = len(sent_ids)
 
         # Chờ ngắn cho datagram cuối kịp vào event loop trước khi báo xong gửi
         deadline = time.perf_counter() + drain_timeout_sec
@@ -364,7 +436,7 @@ async def run_single_benchmark(
         if "InErrors" in snmp_before and "InErrors" in snmp_after:
             os_in_delta = max(0, snmp_after["InErrors"] - snmp_before["InErrors"])
 
-    reconcile = reconcile_received_ids(sent_count, observed_ids, unparsed_count=unparsed)
+    reconcile = reconcile_received_ids(sent_count, observed_ids, unparsed_count=unparsed, expected_ids=sent_ids)
     latencies_ms.sort()
 
     # Phân biệt mất trước bộ nhận với loại do queue đầy hoặc lỗi dữ liệu tại protocol
@@ -382,6 +454,7 @@ async def run_single_benchmark(
         queue_size=queue_size,
         queue_max_depth=queue_max_depth,
         rate_target_pps=rate_pps,
+        read_pause_ms=read_pause_ms,
         sent_count=sent_count,
         send_errors=send_errors,
         udp_received_total=snap["udp_received_total"],
@@ -406,7 +479,13 @@ async def run_single_benchmark(
     )
 
 
-def format_markdown_report(results: List[BenchmarkRunResult], *, count: int, payload_bytes: int) -> str:
+def format_markdown_report(
+    results: List[BenchmarkRunResult],
+    *,
+    count: int,
+    payload_bytes: int,
+    read_pause_ms: float = 0.0,
+) -> str:
     """Tạo bảng so sánh Markdown sẵn sàng gắn vào báo cáo/Jira N42-32."""
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     header_cols = [
@@ -415,6 +494,7 @@ def format_markdown_report(results: List[BenchmarkRunResult], *, count: int, pay
         "Actual `SO_RCVBUF`",
         "`rmem_max`",
         "Gửi",
+        "Lỗi gửi",
         "App nhận",
         "Vào queue",
         "Rớt trước app (OS)",
@@ -427,12 +507,16 @@ def format_markdown_report(results: List[BenchmarkRunResult], *, count: int, pay
         "CPU (s)",
     ]
     align_cols = ["---"] + ["---:"] * (len(header_cols) - 1)
+    pause_note = f" | **Tạm dừng đọc socket (`--read-pause-ms`):** {read_pause_ms:.1f} ms" if read_pause_ms > 0 else ""
     lines = [
         "# Báo cáo đo và điều chỉnh bộ đệm UDP (N42-32)",
         "",
         f"- **Thời điểm chạy:** {now_utc}",
         f"- **Platform:** `{sys.platform}`",
-        f"- **Số gói mỗi lượt:** {count} | **Kích thước payload mục tiêu:** {payload_bytes or 'mặc định (~95 bytes)'}",
+        (
+            f"- **Số gói mỗi lượt:** {count} | **Kích thước payload mục tiêu:** "
+            f"{payload_bytes or 'mặc định (~95 bytes)'}{pause_note}"
+        ),
         "",
         "| " + " | ".join(header_cols) + " |",
         "| " + " | ".join(align_cols) + " |",
@@ -444,7 +528,7 @@ def format_markdown_report(results: List[BenchmarkRunResult], *, count: int, pay
         p95 = f"{r.latency_p95_ms:.3f}" if r.latency_p95_ms is not None else "N/A"
         lines.append(
             f"| {r.label} | {r.requested_so_rcvbuf} | {actual} | {rmem} | "
-            f"{r.sent_count} | {r.udp_received_total} | {r.udp_enqueued_total} | "
+            f"{r.sent_count} | {r.send_errors} | {r.udp_received_total} | {r.udp_enqueued_total} | "
             f"{r.estimated_pre_app_drops} | {os_err} | {r.udp_queue_full_drops} | "
             f"{r.missing_ids_count} | {r.duplicate_ids_count} | {r.queue_max_depth} | "
             f"{p95} | {r.cpu_time_sec:.4f} |"
@@ -483,6 +567,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rate", type=int, default=0, help="Tốc độ mục tiêu (pps). 0 = burst tối đa.")
     parser.add_argument("--payload-bytes", type=int, default=0, help="Độ dài tối thiểu của payload (0 = mặc định).")
     parser.add_argument("--consumer-delay-ms", type=float, default=0.0, help="Độ trễ giả lập ở consumer (ms).")
+    parser.add_argument(
+        "--read-pause-ms",
+        type=float,
+        default=0.0,
+        help="Tạm dừng đọc socket khi phát burst (ms) để kiểm chứng tràn SO_RCVBUF ở tầng OS.",
+    )
     parser.add_argument("--drain-timeout", type=float, default=1.5, help="Thời gian chờ hút gói cuối (giây).")
     parser.add_argument("--output-md", type=Path, default=None, help="Đường dẫn lưu báo cáo Markdown.")
     parser.add_argument("--output-json", type=Path, default=None, help="Đường dẫn lưu số liệu JSON.")
@@ -498,6 +588,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         payload_bytes=args.payload_bytes,
         consumer_delay_ms=args.consumer_delay_ms,
         drain_timeout_sec=args.drain_timeout,
+        read_pause_ms=args.read_pause_ms,
     )
 
     results: List[BenchmarkRunResult] = []
@@ -511,10 +602,16 @@ async def _async_main(args: argparse.Namespace) -> int:
             payload_bytes=args.payload_bytes,
             consumer_delay_ms=args.consumer_delay_ms,
             drain_timeout_sec=args.drain_timeout,
+            read_pause_ms=args.read_pause_ms,
         )
         results.append(res)
 
-    md_report = format_markdown_report(results, count=args.count, payload_bytes=args.payload_bytes)
+    md_report = format_markdown_report(
+        results,
+        count=args.count,
+        payload_bytes=args.payload_bytes,
+        read_pause_ms=args.read_pause_ms,
+    )
     print(md_report)
 
     if args.output_md:
@@ -528,6 +625,7 @@ async def _async_main(args: argparse.Namespace) -> int:
             "count": args.count,
             "rate_pps": args.rate,
             "queue_size": args.queue_size,
+            "read_pause_ms": args.read_pause_ms,
             "runs": [asdict(r) for r in results],
         }
         args.output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -550,6 +648,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             payload_bytes=args.payload_bytes,
             consumer_delay_ms=args.consumer_delay_ms,
             drain_timeout_sec=args.drain_timeout,
+            read_pause_ms=args.read_pause_ms,
         )
         return asyncio.run(_async_main(args))
     except ValueError as err:
