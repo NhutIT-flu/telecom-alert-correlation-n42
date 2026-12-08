@@ -5,11 +5,7 @@ import emptyJson from './events-empty.json';
 import errorJson from './events-error.json';
 
 export interface N4262ErrorResponse {
-  error: {
-    code: string;
-    message: string;
-    details?: Record<string, unknown>;
-  };
+  detail: string | Array<Record<string, unknown>>;
 }
 
 export const FIXTURE_N42_62_PAGE_1 = page1Json as EventListResponse;

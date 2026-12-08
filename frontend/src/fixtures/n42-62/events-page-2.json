@@ -1,23 +1,23 @@
 {
   "items": [
     {
-      "id": "evt-cisco-0004",
+      "id": "evt-cisco-0003",
       "event_timestamp": "2026-12-04T08:00:00Z",
-      "received_at": "2026-12-04T08:00:02Z",
+      "received_at": "2026-12-04T08:00:01Z",
       "source_ip": "10.10.1.12",
       "hostname": "sw-dist-hcm-02",
       "facility": 23,
-      "severity": 5,
-      "severity_label": "Notice",
-      "vendor_severity": 5,
+      "severity": 3,
+      "severity_label": "Error",
+      "vendor_severity": 3,
       "timestamp_origin": "PARSED",
       "interface": "TenGigabitEthernet1/0/4",
       "state": "UP",
       "vendor": "CISCO",
       "program": "IOS-XE",
-      "mnemonic": "LINEPROTO-5-UPDOWN",
+      "mnemonic": "LINK-3-UPDOWN",
       "category": "INTERFACE_STATUS",
-      "message": "Line protocol on Interface TenGigabitEthernet1/0/4, changed state to up",
+      "message": "Interface TenGigabitEthernet1/0/4, changed state to up",
       "parse_status": "PARSED"
     },
     {
