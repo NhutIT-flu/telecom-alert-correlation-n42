@@ -9,6 +9,7 @@ import pytest
 from app.models.normalized_event import NormalizedEvent
 from app.services.correlation_input import InputDecision
 from app.services.sliding_window import GroupKey, HistoryIncomplete, Observation, WindowEvaluation
+from app.services.cleanup_manager import CacheCapacityExceeded
 from app.workers.correlation import Checkpoint, CorrelationWorker, LateRebuildRequired
 
 T0 = datetime(2026, 12, 7, tzinfo=timezone.utc)
@@ -42,6 +43,10 @@ class TransactionalStoreFake:
         self.fail_commit = False
         self.inflight: dict[tuple[UUID, datetime], UUID] = {}
         self.deferred: dict[tuple[UUID, datetime], str] = {}
+        self.evictable: set[GroupKey] = set()
+
+    def can_evict_group(self, group: GroupKey, expected_version: int, *, source_cutoff: datetime) -> bool:
+        return group in self.evictable and self.checkpoints[group].version == expected_version
 
     def load_pending_event(self, event_id: UUID, received_at: datetime) -> NormalizedEvent | None:
         locator = (event_id, received_at)
@@ -345,7 +350,7 @@ def test_recovered_episode_prune_does_not_invent_transition() -> None:
     assert checkpoint.last_transition_at == T0 + timedelta(seconds=100)
 
 
-def test_cache_has_group_limit_and_reports_size() -> None:
+def test_full_cache_keeps_hot_groups_and_new_event_pending() -> None:
     items = [
         event(index + 1, 0, "UP").model_copy(
             update={
@@ -356,6 +361,52 @@ def test_cache_has_group_limit_and_reports_size() -> None:
     ]
     store = TransactionalStoreFake(items)
     worker = CorrelationWorker(store, max_cache_groups=2)
-    for item in items:
+    for item in items[:2]:
         process(worker, item)
-    assert worker.cache_stats() == {"groups": 2, "observations": 2, "evictions": 1}
+    with pytest.raises(CacheCapacityExceeded):
+        process(worker, items[2])
+    assert worker.cache_stats() == {"groups": 2, "observations": 2, "evictions": 0}
+    assert (items[2].event_id, items[2].received_at) not in store.completed
+    assert not store.inflight
+
+
+def test_idle_checkpoint_can_evict_and_reload_without_duplicate() -> None:
+    first = event(1, 0, "UP")
+    second = event(2, 200, "UP").model_copy(
+        update={"fields": {"interface_name": "Gi0/1", "interface_state": "UP", "interface_layer": "physical"}}
+    )
+    store = TransactionalStoreFake([first, second])
+    worker = CorrelationWorker(store, max_cache_groups=1)
+    process(worker, first)
+    store.evictable.add(GROUP)
+    result = worker.process_link_flap(
+        second.event_id,
+        second.received_at,
+        rule_key="interface_link_flap",
+        config_version=1,
+        handler_revision="1",
+        scope="live",
+        source_cutoff=T0 + timedelta(seconds=210),
+        time_verified=True,
+        window_seconds=60,
+        min_transitions=5,
+    )
+    assert result.count == 0
+    assert GROUP not in worker.cache
+    assert store.checkpoints[GROUP].observations[0].event_id == first.event_id
+    assert process(CorrelationWorker(store), first) is None
+    assert len(store.results) == 2
+
+
+def test_even_store_permission_cannot_evict_recent_algorithm_history() -> None:
+    first = event(1, 0, "UP")
+    second = event(2, 5, "DOWN").model_copy(
+        update={"fields": {"interface_name": "Gi0/1", "interface_state": "DOWN", "interface_layer": "physical"}}
+    )
+    store = TransactionalStoreFake([first, second])
+    store.evictable.add(GROUP)
+    worker = CorrelationWorker(store, max_cache_groups=1)
+    process(worker, first)
+    with pytest.raises(CacheCapacityExceeded):
+        process(worker, second)
+    assert GROUP in worker.cache

@@ -77,6 +77,18 @@ state làm việc giả lập; không đồng nhất với giới hạn 5.000 m�
 SC-008. Chưa chạy tải 900.000 chuyển/giờ, burst 1.000 event hoặc đo độ trễ hai chặng
 tiếp nhận→đủ chốt và đủ chốt→hiển thị của SC-006/007.
 
+## Cập nhật convergence ngày 2026-12-08
+
+PR hiện tại: [#35](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/35).
+Đã bổ sung typed source-time proof, handler contract, cache policy,
+registry/dispatcher và batch nguyên tử nhiều candidate. Lượt hồi quy mới nhất:
+**273 passed, 2 warnings**, không bỏ qua test DB, Python 3.12/PostgreSQL 16 lab.
+Black/flake8 trên `app tests tools` và quét dữ liệu nhạy cảm đạt. Hai cảnh báo
+pytest do môi trường tập trung không cài pytest-asyncio; validator AI kit có
+0 lỗi và 5 cảnh báo tài liệu có sẵn. Kết quả TC-COR bên trên là hồ sơ lịch sử;
+bằng chứng và giới hạn của đợt mới tại [N42-37_ATOMIC_BATCH.md](N42-37_ATOMIC_BATCH.md).
+Chưa có kết quả tải toàn pipeline hay nghiệm thu UDP/API; không merge PR.
+
 ## Phụ thuộc trước nghiệm thu end-to-end
 
 1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`
@@ -85,9 +97,10 @@ tiếp nhận→đủ chốt và đủ chốt→hiển thị của SC-006/007.
    nguồn và metadata của hợp đồng 001; cũng chưa có bằng chứng coverage từ queue.
    Đã kiểm tra `origin/main` tại `3b03229` ngày 2026-12-07; thay đổi mới thuộc
    generator N42-11, chưa cung cấp adapter này.
-2. `app/services/rules.yaml` vẫn tắt LinkFlap. Phải xác minh contract producer,
-   công bố và kích hoạt rule revision trước khi chạy end-to-end. Các rule mẫu khác
-   thuộc registry/handler riêng, chưa được poller LinkFlap thực thi.
+2. Runtime đọc revision từ DB `rules`, không fallback về YAML. Phải xác minh
+   contract producer, công bố và kích hoạt revision trước khi chạy end-to-end.
+   Registry hỗ trợ nhiều candidate nhưng storage adapter nghiệp vụ hiện thuộc
+   họ LinkFlap; handler/lifecycle cho các họ rule khác vẫn cần triển khai riêng.
 3. Event `BLOCKED_REBUILD` được giữ pending với guard để tránh kết luận sai và
    không chặn nhóm khác. Nạp thêm history, hòa giải alert/evidence và audit tính bù
    vẫn chưa tự động; không gỡ guard thủ công nếu chưa có rebuild có căn cứ.

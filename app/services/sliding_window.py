@@ -21,11 +21,18 @@ class AmbiguousOrdering(ValueError):
 @dataclass(frozen=True)
 class GroupKey:
     rule_key: str
-    config_version: int
+    config_version: int | str
     handler_revision: str
     correlation_scope: str
     device_id: UUID
     interface_name: str
+
+
+def canonical_rule_version(value: int | str) -> int | str:
+    """Keep opaque/zero-prefixed database revisions distinct from numeric ones."""
+    if isinstance(value, str) and value.isdecimal() and str(int(value)) == value:
+        return int(value)
+    return value
 
 
 @dataclass(frozen=True)

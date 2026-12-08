@@ -32,5 +32,6 @@ def project_pending_event(row: Mapping[str, Any]) -> NormalizedEvent:
             "fields": row["attributes"],
             "normalization_schema_version": metadata["normalization_schema_version"],
             "parser_revision": metadata["parser_revision"],
+            "source_metadata": dict(metadata),
         }
     )

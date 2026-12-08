@@ -24,6 +24,7 @@ class NormalizedEvent(BaseModel):
     fields: dict[str, Any]
     normalization_schema_version: int = Field(gt=0)
     parser_revision: str = Field(min_length=1)
+    source_metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("event_time", "received_at")
     @classmethod

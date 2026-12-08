@@ -1,0 +1,274 @@
+"""Immutable LinkFlap evaluator. State is per group, never on the handler."""
+
+from dataclasses import dataclass, replace
+from datetime import timedelta
+
+from pydantic import TypeAdapter
+
+from app.models.correlation_state import Checkpoint
+from app.models.normalized_event import NormalizedEvent
+from app.models.rule_config import LinkFlapDefinition
+from app.services.handler_contract import (
+    EvaluationContext,
+    EvictionDecision,
+    HandlerMetadata,
+    HistoryPolicy,
+    HistoryRequest,
+    PruneResult,
+    RuleResult,
+    SafeHandlerDefaults,
+)
+from app.services.sliding_window import (
+    GroupKey,
+    HistoryIncomplete,
+    Observation,
+    episode_history,
+    evaluate_link_flap_window,
+    rebuild_affected_endpoints,
+)
+
+STATE_SCHEMA = TypeAdapter(Checkpoint)
+
+
+@dataclass(frozen=True)
+class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
+    window_seconds: int = 60
+    min_transitions: int = 5
+    quiet_seconds: int = 60
+    interface_layer: str = "physical"
+
+    def __post_init__(self):
+        for value, limit in ((self.window_seconds, 86400), (self.min_transitions, 10000), (self.quiet_seconds, 86400)):
+            if type(value) is not int or not 1 <= value <= limit:
+                raise ValueError("invalid LinkFlap parameter")
+        if self.interface_layer not in ("physical", "protocol"):
+            raise ValueError("invalid interface layer")
+
+    @property
+    def metadata(self) -> HandlerMetadata:
+        return HandlerMetadata(
+            handler_key="link_flap",
+            handler_revision="1",
+            supported_event_types=("interface_state_change",),
+            required_fields=("device_id", "interface_name", "interface_state", "interface_layer", "event_time"),
+            required_group_fields=("device_id", "interface_name"),
+            parameter_schema=LinkFlapDefinition,
+            state_schema=STATE_SCHEMA,
+            state_schema_version=1,
+            supported_outcomes=("flap_stopped_up", "flap_stopped_down"),
+            history_policy=HistoryPolicy(self.window_seconds, self.window_seconds),
+            state_validator=self._check_state,
+            result_validator=self._check_result,
+        )
+
+    def _check_state(self, state: Checkpoint, context: EvaluationContext) -> None:
+        if not isinstance(context.group_key, GroupKey):
+            raise ValueError("LinkFlap requires interface group identity")
+        if context.group_key.handler_revision != self.metadata.handler_revision:
+            raise ValueError("unsupported handler revision")
+        if not isinstance(state, Checkpoint):
+            raise ValueError("invalid LinkFlap state schema")
+        if any(item.group_key != context.group_key for item in state.observations):
+            raise ValueError("observation belongs to a different group")
+
+    def initialize(self, context: EvaluationContext) -> Checkpoint:
+        state = Checkpoint(0, (), True)
+        self._check_state(state, context)
+        return state
+
+    def _check_result(self, result: RuleResult, original: Checkpoint, context: EvaluationContext) -> None:
+        observations = {item.event_id: item for item in original.observations + result.new_state.observations}
+        if any(event_id not in observations for event_id in result.evidence_ids):
+            raise ValueError("handler evidence is not a known group observation")
+        if result.effective_at is not None:
+            if any(observations[event_id].event_time > result.effective_at for event_id in result.evidence_ids):
+                raise ValueError("handler evidence is after the decision")
+
+    def on_event(self, event: NormalizedEvent, state: Checkpoint, context: EvaluationContext) -> RuleResult[Checkpoint]:
+        self._check_state(state, context)
+        group = context.group_key
+        if (
+            event.device_id != group.device_id
+            or event.correlation_scope != group.correlation_scope
+            or event.fields.get("interface_name") != group.interface_name
+        ):
+            raise ValueError("event belongs to a different group")
+        if (
+            event.event_type != "interface_state_change"
+            or event.event_time is None
+            or event.fields.get("interface_layer") != self.interface_layer
+            or event.fields.get("interface_state") not in ("UP", "DOWN")
+            or event.event_time > context.source_cutoff
+        ):
+            raise ValueError("handler received ineligible event")
+        if not state.history_complete:
+            raise HistoryIncomplete("baseline or observations are incomplete")
+        if (state.episode_boundary is not None and event.event_time <= state.episode_boundary) or (
+            state.observations and event.event_time < state.observations[-1].event_time
+        ):
+            if context.mode == "rebuild" and state.episode_boundary is None and state.history_complete:
+                return self._rebuild_unpublished(event, state, context)
+            frontier = max(
+                event.event_time,
+                state.observations[-1].event_time if state.observations else event.event_time,
+                state.episode_boundary or event.event_time,
+            )
+            return RuleResult(
+                new_state=None,
+                evaluation_status="NEEDS_HISTORY",
+                reason_code="LATE_HISTORY_REQUIRED",
+                history_request=HistoryRequest(event.event_time - timedelta(seconds=self.window_seconds), frontier),
+            )
+        observation = Observation(
+            group, event.event_id, event.event_time, event.fields["interface_state"], event.received_at
+        )
+        prior = next((item for item in state.observations if item.event_id == event.event_id), None)
+        if prior is not None and prior != observation:
+            raise ValueError("conflicting duplicate event locator")
+        last_transition = state.last_transition_at
+        if (
+            state.episode_boundary is not None
+            and last_transition is not None
+            and last_transition <= state.episode_boundary
+        ):
+            last_transition = None
+        if (
+            prior is None
+            and state.observations
+            and observation.interface_state != state.observations[-1].interface_state
+        ):
+            last_transition = observation.event_time
+        candidate = replace(
+            state,
+            observations=state.observations + ((observation,) if prior is None else ()),
+            last_transition_at=last_transition,
+        )
+        candidate = self.prune(candidate, replace(context, evaluation_time=event.event_time)).new_state
+        evaluation = evaluate_link_flap_window(
+            episode_history(
+                candidate.observations, candidate.episode_boundary, baseline_pruned=candidate.boundary_baseline_pruned
+            ),
+            group_key=group,
+            as_of=event.event_time,
+            window_seconds=self.window_seconds,
+            min_transitions=self.min_transitions,
+            history_complete=candidate.history_complete,
+            transition_floor=candidate.episode_boundary,
+        )
+        return RuleResult(
+            new_state=candidate,
+            decision="ACTIVATE" if evaluation.threshold_met else "NONE",
+            evidence_ids=evaluation.transition_event_ids,
+            reason_code="LINK_FLAP_THRESHOLD" if evaluation.threshold_met else "LINK_FLAP_TRACKING",
+            effective_at=event.event_time if evaluation.threshold_met else None,
+            next_check_at=(
+                last_transition + timedelta(seconds=self.quiet_seconds) if last_transition is not None else None
+            ),
+        )
+
+    def _rebuild_unpublished(self, event, state, context) -> RuleResult[Checkpoint]:
+        """Local replay only; published alerts still require engine reconciliation."""
+        observation = Observation(
+            context.group_key, event.event_id, event.event_time, event.fields["interface_state"], event.received_at
+        )
+        rebuilt = tuple(sorted(state.observations + (observation,), key=lambda item: item.event_time))
+        frontier = rebuilt[-1].event_time
+        affected = rebuild_affected_endpoints(
+            list(rebuilt),
+            group_key=context.group_key,
+            late_event_time=event.event_time,
+            frontier=frontier,
+            window_seconds=self.window_seconds,
+            min_transitions=self.min_transitions,
+            history_complete=state.history_complete,
+        )
+        if any(item.evaluation.threshold_met for item in affected):
+            return RuleResult(
+                new_state=None,
+                evaluation_status="NEEDS_HISTORY",
+                reason_code="LATE_THRESHOLD_RECONCILIATION",
+                history_request=HistoryRequest(event.event_time - timedelta(seconds=self.window_seconds), frontier),
+            )
+        last_transition = next(
+            (
+                rebuilt[index].event_time
+                for index in range(len(rebuilt) - 1, 0, -1)
+                if rebuilt[index].interface_state != rebuilt[index - 1].interface_state
+            ),
+            None,
+        )
+        return RuleResult(
+            new_state=replace(state, observations=rebuilt, last_transition_at=last_transition),
+            evidence_ids=affected[-1].evaluation.transition_event_ids,
+            reason_code="LATE_UNPUBLISHED_REBUILT",
+            next_check_at=last_transition + timedelta(seconds=self.quiet_seconds) if last_transition else None,
+        )
+
+    def on_time(self, state: Checkpoint, context: EvaluationContext) -> RuleResult[Checkpoint]:
+        self._check_state(state, context)
+        if not context.signal_active or context.safe_since is None:
+            return RuleResult(new_state=state, reason_code="QUIET_NOT_PROVEN")
+        if not state.history_complete:
+            return RuleResult(new_state=None, evaluation_status="INCOMPLETE", reason_code="HISTORY_INCOMPLETE")
+        if not state.observations or state.last_transition_at is None:
+            raise ValueError("active quiet recovery requires transition and final observation")
+        if state.episode_boundary is not None and state.last_transition_at <= state.episode_boundary:
+            return RuleResult(new_state=state, reason_code="EPISODE_ALREADY_RECOVERED")
+        deadline = max(state.last_transition_at, context.safe_since) + timedelta(seconds=self.quiet_seconds)
+        if not context.timer_allowed or deadline > context.source_cutoff:
+            return RuleResult(new_state=state, next_check_at=deadline, reason_code="QUIET_NOT_DUE")
+        final = next((item for item in reversed(state.observations) if item.event_time <= deadline), None)
+        if final is None:
+            return RuleResult(new_state=None, evaluation_status="INCOMPLETE", reason_code="TIMER_EVIDENCE_MISSING")
+        return RuleResult(
+            new_state=replace(
+                state, episode_boundary=deadline, episode_history_version=None, boundary_baseline_pruned=False
+            ),
+            decision="RECOVER",
+            evidence_ids=(final.event_id,),
+            effective_at=deadline,
+            reason_code="LINK_FLAP_QUIET_PERIOD",
+            outcome="flap_stopped_up" if final.interface_state == "UP" else "flap_stopped_down",
+        )
+
+    def prune(self, state: Checkpoint, context: EvaluationContext) -> PruneResult[Checkpoint]:
+        self._check_state(state, context)
+        if not state.history_complete:
+            return PruneResult(new_state=state, reason_code="HISTORY_INCOMPLETE")
+        complete = state.observations
+        earliest = (context.evaluation_time or context.source_cutoff) - timedelta(seconds=2 * self.window_seconds)
+        first_kept = next((index for index, item in enumerate(complete) if item.event_time >= earliest), len(complete))
+        retained_start = max(0, first_kept - 1)
+        retained = complete[retained_start:]
+        baseline_pruned = state.boundary_baseline_pruned
+        if state.episode_boundary is not None and not baseline_pruned:
+            first_post_boundary = next(
+                (index for index, item in enumerate(complete) if item.event_time > state.episode_boundary),
+                len(complete),
+            )
+            if retained_start > first_post_boundary:
+                baseline_pruned = True
+        if state.episode_boundary is not None and not baseline_pruned:
+            baseline = next((item for item in reversed(complete) if item.event_time <= state.episode_boundary), None)
+            if baseline is None:
+                raise HistoryIncomplete("recovered episode has no boundary baseline")
+            if baseline not in retained:
+                retained = (baseline,) + retained
+        return PruneResult(
+            new_state=replace(state, observations=retained, boundary_baseline_pruned=baseline_pruned),
+            removed_items=len(complete) - len(retained),
+            reason_code="HOT_HISTORY_PRUNED",
+        )
+
+    def can_evict(self, state: Checkpoint, context: EvaluationContext) -> EvictionDecision:
+        self._check_state(state, context)
+        if context.signal_active:
+            return EvictionDecision(False, "ACTIVE_EPISODE")
+        if not state.history_complete:
+            return EvictionDecision(False, "HISTORY_INCOMPLETE")
+        floor = context.source_cutoff - timedelta(seconds=2 * self.window_seconds)
+        if any(item.event_time >= floor for item in state.observations):
+            return EvictionDecision(False, "HOT_OBSERVATIONS")
+        if state.last_transition_at is not None and state.last_transition_at >= floor:
+            return EvictionDecision(False, "HOT_TRANSITION")
+        return EvictionDecision(True, "ALGORITHM_COLD_CHECK_DURABLE_GUARDS")

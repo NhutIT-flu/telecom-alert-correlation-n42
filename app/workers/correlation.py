@@ -5,32 +5,21 @@ result and exact event locator. This coordinator never publishes its candidate
 state to cache before that commit succeeds.
 """
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from uuid import UUID
 
 from app.models.normalized_event import NormalizedEvent
+from app.models.correlation_state import Checkpoint as Checkpoint
+from app.handlers.link_flap import LinkFlapHandler
+from app.services.cleanup_manager import make_cache_room
+from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.correlation_input import InputDecision, classify_link_flap_input
 from app.services.sliding_window import (
     GroupKey,
-    Observation,
     WindowEvaluation,
-    episode_history,
-    evaluate_link_flap_window,
-    rebuild_affected_endpoints,
 )
-
-
-@dataclass(frozen=True)
-class Checkpoint:
-    version: int
-    observations: tuple[Observation, ...]
-    history_complete: bool
-    episode_boundary: datetime | None = None
-    episode_history_version: int | None = None
-    boundary_baseline_pruned: bool = False
-    last_transition_at: datetime | None = None
 
 
 class LateRebuildRequired(ValueError):
@@ -38,6 +27,9 @@ class LateRebuildRequired(ValueError):
 
 
 class CorrelationStore(Protocol):
+    def can_evict_group(self, group: GroupKey, expected_version: int, *, source_cutoff: datetime) -> bool:
+        """Approve only idle durable generations without active alerts or work."""
+
     def load_pending_event(self, event_id: UUID, received_at: datetime) -> NormalizedEvent | None:
         """Return only a committed pending event, or None if already completed."""
 
@@ -85,6 +77,7 @@ class CorrelationWorker:
         self.cache: dict[GroupKey, Checkpoint] = {}
         self.max_cache_groups = max_cache_groups
         self.cache_evictions = 0
+        self.handlers: dict[tuple[str, int, str], LinkFlapHandler] = {}
 
     def cache_stats(self) -> dict[str, int]:
         return {
@@ -130,11 +123,29 @@ class CorrelationWorker:
         group = GroupKey(
             rule_key, config_version, handler_revision, scope, event.device_id, event.fields["interface_name"]
         )
+        handler = LinkFlapHandler(window_seconds, min_transitions, interface_layer=interface_layer)
+        handler_ref = (rule_key, config_version, handler_revision)
+        if handler_ref in self.handlers and self.handlers[handler_ref] != handler:
+            raise ValueError("handler configuration changed without a new revision")
+        self.handlers.setdefault(handler_ref, handler)
+        context = EvaluationContext(group, source_cutoff, datetime.now(timezone.utc), evaluation_time=event.event_time)
+        if group not in self.cache:
+            self.cache_evictions += make_cache_room(
+                self.cache,
+                capacity=self.max_cache_groups,
+                can_evict_algorithm=lambda key, state: (
+                    self.handlers[(key.rule_key, key.config_version, key.handler_revision)]
+                    .can_evict(state, replace(context, group_key=key))
+                    .allowed
+                ),
+                can_evict=lambda key, version: self.store.can_evict_group(key, version, source_cutoff=source_cutoff),
+            )
         batch_id = self.store.claim_event(group, event)
         durable = self.store.load_checkpoint(group)
-        observation = Observation(
-            group, event.event_id, event.event_time, event.fields["interface_state"], event.received_at
-        )
+        if durable.version == 0:
+            if durable != Checkpoint(0, (), True):
+                raise RuntimeError("uninitialized checkpoint contains invalid state")
+            durable = handler.initialize(context)
         if durable.episode_boundary is not None and event.event_time <= durable.episode_boundary:
             self.store.defer_rebuild(group, event, batch_id, "LATE_EPISODE_BOUNDARY")
             raise LateRebuildRequired("late event crosses a recovered episode boundary")
@@ -149,90 +160,14 @@ class CorrelationWorker:
             ):
                 self.store.defer_rebuild(group, event, batch_id, "LATE_HISTORY_OR_ALERT")
                 raise LateRebuildRequired("late event needs persisted history and alert reconciliation")
-            rebuilt = tuple(sorted(durable.observations + (observation,), key=lambda item: item.event_time))
-            affected = rebuild_affected_endpoints(
-                list(rebuilt),
-                group_key=group,
-                late_event_time=event.event_time,
-                frontier=frontier,
-                window_seconds=window_seconds,
-                min_transitions=min_transitions,
-                history_complete=durable.history_complete,
-            )
-            if any(item.evaluation.threshold_met for item in affected):
-                self.store.defer_rebuild(group, event, batch_id, "LATE_THRESHOLD_RECONCILIATION")
-                raise LateRebuildRequired("late event changes a published threshold decision")
-            last_transition = next(
-                (
-                    rebuilt[index].event_time
-                    for index in range(len(rebuilt) - 1, 0, -1)
-                    if rebuilt[index].interface_state != rebuilt[index - 1].interface_state
-                ),
-                None,
-            )
-            candidate = Checkpoint(durable.version + 1, rebuilt, True, last_transition_at=last_transition)
-            result = affected[-1].evaluation
-            self.store.commit_result(
-                group_key=group,
-                expected_version=durable.version,
-                batch_id=batch_id,
-                event=event,
-                checkpoint=candidate,
-                evaluation=result,
-            )
-            self._publish_cache(group, candidate)
-            return result
-        complete = durable.observations + (observation,)
-        earliest = event.event_time - timedelta(seconds=2 * window_seconds)
-        first_kept = next((index for index, item in enumerate(complete) if item.event_time >= earliest), len(complete))
-        retained_start = max(0, first_kept - 1)
-        retained = complete[retained_start:]
-        baseline_pruned = durable.boundary_baseline_pruned
-        if durable.episode_boundary is not None and not baseline_pruned:
-            first_post_boundary = next(
-                (index for index, item in enumerate(complete) if item.event_time > durable.episode_boundary),
-                len(complete),
-            )
-            if retained_start > first_post_boundary:
-                # The first post-recovery observation is gone. The retained predecessor
-                # is now the window baseline; joining it to the old baseline invents an edge.
-                baseline_pruned = True
-        if durable.episode_boundary is not None and not baseline_pruned:
-            boundary_baseline = next(
-                (item for item in reversed(durable.observations) if item.event_time <= durable.episode_boundary),
-                None,
-            )
-            if boundary_baseline is None:
-                raise ValueError("recovered episode has no boundary baseline")
-            if boundary_baseline not in retained:
-                retained = (boundary_baseline,) + retained
-        last_transition = durable.last_transition_at
-        if durable.episode_boundary is not None and last_transition is not None:
-            if last_transition <= durable.episode_boundary:
-                last_transition = None
-        if durable.observations and observation.interface_state != durable.observations[-1].interface_state:
-            last_transition = observation.event_time
-        candidate = Checkpoint(
-            durable.version + 1,
-            retained,
-            durable.history_complete,
-            durable.episode_boundary,
-            durable.episode_history_version,
-            baseline_pruned,
-            last_transition,
-        )
-        episode_observations = episode_history(
-            candidate.observations, candidate.episode_boundary, baseline_pruned=candidate.boundary_baseline_pruned
-        )
-        result = evaluate_link_flap_window(
-            episode_observations,
-            group_key=group,
-            as_of=event.event_time,
-            window_seconds=window_seconds,
-            min_transitions=min_transitions,
-            history_complete=candidate.history_complete,
-            transition_floor=candidate.episode_boundary,
-        )
+            context = replace(context, mode="rebuild")
+        facts = handler.on_event(event.model_copy(deep=True), durable, context)
+        validate_result(handler.metadata, facts, durable, context)
+        if facts.evaluation_status != "READY":
+            self.store.defer_rebuild(group, event, batch_id, facts.reason_code)
+            raise LateRebuildRequired(facts.reason_code.lower().replace("_", " "))
+        candidate = replace(facts.new_state, version=durable.version + 1)
+        result = WindowEvaluation(facts.evidence_ids, len(facts.evidence_ids), facts.decision == "ACTIVATE")
         self.store.commit_result(
             group_key=group,
             expected_version=durable.version,
@@ -246,6 +181,3 @@ class CorrelationWorker:
 
     def _publish_cache(self, group: GroupKey, candidate: Checkpoint) -> None:
         self.cache[group] = candidate
-        if len(self.cache) > self.max_cache_groups:
-            self.cache.pop(next(iter(self.cache)))
-            self.cache_evictions += 1

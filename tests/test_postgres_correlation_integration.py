@@ -15,6 +15,8 @@ from app.workers.correlation import CorrelationWorker
 from app.workers.correlation_poller import CorrelationPoller
 from app.workers.coverage_publisher import CoverageProof, PostgresCoveragePublisher
 from app.workers.recovery_timer import PostgresCoverageReader, RecoveryTimer
+from app.services.rule_registry import RegistryError
+from app.services.rule_dispatcher import RuleDispatcher
 
 psycopg2 = pytest.importorskip("psycopg2")
 sql = pytest.importorskip("psycopg2.sql")
@@ -70,6 +72,9 @@ def seed_rule_and_event(
     received_seconds: int | None = None,
     interface_name: str = "Gi0/0",
     device_id: UUID = DEVICE,
+    time_status: str = "parsed",
+    source_metadata: dict | None = None,
+    rule_definition: str = LINK_RULE_DEFINITION,
 ):
     event_id, raw_id = UUID(int=number), uuid4()
     received_at = T0 + timedelta(seconds=(seconds + 1 if received_seconds is None else received_seconds))
@@ -84,7 +89,7 @@ def seed_rule_and_event(
                enabled,activated_at,alert_severity,definition)
                VALUES (%s,'interface_link_flap','1','lab rule','link_flap','1',true,now(),4,%s::jsonb)
                ON CONFLICT DO NOTHING""",
-            (str(RULE), LINK_RULE_DEFINITION),
+            (str(RULE), rule_definition),
         )
         cursor.execute(
             """INSERT INTO raw_syslogs(raw_id,raw_payload,received_at,ingest_source,
@@ -94,16 +99,19 @@ def seed_rule_and_event(
         cursor.execute(
             """INSERT INTO events(id,received_at,creator_raw_id,event_time,time_status,
                device_id,event_type,correlation_scope,normalization_status,attributes,source_metadata)
-               VALUES (%s,%s,%s,%s,'parsed',%s,'interface_state_change','live','success',
+               VALUES (%s,%s,%s,%s,%s,%s,'interface_state_change','live','success',
                        %s::jsonb,%s::jsonb)""",
             (
                 str(event_id),
                 received_at,
                 str(raw_id),
                 event_time,
+                time_status,
                 str(device_id),
                 json.dumps({"interface_name": interface_name, "interface_state": state, "interface_layer": "physical"}),
-                '{"normalization_schema_version":1,"parser_revision":"synthetic-v1"}',
+                json.dumps(
+                    {"normalization_schema_version": 1, "parser_revision": "synthetic-v1", **(source_metadata or {})}
+                ),
             ),
         )
         cursor.execute(
@@ -127,6 +135,229 @@ def process(worker, locator):
         window_seconds=60,
         min_transitions=5,
     )
+
+
+def add_registry_rule(db, *, number=38, rule_key="second_link_flap", version="1", threshold=5):
+    definition = json.loads(LINK_RULE_DEFINITION)
+    definition["parameters"]["min_transitions"] = threshold
+    with db.cursor() as cursor:
+        cursor.execute(
+            """INSERT INTO rules(id,rule_key,version,name,handler_key,handler_revision,
+            enabled,activated_at,alert_severity,definition)
+            VALUES (%s,%s,%s,'synthetic registry rule','link_flap','1',true,%s,4,%s::jsonb)""",
+            (str(UUID(int=number)), rule_key, version, T0, json.dumps(definition)),
+        )
+    db.commit()
+
+
+def test_registry_snapshot_is_db_sourced_pinned_and_preserves_immutable_revisions(isolated_db):
+    seed_rule_and_event(isolated_db)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="registry-test")
+    store.acquire_owner()
+    snapshot = store.load_rule_registry()
+    assert snapshot.by_id(RULE).handler.min_transitions == 5
+    with pytest.raises(psycopg2.IntegrityError):
+        with isolated_db:
+            with isolated_db.cursor() as cursor:
+                cursor.execute("UPDATE rules SET definition=jsonb_set(definition,'{parameters,min_transitions}','2')")
+    add_registry_rule(isolated_db)
+    # Controlled activation requires a new owner process, not live refresh.
+    assert store.load_rule_registry() is snapshot
+    assert len(snapshot.rules) == 1
+
+
+def test_registry_missing_receipt_revision_fails_without_completing_input(isolated_db):
+    seed_rule_and_event(isolated_db)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            """INSERT INTO pipeline_runtime_status(component,correlation_scope,status,details)
+            VALUES ('correlation','live','running',%s::jsonb)""",
+            (json.dumps({"inflight": {"registry_rule_ids": [str(UUID(int=999))]}}),),
+        )
+    isolated_db.commit()
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="registry-missing")
+    store.acquire_owner()
+    with pytest.raises(RegistryError, match="required"):
+        store.load_rule_registry()
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT correlation_status FROM events")
+        assert cursor.fetchone()[0] == "pending"
+
+
+def test_multi_rule_catalog_uses_atomic_executor_for_every_candidate(isolated_db):
+    from app.services.source_coverage import CoverageSnapshot
+
+    locator = seed_rule_and_event(isolated_db)
+    add_registry_rule(isolated_db)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="registry-fanout")
+    store.acquire_owner()
+    snapshot = store.load_rule_registry()
+    event = store.load_pending_event(*locator)
+    assert len(RuleDispatcher(snapshot).candidates(event)) == 2
+
+    class Coverage:
+        def read(self, now):
+            return CoverageSnapshot(now, now, True, False, False, True, 0, T0)
+
+    assert CorrelationPoller(store, Coverage()).run_once(T0 + timedelta(seconds=30)) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT correlation_status FROM events")
+        assert cursor.fetchone()[0] == "processed"
+        cursor.execute("SELECT count(*) FROM rule_group_states")
+        assert cursor.fetchone()[0] == 2
+        cursor.execute("SELECT count(*) FROM alerts")
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT count(*) FROM pipeline_runtime_status WHERE details ? 'inflight'")
+        assert cursor.fetchone()[0] == 0
+
+
+def test_dispatcher_keeps_retired_open_alert_owner_and_uses_new_revision_for_fresh_group(isolated_db):
+    from app.services.source_coverage import CoverageSnapshot
+
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="registry-owner")
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=i * 5, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in locators:
+        process(worker, locator)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("UPDATE rules SET enabled=false WHERE id=%s", (str(RULE),))
+    isolated_db.commit()
+    add_registry_rule(isolated_db, rule_key="interface_link_flap", version="2", threshold=2)
+    owned = seed_rule_and_event(isolated_db, number=7, seconds=100, state="UP")
+    fresh = seed_rule_and_event(isolated_db, number=8, seconds=101, interface_name="Gi0/1")
+    snapshot = store.load_rule_registry()
+    item = store.load_pending_event(*owned)
+    owners = store.lookup_rule_owners(item, snapshot)
+    candidate = RuleDispatcher(snapshot).candidates(item, owner_rule_ids=owners)[0]
+    assert candidate.rule_id == RULE and not candidate.allow_new_group
+
+    class Coverage:
+        def read(self, now):
+            return CoverageSnapshot(now, now, True, False, False, True, 0, T0)
+
+    assert CorrelationPoller(store, Coverage()).run_once(T0 + timedelta(seconds=130)) == 2
+    with isolated_db.cursor() as cursor:
+        cursor.execute("""SELECT s.group_values->>'interface_name',r.version FROM rule_group_states s
+            JOIN rules r ON r.id=s.rule_id ORDER BY r.version""")
+        assert cursor.fetchall() == [("Gi0/0", "1"), ("Gi0/1", "2")]
+        cursor.execute("SELECT rule_version FROM alerts")
+        assert cursor.fetchall() == [("1",)]
+    assert store.load_pending_event(*fresh) is None
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [None, "active", "pending", "failed", "inflight", "generation", "idle", "deadline", "guard", "algorithm_history"],
+)
+def test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards(isolated_db, blocker) -> None:
+    db = isolated_db
+    definition = LINK_RULE_DEFINITION.replace('"window_seconds":60', '"window_seconds":300')
+    locator = seed_rule_and_event(
+        db, rule_definition=definition if blocker == "algorithm_history" else LINK_RULE_DEFINITION
+    )
+    store = PostgresCorrelationStore(db, scope="live", owner_instance_id="eviction-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    process(worker, locator)
+    group = next(iter(worker.cache))
+    if blocker == "active":
+        for number, seconds in enumerate([5, 10, 15, 20, 25], start=2):
+            process(
+                worker,
+                seed_rule_and_event(db, number=number, seconds=seconds, state="DOWN" if number % 2 == 0 else "UP"),
+            )
+    with db.cursor() as cursor:
+        cursor.execute("UPDATE rule_group_states SET updated_at=now()-interval '120 seconds'")
+        if blocker == "generation":
+            cursor.execute("UPDATE rule_group_states SET checkpoint_version=checkpoint_version+1")
+        if blocker == "idle":
+            cursor.execute("UPDATE rule_group_states SET updated_at=now()")
+        if blocker == "deadline":
+            cursor.execute("UPDATE rule_group_states SET next_check_at=%s", (T0 + timedelta(seconds=400),))
+        if blocker == "inflight":
+            cursor.execute("UPDATE pipeline_runtime_status SET details=jsonb_set(details,'{inflight}','{}'::jsonb)")
+        if blocker == "guard":
+            cursor.execute("""UPDATE events SET correlation_details=correlation_details ||
+                '{"guard":{"kind":"BLOCKED_FOR_QUIET","scope_kind":"scope"}}'::jsonb""")
+    db.commit()
+    if blocker in ("pending", "failed"):
+        seed_rule_and_event(db, number=100, seconds=200)
+        if blocker == "failed":
+            with db.cursor() as cursor:
+                cursor.execute("UPDATE events SET correlation_status='failed' WHERE id=%s", (str(UUID(int=100)),))
+            db.commit()
+    assert store.can_evict_group(group, worker.cache[group].version, source_cutoff=T0 + timedelta(seconds=300)) is (
+        blocker is None
+    )
+
+
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_poller_requires_inferred_source_time_evidence(isolated_db, with_evidence) -> None:
+    from app.services.source_coverage import CoverageSnapshot
+
+    metadata = (
+        {
+            "time_inference": {
+                "source_timestamp": "Dec 7 00:00:00",
+                "added_components": ["year", "timezone"],
+                "context_reference": "lab/device-clock-v1",
+                "context_verified": True,
+                "unique_utc": True,
+                "clock_check_passed": True,
+                "resolved_event_time": T0.isoformat(),
+            }
+        }
+        if with_evidence
+        else {}
+    )
+    locator = seed_rule_and_event(isolated_db, time_status="inferred", source_metadata=metadata)
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="inference-test")
+    store.acquire_owner()
+
+    class Coverage:
+        def read(self, now):
+            return CoverageSnapshot(now, now, True, False, False, True, 0, T0)
+
+    assert CorrelationPoller(store, Coverage()).run_once(T0 + timedelta(seconds=10)) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status,correlation_details FROM events WHERE id=%s AND received_at=%s",
+            (str(locator[0]), locator[1]),
+        )
+        status, details = cursor.fetchone()
+        assert status == "processed"
+        assert details["rule_dispositions"][0]["kind"] == ("APPLY" if with_evidence else "INVALID_FOR_RULE")
+        if not with_evidence:
+            assert details["guard"]["reason_code"] == "UNKNOWN_EVENT_TIME"
+        cursor.execute("SELECT count(*) FROM rule_group_states")
+        assert cursor.fetchone()[0] == int(with_evidence)
+
+
+def test_poller_cache_pressure_keeps_new_group_pending_without_receipt(isolated_db) -> None:
+    from app.services.source_coverage import CoverageSnapshot
+
+    first = seed_rule_and_event(isolated_db)
+    second = seed_rule_and_event(isolated_db, number=2, seconds=1, interface_name="Gi0/1")
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="capacity-test")
+    store.acquire_owner()
+
+    class Coverage:
+        def read(self, now):
+            return CoverageSnapshot(now, now, True, False, False, True, 0, T0)
+
+    poller = CorrelationPoller(store, Coverage())
+    poller.worker.max_cache_groups = 1
+    assert poller.run_once(T0 + timedelta(seconds=10)) == 1
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT id,correlation_status FROM events ORDER BY event_time")
+        assert cursor.fetchall() == [(str(first[0]), "processed"), (str(second[0]), "pending")]
+        cursor.execute("SELECT details->'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone()[0] is None
+    assert len(poller.worker.cache) == 1
 
 
 def test_db_commit_and_restart_after_cache_swap_failure(isolated_db) -> None:
@@ -449,6 +680,8 @@ def test_quiet_timer_requires_safe_cutoff_and_is_idempotent(isolated_db) -> None
         assert cursor.fetchone() == ("RESOLVED", "recovered", 2, 6)
         cursor.execute("SELECT reason_code,decision_source FROM alert_state_history ORDER BY state_version")
         assert cursor.fetchall() == [("LINK_FLAP_ACTIVATED", "syslog"), ("LINK_FLAP_QUIET_PERIOD", "timer")]
+        cursor.execute("SELECT changed_event_locators FROM alert_state_history WHERE decision_source='timer'")
+        assert cursor.fetchone()[0] == [{"event_id": str(locators[-1][0]), "received_at": locators[-1][1].isoformat()}]
         cursor.execute("SELECT next_check_at FROM rule_group_states")
         assert cursor.fetchone()[0] is None
     isolated_db.commit()
@@ -642,12 +875,15 @@ def test_quiet_timer_history_error_rolls_back_recovery(isolated_db) -> None:
 
 
 def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
-    first = seed_rule_and_event(isolated_db)
-    second = seed_rule_and_event(isolated_db, number=2, seconds=5, state="DOWN")
+    # Both episodes use the same immutable five-transition revision.
+    first_episode = [
+        seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
+        for index in range(6)
+    ]
     store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="n37-test")
     store.acquire_owner()
     worker = CorrelationWorker(store)
-    for locator in (first, second):
+    for locator in first_episode:
         worker.process_link_flap(
             *locator,
             rule_key="interface_link_flap",
@@ -657,13 +893,13 @@ def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
             source_cutoff=T0 + timedelta(seconds=30),
             time_verified=True,
             window_seconds=60,
-            min_transitions=1,
+            min_transitions=5,
         )
-    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=65), True, safe_since=T0)) == 1
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=85), True, safe_since=T0)) == 1
     for index in range(6):
         locator = seed_rule_and_event(
             isolated_db,
-            number=index + 3,
+            number=index + 7,
             seconds=100 + index * 5,
             state="UP" if index % 2 == 0 else "DOWN",
         )
@@ -680,7 +916,7 @@ def test_new_flap_reactivates_recovered_open_alert(isolated_db) -> None:
         )
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT signal_status,event_count,state_version FROM alerts")
-        assert cursor.fetchall() == [("active", 8, 4)]
+        assert cursor.fetchall() == [("active", 12, 4)]
         cursor.execute("SELECT reason_code FROM alert_state_history ORDER BY state_version")
         assert [row[0] for row in cursor.fetchall()] == [
             "LINK_FLAP_ACTIVATED",
@@ -918,14 +1154,19 @@ def test_poller_uses_enabled_rule_and_processes_source_order_before_timer(isolat
     reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
     poller = CorrelationPoller(store, reader)
     assert poller.run_once(now) == 6
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT status FROM alerts")
+        assert cursor.fetchone()[0] == "OPEN"
+    isolated_db.commit()
+    # An idle poll drives the timer; no separate owner process is required.
     assert CorrelationPoller(store, reader).run_once(now) == 0
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT event_count,status FROM alerts")
-        assert cursor.fetchone() == (6, "OPEN")
+        assert cursor.fetchone() == (6, "RESOLVED")
         cursor.execute("SELECT count(*) FROM events WHERE correlation_status='pending'")
         assert cursor.fetchone()[0] == 0
     isolated_db.commit()
-    assert RecoveryTimer(store, reader).run_once(now) == 1
+    assert RecoveryTimer(store, reader).run_once(now) == 0
 
 
 def test_poller_replays_older_quiet_deadline_before_later_backlog_event(isolated_db) -> None:

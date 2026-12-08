@@ -68,7 +68,7 @@ def committed_row(**changes: object) -> dict[str, object]:
 
 def test_projects_only_committed_pending_event_columns() -> None:
     event = project_pending_event(committed_row())
-    assert event == projection()
+    assert event == projection(source_metadata=committed_row()["source_metadata"])
     assert decision(event) == InputDecision("APPLY")
 
 
@@ -120,13 +120,77 @@ def test_protocol_layer_is_filtered_before_other_missing_fields() -> None:
     assert decision(event) == InputDecision("NOT_APPLICABLE")
 
 
+def inference_metadata() -> dict[str, object]:
+    return {
+        "time_inference": {
+            "source_timestamp": "Nov 25 00:00:00",
+            "added_components": ["year", "timezone"],
+            "context_reference": "lab-inventory/device-clock-v1",
+            "context_verified": True,
+            "unique_utc": True,
+            "clock_check_passed": True,
+            "resolved_event_time": TIME.isoformat(),
+        }
+    }
+
+
 def test_time_requires_verification_and_source_cutoff() -> None:
-    event = projection(time_status="inferred")
+    event = projection(time_status="inferred", source_metadata=inference_metadata())
     assert decision(event, verified=False) == InputDecision("INVALID_FOR_RULE", "UNKNOWN_EVENT_TIME")
     assert decision(event, cutoff=TIME - timedelta(microseconds=1)) == InputDecision("DEFER", "NOT_FINALIZED_YET")
     assert decision(event, cutoff=TIME) == InputDecision("APPLY")
     with pytest.raises(ValueError, match="source_cutoff"):
         decision(event, cutoff=datetime(2026, 11, 25))
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "source_timestamp",
+        "added_components",
+        "context_reference",
+        "context_verified",
+        "unique_utc",
+        "clock_check_passed",
+        "resolved_event_time",
+    ],
+)
+def test_inferred_time_requires_every_piece_of_evidence(field: str) -> None:
+    metadata = inference_metadata()
+    del metadata["time_inference"][field]
+    assert decision(projection(time_status="inferred", source_metadata=metadata)) == InputDecision(
+        "INVALID_FOR_RULE", "UNKNOWN_EVENT_TIME"
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"context_verified": "true"},
+        {"unique_utc": False},
+        {"clock_check_passed": False},
+        {"source_timestamp": " "},
+        {"added_components": []},
+        {"context_reference": " "},
+        {"resolved_event_time": (TIME + timedelta(seconds=1)).isoformat()},
+        {"resolved_event_time": "2026-11-25T00:00:00"},
+    ],
+)
+def test_inferred_time_rejects_unverified_or_conflicting_evidence(changes: dict[str, object]) -> None:
+    metadata = inference_metadata()
+    metadata["time_inference"].update(changes)
+    assert decision(projection(time_status="inferred", source_metadata=metadata)).kind == "INVALID_FOR_RULE"
+
+
+def test_missing_inference_evidence_is_not_replaced_by_received_time() -> None:
+    assert decision(projection(time_status="inferred")).reason_code == "UNKNOWN_EVENT_TIME"
+
+
+def test_projection_preserves_source_time_evidence() -> None:
+    metadata = {"normalization_schema_version": 1, "parser_revision": "lab-cisco-v1", **inference_metadata()}
+    projected = project_pending_event(committed_row(time_status="inferred", source_metadata=metadata))
+    assert projected.source_metadata == metadata
+    assert decision(projected).kind == "APPLY"
 
 
 def coverage(**changes: object) -> CoverageSnapshot:

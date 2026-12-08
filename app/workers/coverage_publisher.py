@@ -18,6 +18,8 @@ class CoverageProof:
 
 class PostgresCoveragePublisher:
     def __init__(self, connection: Any, *, scope: str, component: str = "normalizer") -> None:
+        if component == "correlation":
+            raise ValueError("coverage publisher cannot own correlation receipts or health")
         self.connection = connection
         self.scope = scope
         self.component = component

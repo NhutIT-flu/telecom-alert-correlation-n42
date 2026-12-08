@@ -1,17 +1,21 @@
 """Storage v2 adapter for one finalized LinkFlap event per transaction."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
 from app.models.normalized_event import NormalizedEvent
+from app.models.correlation_state import Checkpoint, restore_checkpoint, checkpoint_payload
+from app.handlers.link_flap import LinkFlapHandler
 from app.models.rule_config import LinkFlapDefinition
 from app.services.correlation_input import InputDecision
-from app.services.sliding_window import GroupKey, Observation, WindowEvaluation, episode_history
+from app.services.sliding_window import GroupKey, WindowEvaluation, canonical_rule_version
+from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.source_coverage import CutoffDecision
+from app.services.rule_registry import RegistryError, RegistrySnapshot, RuleRegistry, default_registrations
 from app.store.correlation_events import project_pending_event
-from app.workers.correlation import Checkpoint
 
 MAX_CHECKPOINT_OBSERVATIONS = 10_000
 LINK_FLAP_QUIET_SECONDS = 60
@@ -24,6 +28,8 @@ class PostgresCorrelationStore:
         self.owner_instance_id = owner_instance_id
         self.owner_lock_key = owner_lock_key
         self._owns_lock = False
+        self._rule_registry = RuleRegistry(default_registrations())
+        self._registry_snapshot: RegistrySnapshot | None = None
 
     def acquire_owner(self) -> None:
         with self.connection.cursor() as cursor:
@@ -37,6 +43,84 @@ class PostgresCorrelationStore:
     def _require_owner(self) -> None:
         if not self._owns_lock or self.connection.closed:
             raise RuntimeError("correlation worker has no live owner connection")
+
+    def can_evict_group(
+        self, group: GroupKey, expected_version: int, *, source_cutoff: datetime, allow_batch_id=None
+    ) -> bool:
+        """Fail closed on active alerts, uncommitted work, stale generation or idle time.
+
+        The single advisory-lock owner serializes checkpoint mutation with this
+        check and cache removal. The checkpoint stays in PostgreSQL for cold-load.
+        Scope-wide inflight work blocks eviction; pending events are narrowed to
+        the group only when their identity is known.
+        """
+        self._require_owner()
+        if group.correlation_scope != self.scope:
+            return False
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                rule_id = self._rule_id(cursor, group)
+                cursor.execute(
+                    """SELECT s.checkpoint_version,s.updated_at<=now()-interval '60 seconds',
+                              s.next_check_at IS NULL OR s.next_check_at<=%s,
+                              r.definition,s.state_payload
+                       FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
+                       WHERE s.rule_id=%s AND s.correlation_scope=%s AND s.group_values=%s::jsonb
+                       FOR UPDATE OF s""",
+                    (source_cutoff, str(rule_id), self.scope, self._group_values(group)),
+                )
+                row = cursor.fetchone()
+                if row is None or row[0] != expected_version or not row[1] or not row[2]:
+                    return False
+                # Use this group's own revision, not the incoming group's window.
+                definition = LinkFlapDefinition.model_validate(row[3])
+                state = restore_checkpoint(group, row[4], expected_version)
+                handler = LinkFlapHandler(
+                    definition.parameters.window_seconds,
+                    definition.parameters.min_transitions,
+                    definition.recovery.quiet_seconds,
+                    definition.parameters.interface_layer,
+                )
+                context = EvaluationContext(group, source_cutoff, datetime.now(timezone.utc))
+                if not handler.can_evict(state, context).allowed:
+                    return False
+                cursor.execute(
+                    """SELECT
+                       EXISTS(SELECT 1 FROM alerts WHERE rule_key=%s AND correlation_scope=%s
+                         AND group_values=%s::jsonb AND signal_status='active' AND workflow_status<>'closed')
+                       OR EXISTS(SELECT 1 FROM pipeline_runtime_status WHERE component='correlation'
+                         AND correlation_scope=%s AND details->'inflight' IS NOT NULL
+                         AND (%s IS NULL OR details->'inflight'->>'batch_id' IS DISTINCT FROM %s))
+                       OR EXISTS(SELECT 1 FROM events e WHERE e.correlation_scope=%s
+                         AND e.correlation_status IN ('pending','failed')
+                         AND (e.event_type='interface_state_change' OR e.event_type IS NULL)
+                         AND (e.device_id IS NULL OR (e.device_id=%s AND (
+                           e.attributes->>'interface_name'=%s
+                           OR NULLIF(BTRIM(e.attributes->>'interface_name'),'') IS NULL
+                           OR jsonb_typeof(e.attributes->'interface_name') IS DISTINCT FROM 'string'))))
+                       OR EXISTS(SELECT 1 FROM events e WHERE e.correlation_scope=%s
+                         AND e.correlation_details->'guard'->>'kind'='BLOCKED_FOR_QUIET'
+                         AND e.correlation_details->'guard'->>'released_at' IS NULL
+                         AND (e.correlation_details->'guard'->>'scope_kind'='scope'
+                           OR (e.correlation_details->'guard'->>'device_id'=%s AND (
+                             e.correlation_details->'guard'->>'scope_kind'='device'
+                             OR e.correlation_details->'guard'->>'interface_name'=%s))))""",
+                    (
+                        group.rule_key,
+                        self.scope,
+                        self._group_values(group),
+                        self.scope,
+                        str(allow_batch_id) if allow_batch_id is not None else None,
+                        str(allow_batch_id) if allow_batch_id is not None else None,
+                        self.scope,
+                        str(group.device_id),
+                        group.interface_name,
+                        self.scope,
+                        str(group.device_id),
+                        group.interface_name,
+                    ),
+                )
+                return not cursor.fetchone()[0]
 
     def _rule_id(self, cursor: Any, group: GroupKey) -> UUID:
         cursor.execute(
@@ -194,28 +278,7 @@ class PostgresCorrelationStore:
         if row is None:
             return Checkpoint(0, (), True)
         schema_version, payload, checkpoint_version = row
-        if schema_version != 1 or not isinstance(payload, dict) or payload.get("history_complete") is not True:
-            raise RuntimeError("checkpoint schema or history is unavailable")
-        observations = tuple(
-            Observation(
-                group_key,
-                UUID(item["event_id"]),
-                datetime.fromisoformat(item["event_time"]),
-                item["interface_state"],
-                datetime.fromisoformat(item["received_at"]),
-            )
-            for item in payload["observations"]
-        )
-        boundary = payload.get("episode_boundary")
-        return Checkpoint(
-            checkpoint_version,
-            observations,
-            True,
-            datetime.fromisoformat(boundary["effective_at"]) if isinstance(boundary, dict) else None,
-            boundary.get("history_version") if isinstance(boundary, dict) else None,
-            payload.get("boundary_baseline_pruned") is True,
-            datetime.fromisoformat(payload["last_transition_at"]) if payload.get("last_transition_at") else None,
-        )
+        return restore_checkpoint(group_key, payload, checkpoint_version, schema_version)
 
     def has_alert_history(self, group_key: GroupKey) -> bool:
         self._require_owner()
@@ -284,20 +347,112 @@ class PostgresCorrelationStore:
                 if cursor.rowcount != 1:
                     raise RuntimeError("work receipt disappeared during defer")
 
-    def load_enabled_link_flap(self) -> tuple[int, str, LinkFlapDefinition] | None:
-        self._require_owner()
-        with self.connection.cursor() as cursor:
-            cursor.execute("""SELECT version,handler_revision,definition FROM rules
-                   WHERE rule_key='interface_link_flap' AND handler_key='link_flap'
-                     AND enabled AND activated_at IS NOT NULL""")
-            rows = cursor.fetchall()
-        self.connection.commit()
-        if not rows:
+    def load_enabled_link_flap(self) -> tuple[int | str, str, LinkFlapDefinition] | None:
+        """Compatibility adapter; runtime configuration is validated by the registry."""
+        rules = [
+            rule
+            for rule in self.load_rule_registry().rules
+            if rule.enabled and rule.rule_key == "interface_link_flap" and rule.handler_key == "link_flap"
+        ]
+        if not rules:
             return None
-        if len(rows) != 1:
+        if len(rules) != 1:
             raise RuntimeError("multiple enabled LinkFlap revisions")
-        version, handler_revision, definition = rows[0]
-        return int(version), handler_revision, LinkFlapDefinition.model_validate(definition)
+        rule = rules[0]
+        return (
+            canonical_rule_version(rule.version),
+            rule.handler_revision,
+            LinkFlapDefinition.model_validate(rule.definition),
+        )
+
+    def load_rule_registry(self) -> RegistrySnapshot:
+        """Pin a validated DB snapshot at startup, including checkpoint/receipt owners.
+
+        No live reload or YAML fallback. A controlled configuration switch requires
+        a fresh owner process; existing work receipts must be reconciled separately.
+        """
+        self._require_owner()
+        if self._registry_snapshot is not None:
+            return self._registry_snapshot
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                cursor.execute(
+                    """SELECT rule_id FROM rule_group_states WHERE correlation_scope=%s
+                    UNION SELECT r.id FROM alerts a JOIN rules r ON r.rule_key=a.rule_key AND r.version=a.rule_version
+                    WHERE a.correlation_scope=%s AND a.workflow_status<>'closed'""",
+                    (self.scope, self.scope),
+                )
+                required = {UUID(str(row[0])) for row in cursor.fetchall()}
+                cursor.execute(
+                    """SELECT details->'inflight' FROM pipeline_runtime_status
+                                WHERE component='correlation' AND correlation_scope=%s""",
+                    (self.scope,),
+                )
+                receipt_row = cursor.fetchone()
+                receipt = receipt_row[0] if receipt_row else None
+                if receipt is not None:
+                    if not isinstance(receipt, dict) or not isinstance(receipt.get("registry_rule_ids"), list):
+                        raise RegistryError("invalid durable registry receipt")
+                    try:
+                        required.update(UUID(value) for value in receipt["registry_rule_ids"])
+                    except (TypeError, ValueError, AttributeError) as exc:
+                        raise RegistryError("invalid durable registry revision references") from exc
+                cursor.execute("""SELECT id,rule_key,version,name,handler_key,handler_revision,
+                              enabled,activated_at,alert_severity,definition
+                       FROM rules ORDER BY rule_key,version""")
+                columns = [column[0] for column in cursor.description]
+                rows = []
+                for values in cursor.fetchall():
+                    row = dict(zip(columns, values, strict=True))
+                    row["id"] = UUID(str(row["id"]))
+                    if row["enabled"] or row["activated_at"] is None or row["id"] in required:
+                        rows.append(row)
+        snapshot = self._rule_registry.load(rows, scope=self.scope, required_rule_ids=required)
+        self._registry_snapshot = snapshot
+        return snapshot
+
+    def lookup_rule_owners(self, event: NormalizedEvent, snapshot: RegistrySnapshot) -> dict[str, UUID]:
+        """Read current unclosed owners, including recovered alerts absent from RAM."""
+        self._require_owner()
+        if event.correlation_scope != self.scope or snapshot.scope != self.scope:
+            raise RegistryError("owner lookup scope mismatch")
+        groups: dict[str, set[tuple[str, ...]]] = {}
+        for rule in snapshot.subscribed(event.event_type):
+            groups.setdefault(rule.rule_key, set()).add(rule.group_by)
+        owners = {}
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                for key, shapes in groups.items():
+                    if len(shapes) != 1:
+                        raise RegistryError("grouping changes require controlled owner migration")
+                    values = {}
+                    for name in next(iter(shapes)):
+                        value = (
+                            str(event.device_id) if name == "device_id" and event.device_id else event.fields.get(name)
+                        )
+                        if (
+                            value is None
+                            or isinstance(value, (dict, list))
+                            or (isinstance(value, str) and not value.strip())
+                        ):
+                            break
+                        values[name] = value
+                    else:
+                        cursor.execute(
+                            """SELECT r.id FROM alerts a
+                            JOIN rules r ON r.rule_key=a.rule_key AND r.version=a.rule_version
+                            WHERE a.rule_key=%s AND a.correlation_scope=%s AND a.group_values=%s::jsonb
+                              AND a.workflow_status<>'closed'""",
+                            (key, self.scope, json.dumps(values)),
+                        )
+                        rows = cursor.fetchall()
+                        if len(rows) > 1:
+                            raise RegistryError("ambiguous unclosed revision owner")
+                        if rows:
+                            owner_id = UUID(str(rows[0][0]))
+                            snapshot.by_id(owner_id)
+                            owners[key] = owner_id
+        return owners
 
     def list_pending_finalized(
         self, *, source_cutoff: datetime, limit: int
@@ -430,6 +585,51 @@ class PostgresCorrelationStore:
             ),
         )
 
+    def _write_checkpoint(self, cursor, group_key, expected_version, event, checkpoint, next_check_at):
+        if checkpoint.version != expected_version + 1:
+            raise RuntimeError("checkpoint generation must advance exactly once per operation")
+        payload = checkpoint_payload(checkpoint)
+        encoded = json.dumps(payload)
+        if len(encoded.encode()) > 262_144:
+            raise RuntimeError("checkpoint payload budget exceeded")
+        rule_id = self._rule_id(cursor, group_key)
+        if expected_version == 0:
+            cursor.execute(
+                """INSERT INTO rule_group_states
+                (rule_id,correlation_scope,group_values,state_schema_version,state_payload,
+                 checkpoint_version,last_event_id,last_event_received_at,next_check_at)
+                VALUES (%s,%s,%s::jsonb,1,%s::jsonb,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (
+                    str(rule_id),
+                    self.scope,
+                    self._group_values(group_key),
+                    encoded,
+                    checkpoint.version,
+                    str(event.event_id),
+                    event.received_at,
+                    next_check_at,
+                ),
+            )
+        else:
+            cursor.execute(
+                """UPDATE rule_group_states SET state_payload=%s::jsonb,checkpoint_version=%s,
+                last_event_id=%s,last_event_received_at=%s,next_check_at=%s,updated_at=now()
+                WHERE rule_id=%s AND correlation_scope=%s AND group_values=%s::jsonb AND checkpoint_version=%s""",
+                (
+                    encoded,
+                    checkpoint.version,
+                    str(event.event_id),
+                    event.received_at,
+                    next_check_at,
+                    str(rule_id),
+                    self.scope,
+                    self._group_values(group_key),
+                    expected_version,
+                ),
+            )
+        if cursor.rowcount != 1:
+            raise RuntimeError("checkpoint version changed during evaluation")
+
     def commit_result(
         self,
         *,
@@ -441,41 +641,10 @@ class PostgresCorrelationStore:
         evaluation: WindowEvaluation,
     ) -> None:
         self._require_owner()
-        if len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
-            raise RuntimeError("checkpoint observation budget exceeded; history policy required")
-        episode_history(
-            checkpoint.observations,
-            checkpoint.episode_boundary,
-            baseline_pruned=checkpoint.boundary_baseline_pruned,
-        )
         last_transition = checkpoint.last_transition_at
         next_check_at = (
             last_transition + timedelta(seconds=LINK_FLAP_QUIET_SECONDS) if last_transition is not None else None
         )
-        payload = {
-            "history_complete": True,
-            "last_transition_at": last_transition.isoformat() if last_transition is not None else None,
-            "boundary_baseline_pruned": checkpoint.boundary_baseline_pruned,
-            "episode_boundary": (
-                {
-                    "effective_at": checkpoint.episode_boundary.isoformat(),
-                    "history_version": checkpoint.episode_history_version,
-                }
-                if checkpoint.episode_boundary is not None
-                else None
-            ),
-            "observations": [
-                {
-                    "event_id": str(item.event_id),
-                    "event_time": item.event_time.isoformat(),
-                    "interface_state": item.interface_state,
-                    "received_at": item.received_at.isoformat() if item.received_at is not None else None,
-                }
-                for item in checkpoint.observations
-            ],
-        }
-        if any(item["received_at"] is None for item in payload["observations"]):
-            raise ValueError("checkpoint observations require received_at locators")
         with self.connection:
             with self.connection.cursor() as cursor:
                 rule_id = self._rule_id(cursor, group_key)
@@ -495,44 +664,7 @@ class PostgresCorrelationStore:
                     or receipt.get("owner_instance_id") != self.owner_instance_id
                 ):
                     raise RuntimeError("work receipt does not match the result")
-                if expected_version == 0:
-                    cursor.execute(
-                        """INSERT INTO rule_group_states
-                           (rule_id,correlation_scope,group_values,state_schema_version,state_payload,
-                           checkpoint_version,last_event_id,last_event_received_at,next_check_at)
-                           VALUES (%s,%s,%s::jsonb,1,%s::jsonb,1,%s,%s,%s)
-                           ON CONFLICT DO NOTHING""",
-                        (
-                            str(rule_id),
-                            self.scope,
-                            self._group_values(group_key),
-                            json.dumps(payload),
-                            str(event.event_id),
-                            event.received_at,
-                            next_check_at,
-                        ),
-                    )
-                else:
-                    cursor.execute(
-                        """UPDATE rule_group_states SET state_payload=%s::jsonb,
-                           checkpoint_version=%s,last_event_id=%s,last_event_received_at=%s,
-                           next_check_at=%s,
-                           updated_at=now() WHERE rule_id=%s AND correlation_scope=%s
-                           AND group_values=%s::jsonb AND checkpoint_version=%s""",
-                        (
-                            json.dumps(payload),
-                            checkpoint.version,
-                            str(event.event_id),
-                            event.received_at,
-                            next_check_at,
-                            str(rule_id),
-                            self.scope,
-                            self._group_values(group_key),
-                            expected_version,
-                        ),
-                    )
-                if cursor.rowcount != 1:
-                    raise RuntimeError("checkpoint version changed during evaluation")
+                self._write_checkpoint(cursor, group_key, expected_version, event, checkpoint, next_check_at)
                 if evaluation.threshold_met:
                     self._commit_alert(cursor, group_key, event, checkpoint, evaluation)
                 details = {
@@ -558,8 +690,16 @@ class PostgresCorrelationStore:
                 if cursor.rowcount != 1:
                     raise RuntimeError("work receipt disappeared during commit")
 
-    def recover_due_alerts(self, decision: CutoffDecision, *, limit: int = 100) -> int:
-        """Resolve quiet groups only after verified source coverage passes their deadline."""
+    def recover_due_alerts(self, decision: CutoffDecision, *, limit: int = 100, touched=None) -> int:
+        if not decision.timer_allowed or decision.source_cutoff is None or decision.safe_since is None:
+            return 0
+        with self.connection:
+            with self.connection.cursor() as cursor:
+                return self._recover_due_alerts(cursor, decision, limit=limit, touched=touched)
+
+    def _recover_due_alerts(
+        self, cursor, decision: CutoffDecision, *, limit: int = 100, batch_id=None, touched=None
+    ) -> int:
         self._require_owner()
         cutoff = decision.source_cutoff
         if not decision.timer_allowed or cutoff is None or decision.safe_since is None:
@@ -567,109 +707,172 @@ class PostgresCorrelationStore:
         if type(limit) is not int or limit <= 0:
             raise ValueError("limit must be positive")
         resolved = 0
-        with self.connection:
-            with self.connection.cursor() as cursor:
-                cursor.execute(
-                    """SELECT details->'inflight' FROM pipeline_runtime_status
-                       WHERE component='correlation' AND correlation_scope=%s FOR UPDATE""",
-                    (self.scope,),
-                )
-                receipt = cursor.fetchone()
-                if receipt is None or receipt[0] is not None:
-                    return 0
-                cursor.execute(
-                    """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
-                              a.signal_status,a.workflow_status,a.event_count,a.last_seen
-                       FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
-                       JOIN alerts a ON a.rule_key=r.rule_key AND a.correlation_scope=s.correlation_scope
-                         AND a.group_values=s.group_values AND a.workflow_status<>'closed'
-                       WHERE s.correlation_scope=%s AND s.next_check_at<=%s
-                         AND a.signal_status='active'
-                       ORDER BY s.next_check_at LIMIT %s FOR UPDATE OF s,a""",
-                    (self.scope, cutoff, limit),
-                )
-                due = cursor.fetchall()
-                for (
-                    rule_id,
-                    group_values,
-                    deadline,
-                    payload,
-                    alert_id,
-                    version,
-                    signal,
-                    workflow,
-                    count,
-                    last_seen,
-                ) in due:
-                    effective_deadline = max(deadline, decision.safe_since + timedelta(seconds=LINK_FLAP_QUIET_SECONDS))
-                    if signal != "active" or effective_deadline > cutoff:
-                        continue
-                    observations = payload.get("observations") or []
-                    if not observations or payload.get("last_transition_at") is None:
-                        raise RuntimeError("quiet recovery requires a transition and final state")
-                    outcome = "flap_stopped_up" if observations[-1]["interface_state"] == "UP" else "flap_stopped_down"
-                    cursor.execute(
-                        """SELECT 1 FROM events e
-                           WHERE e.correlation_scope=%s
-                             AND (e.device_id IS NULL OR (e.device_id=%s AND (
-                               e.attributes->>'interface_name'=%s
-                               OR NULLIF(BTRIM(e.attributes->>'interface_name'),'') IS NULL
-                               OR jsonb_typeof(e.attributes->'interface_name') IS DISTINCT FROM 'string'
-                             )))
-                             AND e.event_type='interface_state_change'
-                             AND e.normalization_status IN ('success','partial')
-                             AND e.correlation_status='pending'
-                             AND (e.event_time<=%s OR e.event_time IS NULL) LIMIT 1""",
-                        (self.scope, group_values["device_id"], group_values["interface_name"], effective_deadline),
-                    )
-                    if cursor.fetchone() is not None:
-                        continue
-                    cursor.execute(
-                        """SELECT 1 FROM events e WHERE e.correlation_scope=%s
-                           AND e.correlation_details->'guard'->>'kind'='BLOCKED_FOR_QUIET'
-                           AND e.correlation_details->'guard'->>'released_at' IS NULL
-                           AND (e.correlation_details->'guard'->>'scope_kind'='scope'
-                             OR (e.correlation_details->'guard'->>'device_id'=%s AND
-                               (e.correlation_details->'guard'->>'scope_kind'='device'
-                                OR e.correlation_details->'guard'->>'interface_name'=%s)))
-                           LIMIT 1""",
-                        (self.scope, group_values["device_id"], group_values["interface_name"]),
-                    )
-                    if cursor.fetchone() is not None:
-                        continue
-                    before = {
-                        "signal_status": signal,
-                        "workflow_status": workflow,
-                        "event_count": count,
-                        "last_seen": last_seen.isoformat(),
-                    }
-                    after = dict(before, signal_status="recovered", outcome=outcome)
-                    cursor.execute(
-                        """UPDATE alerts SET signal_status='recovered'
-                           WHERE id=%s AND state_version=%s AND signal_status='active'
-                           RETURNING state_version""",
-                        (str(alert_id), version),
-                    )
-                    changed = cursor.fetchone()
-                    if changed is None:
-                        raise RuntimeError("alert changed while applying quiet timer")
-                    cursor.execute(
-                        """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
-                              decision_source,reason_code,before_state,after_state)
-                           VALUES (%s,%s,%s,'timer','LINK_FLAP_QUIET_PERIOD',%s::jsonb,%s::jsonb)""",
-                        (str(alert_id), changed[0], effective_deadline, json.dumps(before), json.dumps(after)),
-                    )
-                    payload["last_outcome"] = outcome
-                    payload["episode_boundary"] = {
-                        "effective_at": effective_deadline.isoformat(),
-                        "history_version": changed[0],
-                    }
-                    payload["boundary_baseline_pruned"] = False
-                    cursor.execute(
-                        """UPDATE rule_group_states SET next_check_at=NULL,state_payload=%s::jsonb,
-                           updated_at=now()
-                           WHERE rule_id=%s AND correlation_scope=%s AND group_values=%s::jsonb""",
-                        (json.dumps(payload), str(rule_id), self.scope, json.dumps(group_values)),
-                    )
-                    resolved += 1
+        cursor.execute(
+            "SELECT 1 FROM events WHERE correlation_scope=%s AND correlation_status='failed' LIMIT 1", (self.scope,)
+        )
+        if cursor.fetchone() is not None:
+            return 0
+        cursor.execute(
+            """SELECT details->'inflight' FROM pipeline_runtime_status
+               WHERE component='correlation' AND correlation_scope=%s FOR UPDATE""",
+            (self.scope,),
+        )
+        receipt = cursor.fetchone()
+        if receipt is None:
+            return 0
+        if receipt[0] is not None:
+            inflight = receipt[0]
+            if (
+                batch_id is None
+                or inflight.get("batch_id") != str(batch_id)
+                or inflight.get("owner_instance_id") != self.owner_instance_id
+            ):
+                return 0
+        cursor.execute(
+            """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
+                      a.signal_status,a.workflow_status,a.event_count,a.last_seen,
+                      r.rule_key,r.version,r.handler_revision,r.definition,s.checkpoint_version
+               FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
+               JOIN alerts a ON a.rule_key=r.rule_key AND a.correlation_scope=s.correlation_scope
+                 AND a.group_values=s.group_values AND a.workflow_status<>'closed'
+               WHERE s.correlation_scope=%s AND s.next_check_at<=%s
+                 AND a.signal_status='active'
+               ORDER BY s.next_check_at LIMIT %s FOR UPDATE OF s,a""",
+            (self.scope, cutoff, limit),
+        )
+        due = cursor.fetchall()
+        for (
+            rule_id,
+            group_values,
+            deadline,
+            payload,
+            alert_id,
+            version,
+            signal,
+            workflow,
+            count,
+            last_seen,
+            rule_key,
+            config_version,
+            handler_revision,
+            definition_payload,
+            checkpoint_version,
+        ) in due:
+            group = GroupKey(
+                rule_key,
+                canonical_rule_version(config_version),
+                handler_revision,
+                self.scope,
+                UUID(group_values["device_id"]),
+                group_values["interface_name"],
+            )
+            definition = LinkFlapDefinition.model_validate(definition_payload)
+            handler = LinkFlapHandler(
+                definition.parameters.window_seconds,
+                definition.parameters.min_transitions,
+                definition.recovery.quiet_seconds,
+                definition.parameters.interface_layer,
+            )
+            state = restore_checkpoint(group, payload, checkpoint_version)
+            context = EvaluationContext(
+                group,
+                cutoff,
+                datetime.now(timezone.utc),
+                timer_allowed=False,
+                safe_since=decision.safe_since,
+                signal_active=signal == "active",
+            )
+            facts = handler.on_time(state, context)
+            validate_result(handler.metadata, facts, state, context)
+            if facts.next_check_at is None or facts.next_check_at > cutoff:
+                continue
+            effective_deadline = facts.next_check_at
+            cursor.execute(
+                """SELECT 1 FROM events e
+                   WHERE e.correlation_scope=%s
+                     AND (e.device_id IS NULL OR (e.device_id=%s AND (
+                       e.attributes->>'interface_name'=%s
+                       OR NULLIF(BTRIM(e.attributes->>'interface_name'),'') IS NULL
+                       OR jsonb_typeof(e.attributes->'interface_name') IS DISTINCT FROM 'string'
+                     )))
+                     AND e.event_type='interface_state_change'
+                     AND e.normalization_status IN ('success','partial')
+                     AND e.correlation_status='pending'
+                     AND (e.event_time<=%s OR e.event_time IS NULL) LIMIT 1""",
+                (self.scope, group_values["device_id"], group_values["interface_name"], effective_deadline),
+            )
+            if cursor.fetchone() is not None:
+                continue
+            cursor.execute(
+                """SELECT 1 FROM events e CROSS JOIN LATERAL jsonb_array_elements(
+                       CASE WHEN jsonb_typeof(e.correlation_details->'guards')='array'
+                            THEN e.correlation_details->'guards'
+                            ELSE jsonb_build_array(e.correlation_details->'guard') END) g
+                   WHERE e.correlation_scope=%s AND g->>'kind'='BLOCKED_FOR_QUIET'
+                     AND g->>'released_at' IS NULL
+                     AND (g->>'rule_id' IS NULL OR g->>'rule_id'=%s)
+                     AND (g->>'scope_kind'='scope' OR (g->>'device_id'=%s AND
+                          (g->>'scope_kind'='device' OR g->>'interface_name'=%s))) LIMIT 1""",
+                (self.scope, str(rule_id), group_values["device_id"], group_values["interface_name"]),
+            )
+            if cursor.fetchone() is not None:
+                continue
+            before = {
+                "signal_status": signal,
+                "workflow_status": workflow,
+                "event_count": count,
+                "last_seen": last_seen.isoformat(),
+            }
+            safe_context = replace(context, timer_allowed=True)
+            facts = handler.on_time(state, safe_context)
+            validate_result(handler.metadata, facts, state, safe_context)
+            if facts.decision != "RECOVER":
+                continue
+            effective_deadline = facts.effective_at
+            outcome = facts.outcome
+            timer_evidence = [
+                {"event_id": str(item.event_id), "received_at": item.received_at.isoformat()}
+                for item in state.observations
+                if item.event_id in facts.evidence_ids
+            ]
+            after = dict(before, signal_status="recovered", outcome=outcome)
+            cursor.execute(
+                """UPDATE alerts SET signal_status='recovered'
+                   WHERE id=%s AND state_version=%s AND signal_status='active'
+                   RETURNING state_version""",
+                (str(alert_id), version),
+            )
+            changed = cursor.fetchone()
+            if changed is None:
+                raise RuntimeError("alert changed while applying quiet timer")
+            cursor.execute(
+                """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
+                      decision_source,reason_code,before_state,after_state,changed_event_locators)
+                   VALUES (%s,%s,%s,'timer',%s,%s::jsonb,%s::jsonb,%s::jsonb)""",
+                (
+                    str(alert_id),
+                    changed[0],
+                    effective_deadline,
+                    facts.reason_code,
+                    json.dumps(before),
+                    json.dumps(after),
+                    json.dumps(timer_evidence),
+                ),
+            )
+            payload["last_outcome"] = outcome
+            payload["episode_boundary"] = {
+                "effective_at": effective_deadline.isoformat(),
+                "history_version": changed[0],
+            }
+            payload["boundary_baseline_pruned"] = facts.new_state.boundary_baseline_pruned
+            cursor.execute(
+                """UPDATE rule_group_states SET next_check_at=NULL,state_payload=%s::jsonb,
+                   checkpoint_version=checkpoint_version+1,
+                   updated_at=now()
+                   WHERE rule_id=%s AND correlation_scope=%s AND group_values=%s::jsonb""",
+                (json.dumps(payload), str(rule_id), self.scope, json.dumps(group_values)),
+            )
+            if touched is not None:
+                touched.add(group)
+            resolved += 1
         return resolved
