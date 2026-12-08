@@ -131,7 +131,7 @@ Owner: BE2 (Phạm Tấn Thành); QA/TL nghiệm thu và kết nối DB runtime 
 ### Bổ sung review N42-16 ngày 30/11/2026
 
 FR-06/AC-07 -> ca bổ sung cục bộ **N42-16-DDL-RECOVERY-01** (không thay mã TC-DB chính thức):
-`tests/test_database_recovery.py` gọi `tools/verify_n42_16_recovery.py` trên container TimescaleDB riêng, không dùng volume hoặc container `n42-db`.
+Lần kiểm chứng N42-16 lịch sử chạy runner trên container TimescaleDB riêng, không dùng volume hoặc container `n42-db`; runner không còn thuộc bộ test Storage v2 hiện hành.
 Gây lỗi unique index thiếu `event_timestamp` sau khi đã tạo hypertable/chỉ mục; psql thoát 3, schema còn dở dang.
 Áp lại DDL gốc, đối chiếu ba bảng, tám index tường minh, khóa chính, không có job retention/compression;
 áp lại lần hai cho public schema giống hệt, kiểm tra negative constraints và locator theo cặp khóa.
@@ -142,7 +142,7 @@ Run 30/11/2026: PASS, PostgreSQL 16.15 / TimescaleDB 2.31.0; bộ test gồm 12 
 ### Toàn vẹn dữ liệu N42-16 theo review tiếp theo, 30/11/2026
 
 FR-06/AC-07 → `N42-16-DB-INTEGRITY-01/02` (bổ sung TC-DB-002/003/004): lưu log thiếu PRI với facility/severity NULL và raw_payload nguyên trạng; miền số giữ nguyên. FK `(alert_id, event_timestamp)` đến `events(id, event_timestamp)` từ chối liên kết mồ côi, sai timestamp và bảo vệ bản tin đang làm bằng chứng; cascade từ alerts vẫn giữ.
-`docker/fix-n42-16-integrity.sql` nâng cấp DB sau rename trong transaction, không tự xóa orphan. Runner kiểm chứng cả bootstrap mới, nâng cấp schema cũ, lỗi FK/rollback và idempotence; [evidence thực](evidence/N42-16/recovery-20261130/README.md) có version, SHA nền và hash script. QA/TL sign-off chờ review. Model/parser nullable xuyên module chưa nằm trong kết quả kiểm thử SQL này.
+Script integrity từng nâng cấp DB N42-16 sau khi đổi tên bảng trong một transaction. [Evidence lịch sử](evidence/N42-16/recovery-20261130/README.md) ghi phiên bản, SHA nền và hash script. Schema hiện hành là Storage v2.
 
 ### Đổi tên bảng N42-16 ngày 30/11/2026
 

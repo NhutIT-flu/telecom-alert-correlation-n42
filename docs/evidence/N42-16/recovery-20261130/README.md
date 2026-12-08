@@ -1,5 +1,7 @@
 # N42-16: bằng chứng lỗi DDL và khôi phục
 
+> Bằng chứng lịch sử của schema N42-16. Lệnh chạy và đường dẫn dưới đây là bản chụp của lần thử năm 2026. Các script SQL N42-16 đã được gỡ khỏi cây mã hiện hành.
+
 Run thành công mới nhất: 30/11/2026 09:53:12..09:53:27 UTC (16:53 giờ Việt Nam).
 Code nền thực: `51660d4119f735eb06d8953c8446247bdd6517aa`; sửa toàn vẹn dữ liệu và script nâng cấp là working tree chưa commit.
 Không ghi SHA nền thành commit chứa bản sửa. `result.json` ghi working tree, SHA-256 DDL và runner thực sự đã chạy.
@@ -37,9 +39,9 @@ Môi trường thực: PostgreSQL **16.15**, TimescaleDB **2.31.0**, image diges
 
 Giới hạn: reapply chỉ chứng minh phục hồi bootstrap với lỗi được tiêm nêu trên, không tự sửa schema có cột/constraint sai sẵn. Script integrity chỉ nâng cấp hai ràng buộc được nêu, có kiểm thử rollback khi lỗi; đây không phải backup restore production. Khi entrypoint lỗi trên volume dở dang, chỉ restart container không đảm bảo chạy lại init scripts: cần chủ động áp lại script như ca này. Không chạy `docker compose down -v` trên stack dùng chung.
 
-DB đang có dữ liệu: dừng writer/sao lưu, chạy rename nếu cần, rồi `psql -X -v ON_ERROR_STOP=1 -f docker/fix-n42-16-integrity.sql`. Nếu gặp orphan, dùng truy vấn chẩn đoán tại thiết kế mục 5.4, chuyển owner quyết định xử lý dữ liệu rồi chạy lại. Không dùng bootstrap để nâng cấp DB cũ.
+Tại thời điểm kiểm chứng N42-16, quy trình cũ yêu cầu dừng writer, sao lưu, đổi tên bảng rồi sửa toàn vẹn. Database lab Storage v2 hiện được tạo mới bằng bootstrap.
 
-## Chạy lại
+## Lệnh chạy lịch sử (không áp dụng cho Storage v2)
 
 ```powershell
 python tools/verify_n42_16_recovery.py --output reports/n42-16-recovery
