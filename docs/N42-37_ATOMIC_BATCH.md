@@ -64,10 +64,10 @@ transaction for compatibility.
 
 Current storage application supports the LinkFlap handler family. T058 adds the
 shared [lifecycle writer](N42-37_QA_HANDOFF.md#vòng-đời-alert-t058) and an internal
-boundary for authorized CLOSE. History reconciliation (T059), complete revision
+boundary for authorized CLOSE. T059 adds bounded LinkFlap replay and reconciliation.
+Incomplete history keeps its guard and pending input. Complete revision
 activation/migration (T060), upstream coverage integration (T061), metrics and
-load acceptance (T062), and the Cisco parser corpus remain open. Deferred history
-keeps its guard and pending input; it is not accepted as a completed replay.
+load acceptance (T062), and the Cisco parser corpus remain open.
 
 No DDL migration is added. Checkpoint storage v1 remains readable. Older inflight
 receipt versions are rejected explicitly for controlled recovery, rather than

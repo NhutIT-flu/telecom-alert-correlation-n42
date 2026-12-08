@@ -4,7 +4,7 @@ import hashlib
 import json
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from app.models.correlation_batch import (
@@ -24,7 +24,7 @@ from app.services.correlation_input import classify_rule_input
 from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.rule_dispatcher import RuleCandidate, RuleDispatcher
 from app.services.rule_registry import RegistrySnapshot
-from app.services.sliding_window import _require_utc, canonical_rule_version
+from app.services.sliding_window import AmbiguousOrdering, _require_utc, canonical_rule_version
 from app.store.correlation_batch import PostgresBatchStore
 
 
@@ -210,7 +210,7 @@ class BatchExecutor:
                 RuleCandidate(snapshot.by_id(UUID(item["rule_id"])), item["allow_new_group"])
                 for item in entry["candidates"]
             )
-            dispositions, guards = [], []
+            dispositions, guards, rebuilt = [], [], []
             for candidate in candidates:
                 if should_abort():
                     raise BatchShutdown("shutdown grace expired")
@@ -247,20 +247,28 @@ class BatchExecutor:
                     if state != Checkpoint(0, (), True):
                         raise ValueError("invalid initial checkpoint")
                     state = rule.handler.initialize(context)
-                if state.episode_boundary is not None and event.event_time <= state.episode_boundary:
-                    raise BatchDeferred(event, rule.rule_id, group, "LATE_EPISODE_BOUNDARY")
-                if state.observations and state.observations[-1].event_time > event.event_time:
-                    if (
-                        state.episode_boundary is not None
-                        or transaction.has_alert_history(group)
-                        or event.event_time
-                        < state.observations[-1].event_time - timedelta(seconds=rule.handler.window_seconds)
-                        or event.event_time < state.observations[0].event_time
-                    ):
-                        raise BatchDeferred(event, rule.rule_id, group, "LATE_HISTORY_OR_ALERT")
-                    context = replace(context, mode="rebuild")
-                facts = rule.handler.on_event(event.model_copy(deep=True), state, context)
+                try:
+                    facts = rule.handler.on_event(event.model_copy(deep=True), state, context)
+                except AmbiguousOrdering:
+                    raise BatchDeferred(event, rule.rule_id, group, "HISTORY_ORDERING_AMBIGUOUS") from None
                 validate_result(rule.handler.metadata, facts, state, context)
+                if facts.evaluation_status == "NEEDS_HISTORY":
+                    rebuilt.append(
+                        transaction.reconcile(
+                            candidate,
+                            event,
+                            group,
+                            state,
+                            context,
+                            facts,
+                            timer_decision,
+                            receipt["clock_verified"],
+                        )
+                    )
+                    # A diagnostic-only evaluation must not become applied history.
+                    if rebuilt[-1]["status"] in ("OUT_OF_HORIZON", "CLOSED_CONFLICT"):
+                        dispositions[-1].update(kind="NOT_APPLICABLE", reason_code=rebuilt[-1]["reason_code"])
+                    continue
                 if facts.evaluation_status != "READY":
                     raise BatchDeferred(event, rule.rule_id, group, facts.reason_code)
                 transaction.apply(candidate, event, group, state, facts)
@@ -272,7 +280,9 @@ class BatchExecutor:
                 if not snapshot.subscribed(event.event_type)
                 else "NO_ACTIVE_REVISION_FOR_GROUP"
             )
-            transaction.finish_event(event, existing, candidates, dispositions, guards, no_candidate_reason)
+            transaction.finish_event(
+                event, existing, candidates, dispositions, guards, no_candidate_reason, rebuilt=rebuilt
+            )
 
     @staticmethod
     def transient(error):

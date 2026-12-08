@@ -1,7 +1,9 @@
 """Immutable LinkFlap evaluator. State is per group, never on the handler."""
 
+from collections import deque
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import ClassVar
 
 from pydantic import TypeAdapter
 
@@ -11,6 +13,7 @@ from app.models.rule_config import LinkFlapDefinition
 from app.services.handler_contract import (
     EvaluationContext,
     EvictionDecision,
+    HistoryContext,
     HandlerMetadata,
     HistoryPolicy,
     HistoryRequest,
@@ -19,6 +22,7 @@ from app.services.handler_contract import (
     SafeHandlerDefaults,
 )
 from app.services.sliding_window import (
+    AmbiguousOrdering,
     GroupKey,
     HistoryIncomplete,
     Observation,
@@ -26,8 +30,19 @@ from app.services.sliding_window import (
     evaluate_link_flap_window,
     rebuild_affected_endpoints,
 )
+from app.services.source_scheduler import deadline_precedes_event
 
 STATE_SCHEMA = TypeAdapter(Checkpoint)
+
+
+@dataclass(frozen=True)
+class LinkFlapReplay:
+    evaluation_status: ClassVar[str] = "READY"
+    state: Checkpoint
+    first_positive: Observation | None
+    last_positive: Observation | None
+    evidence: tuple[Observation, ...]
+    next_check_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -202,6 +217,77 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             evidence_ids=affected[-1].evaluation.transition_event_ids,
             reason_code="LATE_UNPUBLISHED_REBUILT",
             next_check_at=last_transition + timedelta(seconds=self.quiet_seconds) if last_transition else None,
+        )
+
+    def replay_history(self, event, state, context, *, active_before_input=False):
+        """Rebuild from a bounded, proven baseline and visit all affected endpoints."""
+        history: HistoryContext = context.history
+        if history.completeness != "complete":
+            raise HistoryIncomplete(history.reason_code)
+        group = context.group_key
+        facts = ((history.baseline,) if history.baseline else ()) + history.observations
+        rebuilt = [
+            Observation(group, fact.event_id, fact.event_time, dict(fact.fields)["interface_state"], fact.received_at)
+            for fact in facts
+        ]
+        rebuilt.append(
+            Observation(group, event.event_id, event.event_time, event.fields["interface_state"], event.received_at)
+        )
+        if len({item.event_id for item in rebuilt}) != len(rebuilt):
+            raise AmbiguousOrdering("conflicting source event identities")
+        rebuilt.sort(key=lambda item: (item.event_time, item.event_id))
+        active, deadline = active_before_input, None
+        transitions, spans = deque(), []
+        first_positive = last_positive = None
+        original_transition = state.last_transition_at
+        last_transition = (
+            original_transition if original_transition and original_transition < rebuilt[0].event_time else None
+        )
+        previous = None
+        for index, item in enumerate(rebuilt):
+            if previous and item.event_time == previous.event_time and item.interface_state != previous.interface_state:
+                raise AmbiguousOrdering("conflicting source-time states")
+            if active and item.event_time >= event.event_time and deadline_precedes_event(deadline, item.event_time):
+                # A replay through this deadline needs historical coverage and
+                # a lifecycle boundary, not just the current upstream snapshot.
+                raise HistoryIncomplete("HISTORY_QUIET_BOUNDARY_UNPROVEN")
+            if (
+                previous
+                and item.interface_state != previous.interface_state
+                and (state.episode_boundary is None or item.event_time > state.episode_boundary)
+            ):
+                transitions.append(index)
+                last_transition = item.event_time
+                deadline = max(last_transition, context.safe_since) + timedelta(seconds=self.quiet_seconds)
+            previous = item
+            start = item.event_time - timedelta(seconds=self.window_seconds)
+            while transitions and rebuilt[transitions[0]].event_time <= start:
+                transitions.popleft()
+            if item.event_time >= event.event_time and len(transitions) >= self.min_transitions:
+                first_positive = first_positive or item
+                last_positive = item
+                active = True
+                span = (transitions[0] - 1, index)
+                if spans and span[0] <= spans[-1][1] + 1:
+                    spans[-1] = (spans[-1][0], span[1])
+                else:
+                    spans.append(span)
+        candidate = replace(
+            state,
+            observations=tuple(rebuilt),
+            last_transition_at=last_transition,
+            boundary_baseline_pruned=(
+                state.episode_boundary is not None and rebuilt[0].event_time > state.episode_boundary
+            ),
+        )
+        candidate = self.prune(candidate, replace(context, evaluation_time=rebuilt[-1].event_time)).new_state
+        self._check_state(candidate, context)
+        return LinkFlapReplay(
+            candidate,
+            first_positive,
+            last_positive,
+            tuple(rebuilt[index] for start, end in spans for index in range(start, end + 1)),
+            last_transition + timedelta(seconds=self.quiet_seconds) if last_transition else None,
         )
 
     def on_time(self, state: Checkpoint, context: EvaluationContext) -> RuleResult[Checkpoint]:

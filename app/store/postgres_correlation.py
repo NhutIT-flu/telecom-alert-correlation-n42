@@ -467,7 +467,9 @@ class PostgresCorrelationStore:
                 """SELECT id,received_at,event_time FROM events
                    WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
                      AND correlation_status='pending'
-                     AND correlation_details->'rebuild'->>'status' IS DISTINCT FROM 'BLOCKED_REBUILD'
+                     AND (correlation_details->'rebuild'->>'status' IS DISTINCT FROM 'BLOCKED_REBUILD'
+                          OR correlation_details->'rebuild'->>'reason_code' IN
+                             ('LATE_HISTORY_OR_ALERT','LATE_THRESHOLD_RECONCILIATION'))
                      AND (event_time<=%s OR event_time IS NULL)
                    ORDER BY event_time NULLS FIRST,received_at,id LIMIT %s""",
                 (self.scope, source_cutoff, limit),
@@ -631,7 +633,7 @@ class PostgresCorrelationStore:
                  AND a.correlation_scope=s.correlation_scope
                  AND a.group_values=s.group_values AND a.workflow_status<>'closed'
                WHERE s.correlation_scope=%s AND s.next_check_at<=%s
-                 AND a.signal_status='active'
+                 AND a.signal_status='active' AND NOT a.evidence_review_required
                ORDER BY s.next_check_at LIMIT %s FOR UPDATE OF s,a""",
             (self.scope, cutoff, limit),
         )

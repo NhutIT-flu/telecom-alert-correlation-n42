@@ -6,9 +6,12 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from app.models.correlation_batch import BatchFailed, fingerprint, input_guard
-from app.models.correlation_state import Checkpoint, restore_checkpoint
-from app.services.sliding_window import WindowEvaluation
+from app.models.correlation_batch import BatchDeferred, BatchFailed, fingerprint, input_guard
+from app.models.correlation_state import Checkpoint, checkpoint_payload, restore_checkpoint
+from app.services.correlation_history import load_link_history, resolve_history
+from app.services.handler_contract import HistoryContext
+from app.services.sliding_window import AmbiguousOrdering, HistoryIncomplete, WindowEvaluation
+from app.services.source_scheduler import strictly_before_event
 
 
 def pinned(receipt):
@@ -226,10 +229,30 @@ class PostgresBatchStore:
                 self.assert_owner(cursor)
                 self._match(self._read_receipt(cursor, True), receipt)
                 guard = input_guard(deferred.event, deferred.rule_id, deferred.reason_code)
+                cursor.execute(
+                    """SELECT correlation_details FROM events WHERE id=%s AND received_at=%s
+                       AND correlation_scope=%s AND correlation_status='pending' FOR UPDATE""",
+                    (str(deferred.event.event_id), deferred.event.received_at, self.store.scope),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise BatchFailed("deferred input locator changed")
+                previous = row[0]
+                guards = previous.get("guards", [previous["guard"]] if previous.get("guard") else [])
+                others = [item for item in guards if item.get("rule_id") != guard["rule_id"] or item.get("released_at")]
+                rank = {"scope": 3, "source": 2, "device": 1, "group": 0}
                 details = {
-                    "rebuild": {"status": "BLOCKED_REBUILD", "reason_code": deferred.reason_code},
-                    "guard": guard,
-                    "guards": [guard],
+                    "rebuild": {
+                        "status": "BLOCKED_REBUILD",
+                        "completeness": "incomplete",
+                        "reason_code": deferred.reason_code,
+                        "detected_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                    "guard": max(
+                        others + [guard],
+                        key=lambda item: (not item.get("released_at"), rank.get(item.get("scope_kind"), 3)),
+                    ),
+                    "guards": others + [guard],
                     "rule_dispositions": [
                         {"rule_id": str(deferred.rule_id), "kind": "DEFER", "reason_code": deferred.reason_code}
                     ],
@@ -378,33 +401,258 @@ class BatchTransaction:
         row = self.cursor.fetchone()
         return restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
 
-    def has_alert_history(self, group):
-        self.cursor.execute(
-            """SELECT 1 FROM alerts WHERE rule_key=%s AND correlation_scope=%s AND group_values=%s::jsonb LIMIT 1""",
-            (group.rule_key, self.store.scope, self.store._group_values(group)),
-        )
-        return self.cursor.fetchone() is not None
-
     def blocked_history(self, rule_id, event):
         self.cursor.execute(
             """SELECT 1 FROM events WHERE correlation_scope=%s AND correlation_status='pending'
             AND correlation_details->'rebuild'->>'status'='BLOCKED_REBUILD'
             AND correlation_details->'guard'->>'rule_id'=%s
-            AND device_id=%s AND attributes->>'interface_name'=%s LIMIT 1""",
-            (self.store.scope, str(rule_id), str(event.device_id), event.fields.get("interface_name")),
+            AND device_id=%s AND attributes->>'interface_name'=%s
+            AND (id,received_at)<>(%s,%s) LIMIT 1""",
+            (
+                self.store.scope,
+                str(rule_id),
+                str(event.device_id),
+                event.fields.get("interface_name"),
+                str(event.event_id),
+                event.received_at,
+            ),
         )
         return self.cursor.fetchone() is not None
 
     def recover_before(self, event_time, decision):
-        if event_time is None or not decision.timer_allowed:
-            return
-        cutoff = min(decision.source_cutoff, event_time - timedelta(microseconds=1))
-        self.store._recover_due_alerts(
-            self.cursor,
-            replace(decision, source_cutoff=cutoff),
-            batch_id=self.receipt["batch_id"],
-            touched=self.touched,
+        scheduled = strictly_before_event(event_time, decision)
+        if scheduled:
+            self.store._recover_due_alerts(
+                self.cursor,
+                scheduled,
+                batch_id=self.receipt["batch_id"],
+                touched=self.touched,
+            )
+
+    def reconcile(self, candidate, event, group, state, context, pending, cutoff, clock_verified):
+        rule = candidate.rule
+        policy = rule.handler.metadata.history_policy
+        cursor = self.cursor
+        lifecycle = self.store.lifecycle
+        group_values = self.store._group_values(group)
+
+        def diagnostic(status, reason, effective_at=None):
+            return {
+                "rule_id": str(rule.rule_id),
+                "status": status,
+                "reason_code": reason,
+                "effective_at": effective_at.isoformat() if effective_at else None,
+            }
+
+        def defer(reason):
+            raise BatchDeferred(event, rule.rule_id, group, reason)
+
+        cursor.execute(
+            """SELECT id FROM alerts WHERE rule_key=%s AND correlation_scope=%s AND group_values=%s::jsonb
+               AND workflow_status<>'closed' FOR UPDATE""",
+            (group.rule_key, self.store.scope, group_values),
         )
+        owner = cursor.fetchone()
+        alert_id = owner[0] if owner else None
+        alert = lifecycle.lock(cursor, alert_id) if owner else None
+        if (alert and alert.rule_version != rule.version) or (not alert and not candidate.allow_new_group):
+            defer("HISTORY_REVISION_OWNER_CHANGED")
+        cursor.execute(
+            """SELECT 1 FROM alerts a JOIN alert_state_history h ON h.alert_id=a.id
+               WHERE a.rule_key=%s AND a.correlation_scope=%s AND a.group_values=%s::jsonb
+                 AND a.workflow_status='closed' AND h.effective_at>=%s
+                 AND h.decision_source IS NOT NULL LIMIT 1""",
+            (group.rule_key, self.store.scope, group_values, event.event_time),
+        )
+        if cursor.fetchone():
+            if alert:
+                defer("HISTORY_CLOSED_CONFLICT_WITH_OPEN_EPISODE")
+            self.touched.add(group)
+            return diagnostic("CLOSED_CONFLICT", "LATE_CONFLICT_CLOSED", event.event_time)
+        boundary = state.episode_boundary
+        revisiting_recovery = boundary is not None and event.event_time <= boundary
+        replay_state = state
+        if revisiting_recovery:
+            if (
+                not alert
+                or alert.signal != "recovered"
+                or event.event_time <= alert.last_seen
+                or state.observations[-1].event_time > boundary
+            ):
+                defer("HISTORY_PUBLISHED_RECOVERY_UNPROVEN")
+            cursor.execute(
+                """SELECT state_version,effective_at FROM alert_state_history
+                   WHERE alert_id=%s AND decision_source='timer' AND after_state->>'signal_status'='recovered'
+                   ORDER BY state_version DESC LIMIT 2""",
+                (alert_id,),
+            )
+            boundaries = cursor.fetchall()
+            if not boundaries or boundaries[0] != (state.episode_history_version, boundary):
+                defer("HISTORY_PUBLISHED_RECOVERY_UNPROVEN")
+            if len(boundaries) == 2:
+                # A superseded historical boundary must be reconstructed with
+                # its audit and coverage, rather than assumed as the baseline.
+                defer("HISTORY_PRIOR_RECOVERY_UNPROVEN")
+            replay_state = replace(
+                state, episode_boundary=None, episode_history_version=None, boundary_baseline_pruned=False
+            )
+        live_start = cutoff.source_cutoff - timedelta(seconds=policy.horizon_seconds)
+        if event.event_time < live_start and any(
+            event.event_time < item.event_time <= live_start - timedelta(seconds=policy.lookback_seconds)
+            for item in state.observations
+        ):
+            self.touched.add(group)
+            return diagnostic("OUT_OF_HORIZON", "LATE_OUT_OF_HORIZON", event.event_time)
+        if cutoff.safe_since is None or event.event_time < cutoff.safe_since:
+            defer("HISTORY_COVERAGE_UNPROVEN")
+        cursor.execute(
+            """SELECT 1 FROM events e CROSS JOIN LATERAL jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(e.correlation_details->'guards')='array'
+                      THEN e.correlation_details->'guards' ELSE jsonb_build_array(e.correlation_details->'guard') END
+               ) g
+               WHERE e.correlation_scope=%s AND (e.id,e.received_at)<>(%s,%s)
+                 AND g->>'kind'='BLOCKED_FOR_QUIET' AND g->>'released_at' IS NULL
+                 AND (g->>'rule_id' IS NULL OR g->>'rule_id'=%s)
+                 AND (e.event_time IS NULL OR e.event_time<=%s)
+                 AND (g->>'scope_kind' IN ('scope','source') OR (g->>'device_id'=%s AND
+                      (g->>'scope_kind'='device' OR g->>'interface_name'=%s))) LIMIT 1""",
+            (
+                self.store.scope,
+                str(event.event_id),
+                event.received_at,
+                str(rule.rule_id),
+                pending.history_request.end,
+                str(group.device_id),
+                group.interface_name,
+            ),
+        )
+        if cursor.fetchone():
+            defer("HISTORY_UNRESOLVED_INPUT_GUARD")
+        previously_supported, affected_at = set(), set()
+        current_episode_supported = False
+        if alert:
+            cursor.execute(
+                """SELECT h.effective_at,loc.item FROM alert_state_history h
+                   LEFT JOIN LATERAL jsonb_array_elements(h.changed_event_locators) WITH ORDINALITY
+                     AS loc(item,position) ON true
+                   WHERE h.alert_id=%s AND h.reason_code IN ('LINK_FLAP_ACTIVATED','LINK_FLAP_REACTIVATED',
+                      'LINK_FLAP_EXTENDED','LATE_LINK_FLAP_DETECTED','LATE_LINK_FLAP_EVIDENCE')
+                   ORDER BY h.state_version,loc.position LIMIT %s""",
+                (alert_id, policy.max_observations + 1),
+            )
+            history = cursor.fetchall()
+            if len(history) > policy.max_observations:
+                defer("HISTORY_AUDIT_LIMIT")
+            for at, item in history:
+                if at >= event.event_time:
+                    affected_at.add(at)
+                else:
+                    current_episode_supported |= state.episode_boundary is None or at > state.episode_boundary
+                    if item:
+                        key = (item["event_id"], datetime.fromisoformat(item["received_at"]))
+                        if item.get("evidence_active", True):
+                            previously_supported.add(key)
+                        else:
+                            previously_supported.discard(key)
+                if len(previously_supported) > policy.max_observations:
+                    defer("HISTORY_AUDIT_LIMIT")
+
+        try:
+            result = resolve_history(
+                pending,
+                lambda history: rule.handler.replay_history(
+                    event,
+                    replay_state,
+                    replace(context, history=history, mode="rebuild", safe_since=cutoff.safe_since),
+                    active_before_input=bool(
+                        revisiting_recovery or (alert and alert.signal == "active" and current_episode_supported)
+                    ),
+                ),
+                lambda request: load_link_history(
+                    cursor, rule, group, replay_state, event, request, cutoff, clock_verified
+                ),
+                policy,
+            )
+        except AmbiguousOrdering:
+            defer("HISTORY_ORDERING_AMBIGUOUS")
+        except HistoryIncomplete as error:
+            defer(str(error) if str(error) == "HISTORY_QUIET_BOUNDARY_UNPROVEN" else "HISTORY_BASELINE_UNPROVEN")
+        if isinstance(result, HistoryContext):
+            defer(result.reason_code)
+        checkpoint = replace(result.state, version=state.version + 1)
+        if len(checkpoint.observations) > 10_000 or len(json.dumps(checkpoint_payload(checkpoint)).encode()) > 262_144:
+            defer("HISTORY_CHECKPOINT_LIMIT")
+
+        status, reason = "REBUILT", "LATE_HISTORY_REBUILT"
+        effective_at = event.event_time
+        if revisiting_recovery:
+            # A real transition inside the committed quiet interval disproves
+            # that boundary even if its original upstream proof is unavailable.
+            if result.next_check_at is None or result.next_check_at <= boundary:
+                defer("HISTORY_PUBLISHED_RECOVERY_UNPROVEN")
+            lifecycle.revoke_recovery(
+                cursor,
+                alert_id,
+                alert,
+                boundary=boundary,
+                evidence={"event_id": str(event.event_id), "received_at": event.received_at.isoformat()},
+            )
+            alert = lifecycle.lock(cursor, alert_id)
+            effective_at = boundary
+            status, reason = "CORRECTED", "LATE_LINK_FLAP_RECOVERY_REVOKED"
+        if result.first_positive and (not alert or alert.signal == "recovered"):
+            effective_at = result.first_positive.event_time
+            lifecycle.activate_evidence(
+                cursor,
+                group,
+                group_values,
+                result.evidence,
+                effective_at,
+                result.last_positive.event_time,
+                late=True,
+            )
+            status, reason = "DETECTED", "LATE_LINK_FLAP_DETECTED"
+        elif alert and alert.signal == "active":
+            cursor.execute(
+                """SELECT event_id,event_received_at FROM alert_events WHERE alert_id=%s AND evidence_active
+                   LIMIT %s""",
+                (alert_id, policy.max_observations + 1),
+            )
+            rows = cursor.fetchall()
+            if len(rows) > policy.max_observations:
+                defer("HISTORY_EVIDENCE_LIMIT")
+            active = {(str(event_id), stamp) for event_id, stamp in rows}
+            supported = {(str(item.event_id), item.received_at) for item in result.evidence}
+            invalidated = active - previously_supported - supported
+            additions = supported - active
+            confirmed = result.first_positive is not None
+            require_review = bool(affected_at and not (confirmed or current_episode_supported))
+            if (
+                invalidated
+                or additions
+                or (alert.review_required and confirmed)
+                or (require_review and not alert.review_required)
+            ):
+                times = affected_at | ({result.first_positive.event_time} if confirmed else set())
+                effective_at = min(times, default=event.event_time)
+                lifecycle.correct(
+                    cursor,
+                    alert_id,
+                    rule_key=group.rule_key,
+                    rule_version=rule.version,
+                    group_values=alert.group_values,
+                    expected_version=alert.version,
+                    invalidated=invalidated,
+                    added=additions,
+                    confirmed=confirmed,
+                    require_review=require_review,
+                    effective_at=effective_at,
+                    reason="LATE_LINK_FLAP_EVIDENCE",
+                )
+                status, reason = "CORRECTED", "LATE_LINK_FLAP_EVIDENCE"
+        self.store._write_checkpoint(cursor, group, state.version, event, checkpoint, result.next_check_at)
+        self.touched.add(group)
+        return diagnostic(status, reason, effective_at)
 
     def apply(self, candidate, event, group, original, facts):
         checkpoint = replace(facts.new_state, version=original.version + 1)
@@ -426,11 +674,23 @@ class BatchTransaction:
             raise ValueError("event result requires an unsupported lifecycle adapter")
         self.touched.add(group)
 
-    def finish_event(self, event, existing, candidates, dispositions, guards, no_candidate_reason=None):
+    def finish_event(self, event, existing, candidates, dispositions, guards, no_candidate_reason=None, *, rebuilt=()):
         old_guards = existing.get("guards", [existing["guard"]] if isinstance(existing.get("guard"), dict) else [])
         if not isinstance(old_guards, list):
             raise ValueError("invalid durable guard schema")
-        merged = old_guards.copy()
+        evaluated = {item["rule_id"] for item in rebuilt}
+        merged = [
+            (
+                dict(guard, released_at=datetime.now(timezone.utc).isoformat())
+                if (
+                    guard.get("rule_id") in evaluated
+                    and not guard.get("released_at")
+                    and existing.get("rebuild", {}).get("reason_code") == guard.get("reason_code")
+                )
+                else guard
+            )
+            for guard in old_guards
+        ]
         for guard in guards:
             if guard not in merged:
                 merged.append(guard)
@@ -443,7 +703,12 @@ class BatchTransaction:
         }
         if merged:
             rank = {"scope": 3, "source": 2, "device": 1, "group": 0}
-            details["guard"] = max(merged, key=lambda guard: rank.get(guard.get("scope_kind"), 3))
+            details["guard"] = max(
+                merged, key=lambda guard: (not guard.get("released_at"), rank.get(guard.get("scope_kind"), 3))
+            )
+        if rebuilt:
+            details["reconciliations"] = rebuilt
+            details["rebuild"] = {"status": "EVALUATED", "detected_at": datetime.now(timezone.utc).isoformat()}
         if not candidates:
             details["input_result"] = {
                 "kind": "NOT_APPLICABLE",

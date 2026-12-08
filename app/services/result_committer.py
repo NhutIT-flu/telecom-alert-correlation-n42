@@ -91,6 +91,9 @@ class ResultCommitter:
             if item.event_id == evaluation.transition_event_ids[0]
         )
         evidence = checkpoint.observations[max(0, first_transition - 1) :]
+        self.activate_evidence(cursor, group_key, group_values, evidence, event.event_time, event.event_time)
+
+    def activate_evidence(self, cursor, group_key, group_values, evidence, effective_at, last_seen, *, late=False):
         locators = [{"event_id": str(item.event_id), "received_at": item.received_at.isoformat()} for item in evidence]
         cursor.execute(
             """SELECT a.id,a.state_version,a.event_count,a.last_seen,a.signal_status,
@@ -125,7 +128,7 @@ class ResultCommitter:
                     device[0],
                     revision[0],
                     evidence[0].event_time,
-                    event.event_time,
+                    last_seen,
                     len(evidence),
                 ),
             )
@@ -159,11 +162,11 @@ class ResultCommitter:
                 """UPDATE alerts SET event_count=event_count+%s,last_seen=GREATEST(last_seen,%s),
                       signal_status='active'
                    WHERE id=%s AND state_version=%s RETURNING state_version,event_count,last_seen""",
-                (len(added), event.event_time, str(alert_id), old_version),
+                (len(added), last_seen, str(alert_id), old_version),
             )
             version, count, last_seen = cursor.fetchone()
         else:
-            count, last_seen = len(evidence), event.event_time
+            count = len(evidence)
         after_state = {
             "signal_status": "active",
             "workflow_status": "new" if existing is None else workflow,
@@ -175,7 +178,15 @@ class ResultCommitter:
         if existing is not None:
             reason = "LINK_FLAP_REACTIVATED" if signal == "recovered" else "LINK_FLAP_EXTENDED"
         self.record(
-            cursor, alert_id, version, event.event_time, reason, before_state, after_state, added, source="syslog"
+            cursor,
+            alert_id,
+            version,
+            effective_at,
+            "LATE_LINK_FLAP_DETECTED" if late else reason,
+            before_state,
+            after_state,
+            added,
+            source="correction" if late else "syslog",
         )
 
     def recover(self, cursor, alert_id, snapshot, *, effective_at, reason, outcome, evidence, source="timer"):
@@ -206,6 +217,31 @@ class ResultCommitter:
 
     def acknowledge(self, alert_id, *, actor, authorize):
         return self._operator_change(alert_id, "ACK", actor, authorize)
+
+    def revoke_recovery(self, cursor, alert_id, snapshot, *, boundary, evidence):
+        """Correct a proven invalid quiet boundary without losing operator state."""
+        _require_utc(boundary)
+        cursor.execute(
+            """UPDATE alerts SET signal_status='active' WHERE id=%s AND correlation_scope=%s
+               AND state_version=%s AND signal_status='recovered' AND workflow_status<>'closed'
+               RETURNING state_version""",
+            (str(alert_id), self.scope, snapshot.version),
+        )
+        changed = cursor.fetchone()
+        if changed is None:
+            raise RuntimeError("alert changed before recovery correction")
+        before = dict(snapshot.state(), episode_boundary=boundary.isoformat())
+        return self.record(
+            cursor,
+            alert_id,
+            changed[0],
+            boundary,
+            "LATE_LINK_FLAP_RECOVERY_REVOKED",
+            before,
+            dict(before, signal_status="active", episode_boundary=None),
+            [evidence],
+            source="correction",
+        )
 
     def close(self, alert_id, *, actor, authorize, expected_version):
         if type(expected_version) is not int or expected_version < 1:
@@ -273,10 +309,13 @@ class ResultCommitter:
         invalidated,
         effective_at,
         reason,
+        added=(),
+        confirmed=False,
+        require_review=False,
     ):
         """Apply already-validated recomputation facts within the engine transaction."""
         _require_utc(effective_at)
-        if not reason.strip() or len(reason) > 100 or not invalidated:
+        if not reason.strip() or len(reason) > 100 or not (invalidated or added or confirmed or require_review):
             raise ValueError("correction requires a bounded reason and evidence locators")
         alert = self.lock(cursor, alert_id)
         if alert.workflow == "closed" or (alert.rule_key, alert.rule_version, alert.group_values) != (
@@ -286,27 +325,45 @@ class ResultCommitter:
         ):
             raise ValueError("correction requires the current unclosed revision owner")
         normalized = sorted({(str(event_id), received_at) for event_id, received_at in invalidated})
-        for _, received_at in normalized:
+        additions = sorted({(str(event_id), received_at) for event_id, received_at in added})
+        invalidated_set = set(normalized)
+        if invalidated_set.intersection(additions):
+            raise ValueError("evidence cannot be added and invalidated together")
+        for _, received_at in normalized + additions:
             _require_utc(received_at)
-        locators = [{"event_id": event_id, "received_at": stamp.isoformat()} for event_id, stamp in normalized]
+        legacy_locators = [{"event_id": event_id, "received_at": stamp.isoformat()} for event_id, stamp in normalized]
+        locators = [dict(item, evidence_active=False) for item in legacy_locators]
+        locators += [
+            {"event_id": event_id, "received_at": stamp.isoformat(), "evidence_active": True}
+            for event_id, stamp in additions
+        ]
         if alert.version != expected_version:
             cursor.execute(
                 """SELECT 1 FROM alert_state_history WHERE alert_id=%s AND state_version=%s
                    AND decision_source='correction' AND effective_at=%s AND reason_code=%s
-                   AND changed_event_locators=%s::jsonb""",
-                (str(alert_id), expected_version + 1, effective_at, reason, json.dumps(locators)),
+                   AND (changed_event_locators=%s::jsonb OR changed_event_locators=%s::jsonb)""",
+                (
+                    str(alert_id),
+                    expected_version + 1,
+                    effective_at,
+                    reason,
+                    json.dumps(locators),
+                    json.dumps(legacy_locators) if not additions else None,
+                ),
             )
             if cursor.fetchone():
                 return expected_version + 1
             raise ValueError("alert version changed before correction")
-        for event_id, received_at in normalized:
+        cursor.execute("SELECT current_trigger_count FROM alert_evidence_counts WHERE alert_id=%s", (str(alert_id),))
+        prior_current = cursor.fetchone()[0]
+        for event_id, received_at in normalized + additions:
             cursor.execute(
                 """SELECT evidence_active FROM alert_events WHERE alert_id=%s AND correlation_scope=%s
                    AND event_id=%s AND event_received_at=%s""",
                 (str(alert_id), self.scope, event_id, received_at),
             )
-            if cursor.fetchone() != (True,):
-                raise ValueError("correction requires current linked evidence")
+            if (cursor.fetchone() == (True,)) != ((event_id, received_at) in invalidated_set):
+                raise ValueError("correction evidence no longer matches the snapshot")
         for event_id, received_at in normalized:
             cursor.execute(
                 """UPDATE alert_events SET evidence_active=false,invalidated_at=statement_timestamp(),
@@ -314,17 +371,32 @@ class ResultCommitter:
                    WHERE alert_id=%s AND correlation_scope=%s AND event_id=%s AND event_received_at=%s""",
                 (reason, str(alert_id), self.scope, event_id, received_at),
             )
+        added_count = 0
+        for event_id, received_at in additions:
+            cursor.execute(
+                """INSERT INTO alert_events(alert_id,event_id,event_received_at,correlation_scope)
+                   VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (str(alert_id), event_id, received_at, self.scope),
+            )
+            added_count += cursor.rowcount
+            if cursor.rowcount == 0:
+                cursor.execute(
+                    """UPDATE alert_events SET evidence_active=true,invalidated_at=NULL,invalidation_reason=NULL
+                       WHERE alert_id=%s AND event_id=%s AND event_received_at=%s""",
+                    (str(alert_id), event_id, received_at),
+                )
         cursor.execute(
             """SELECT current_trigger_count FROM alert_evidence_counts WHERE alert_id=%s""", (str(alert_id),)
         )
         current = cursor.fetchone()[0]
-        review = alert.review_required or current == 0
+        review = require_review or current == 0 or (alert.review_required and not confirmed)
         cursor.execute(
-            """UPDATE alerts SET evidence_review_required=%s WHERE id=%s AND state_version=%s
+            """UPDATE alerts SET evidence_review_required=%s,event_count=event_count+%s
+               WHERE id=%s AND state_version=%s
                RETURNING state_version""",
-            (review, str(alert_id), alert.version),
+            (review, added_count, str(alert_id), alert.version),
         )
-        before = dict(alert.state(), current_trigger_count=current + len(locators))
+        before = dict(alert.state(), current_trigger_count=prior_current)
         return self.record(
             cursor,
             alert_id,
@@ -332,7 +404,12 @@ class ResultCommitter:
             effective_at,
             reason,
             before,
-            dict(before, evidence_review_required=review, current_trigger_count=current),
+            dict(
+                before,
+                evidence_review_required=review,
+                current_trigger_count=current,
+                event_count=alert.count + added_count,
+            ),
             locators,
             source="correction",
         )

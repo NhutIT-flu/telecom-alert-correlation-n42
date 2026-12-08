@@ -1218,7 +1218,7 @@ def test_poller_applies_event_at_quiet_deadline_before_timer(isolated_db) -> Non
     isolated_db.commit()
 
 
-def test_poller_defers_late_reconciliation_and_continues_other_groups(isolated_db) -> None:
+def test_poller_reconciles_late_detection_and_continues_other_groups(isolated_db) -> None:
     for index, (seconds, state) in enumerate(
         [(0, "UP"), (10, "DOWN"), (20, "UP"), (40, "DOWN"), (50, "UP"), (60, "UP")]
     ):
@@ -1240,17 +1240,17 @@ def test_poller_defers_late_reconciliation_and_continues_other_groups(isolated_d
     assert publisher.publish(
         CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
     )
-    assert poller.run_once(second_now) == 1
+    assert poller.run_once(second_now) == 2
     with isolated_db.cursor() as cursor:
         cursor.execute(
             "SELECT correlation_status,correlation_details FROM events WHERE id=%s AND received_at=%s",
             (str(late[0]), late[1]),
         )
         status, details = cursor.fetchone()
-        assert status == "pending"
-        assert details["rebuild"]["status"] == "BLOCKED_REBUILD"
-        assert details["rebuild"]["reason_code"] == "LATE_THRESHOLD_RECONCILIATION"
-        assert details["guard"]["kind"] == "BLOCKED_FOR_QUIET"
+        assert status == "processed"
+        assert details["reconciliations"][0]["status"] == "DETECTED"
+        cursor.execute("SELECT decision_source,effective_at FROM alert_state_history")
+        assert cursor.fetchone() == ("correction", T0 + timedelta(seconds=55))
         cursor.execute(
             "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s", (str(other[0]), other[1])
         )
@@ -1265,7 +1265,7 @@ def test_deferred_late_event_guard_blocks_quiet_recovery(isolated_db) -> None:
     for index in range(6):
         seed_rule_and_event(isolated_db, number=index + 1, seconds=index * 5, state="UP" if index % 2 == 0 else "DOWN")
     publisher = PostgresCoveragePublisher(isolated_db, scope="live")
-    first_now = T0 + timedelta(seconds=90)
+    first_now = T0 + timedelta(seconds=55)
     assert publisher.publish(
         CoverageProof(first_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=first_now
     )
@@ -1274,16 +1274,22 @@ def test_deferred_late_event_guard_blocks_quiet_recovery(isolated_db) -> None:
     reader = PostgresCoverageReader(isolated_db, scope="live", component="normalizer")
     poller = CorrelationPoller(store, reader)
     assert poller.run_once(first_now) == 6
-    seed_rule_and_event(isolated_db, number=7, seconds=12, state="UP", received_seconds=95)
-    second_now = T0 + timedelta(seconds=100)
+    late, _ = seed_rule_and_event(isolated_db, number=7, seconds=20, state="DOWN", received_seconds=70)
+    second_now = T0 + timedelta(seconds=75)
     assert publisher.publish(
         CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
     )
     assert poller.run_once(second_now) == 0
-    assert RecoveryTimer(store, reader).run_once(second_now) == 0
+    third_now = T0 + timedelta(seconds=100)
+    assert publisher.publish(
+        CoverageProof(third_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=third_now
+    )
+    assert RecoveryTimer(store, reader).run_once(third_now) == 0
     with isolated_db.cursor() as cursor:
         cursor.execute("SELECT signal_status FROM alerts")
         assert cursor.fetchone()[0] == "active"
+        cursor.execute("SELECT correlation_details->'rebuild'->>'reason_code' FROM events WHERE id=%s", (str(late),))
+        assert cursor.fetchone()[0] == "HISTORY_ORDERING_AMBIGUOUS"
     isolated_db.commit()
 
 

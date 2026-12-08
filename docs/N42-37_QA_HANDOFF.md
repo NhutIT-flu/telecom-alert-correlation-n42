@@ -103,14 +103,39 @@ Recovery giữ ACK. Alert đã closed giữ nguyên khi nhóm phát sinh đợt 
 
 Correction nhận locator đã được xác định từ kết quả tính bù. Writer kiểm revision
 owner và phiên bản dưới cùng khóa hàng, ghi các locator mất hiệu lực vào history,
-giữ bằng chứng cũ và bật cờ review khi số trigger hiện hành về 0. T059 sẽ nối bộ
-tính bù lịch sử với writer này. Hợp đồng API và tích hợp UI do nhóm Lifecycle
-xác nhận riêng.
+giữ bằng chứng cũ và bật cờ review khi trigger mất hiệu lực. Hợp đồng API và
+tích hợp UI do nhóm Lifecycle xác nhận riêng.
 
 Hồi quy correlation trên Python 3.12 và PostgreSQL 16/TimescaleDB lab đạt
 **278 passed**, gồm năm ca T058. Hai cảnh báo pytest liên quan đến cấu hình
 pytest-asyncio trong môi trường không cài plugin. Black/flake8 và quét dữ liệu
 nhạy cảm đạt.
+
+## Tính bù lịch sử T059
+
+`source_scheduler` giữ thứ tự theo thời gian nguồn. Deadline nhỏ hơn thời gian
+event chạy trước. Tại đúng deadline, các event liên quan được xét trước timer.
+Engine nạp lát lịch sử theo scope, revision, group và layer. Chỉ quan sát đã áp
+dụng cùng event đang xét được dùng làm bằng chứng. Lượt dựng lại đọc baseline từ
+DB, xét mọi endpoint bị ảnh hưởng và có giới hạn số dòng, vòng mở rộng và timeout
+truy vấn theo chính sách handler.
+
+LinkFlap ghi nhận phát hiện muộn theo thời điểm nguồn đủ ngưỡng. Correction cập
+nhật evidence và history trong cùng giao dịch với checkpoint và tiến độ. Nếu
+trigger cũ mất hiệu lực, alert giữ ID/ACK và có cờ cần xem xét. Một transition
+trong khoảng quiet đã chốt có thể vô hiệu hóa recovery đầu tiên khi chưa có
+quan sát sau ranh giới. Bản closed chỉ nhận diagnostic trên event.
+
+Khi baseline, coverage, thời gian hoặc giới hạn không cho phép kết luận, event
+giữ pending có guard và lý do. Recovery qua nhiều episode cần thêm bằng chứng để
+khôi phục ranh giới trước đó. Khôi phục các ca vẫn thiếu chứng cứ cần quy trình
+có audit. Các kết quả ngoài horizon được lưu dưới dạng diagnostic.
+
+Hồi quy correlation trên PostgreSQL 16/TimescaleDB lab đạt **284 passed**,
+không bỏ qua test DB. Sáu ca mới kiểm correction và retry, recovery mất hiệu lực,
+alert closed, ngoài horizon, giới hạn số quan sát và request không mở rộng.
+Hai cảnh báo pytest do môi trường thiếu pytest-asyncio. Black/flake8 và quét dữ
+liệu nhạy cảm đạt.
 
 ## Phụ thuộc trước nghiệm thu end-to-end
 
@@ -124,9 +149,9 @@ nhạy cảm đạt.
    contract producer, công bố và kích hoạt revision trước khi chạy end-to-end.
    Registry hỗ trợ nhiều candidate nhưng storage adapter nghiệp vụ hiện thuộc
    họ LinkFlap; handler/lifecycle cho các họ rule khác vẫn cần triển khai riêng.
-3. Event `BLOCKED_REBUILD` được giữ pending với guard để tránh kết luận sai và
-   không chặn nhóm khác. Nạp thêm history, hòa giải alert/evidence và audit tính bù
-   vẫn chưa tự động; không gỡ guard thủ công nếu chưa có rebuild có căn cứ.
+3. Event `BLOCKED_REBUILD` vẫn pending khi T059 không chứng minh được lịch sử
+   hoặc giới hạn bị vượt. Guard bảo vệ nhóm liên quan, các nhóm khác tiếp tục.
+   Trước khi đưa lại event này vào luồng, cần bổ sung chứng cứ và audit.
 4. Sau khi các phụ thuộc trên sẵn sàng, chạy lại TC-COR-001–007 từ UDP/API và
    tải SC-006–008, ghi riêng số event nhận, xử lý, bỏ sót, backlog, CPU/RAM/WAL,
    cùng độ trễ từng chặng. Kết quả synthetic ở trên không thay thế nghiệm thu này.
