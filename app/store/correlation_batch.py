@@ -122,6 +122,17 @@ class PostgresBatchStore:
                 self._save_receipt(cursor, current, "running")
                 return current
 
+    def pause_unstarted_attempt(self, receipt):
+        """Coverage changed before evaluations; preserve the receipt and retry budget."""
+        with self.connection, self.connection.cursor() as cursor:
+            self.assert_owner(cursor)
+            current = self._read_receipt(cursor, True)
+            self._match(current, receipt)
+            if current["attempts"] != receipt["attempts"] or current["attempts"] <= 0:
+                raise BatchFailed("coverage pause does not match the started attempt")
+            current["attempts"] -= 1
+            self._save_receipt(cursor, current, "running")
+
     def _match(self, current, expected):
         if (
             current is None

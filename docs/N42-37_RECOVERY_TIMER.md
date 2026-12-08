@@ -32,11 +32,8 @@ The default event batch is 500 and idle polling interval is 200 ms.
 If a late event needs history or alert reconciliation, the poller records
 `correlation_details.rebuild.status=BLOCKED_REBUILD` and a group-scoped
 `BLOCKED_FOR_QUIET` guard, leaves that event pending, and continues other groups.
-The pending event is excluded from ordinary polling to avoid repeating the same
-failed evaluation. Inspect these rows and resolve them through a controlled
-rebuild with audit; this worker revision does not perform that reconciliation or
-release the guard automatically. Do not clear the guard merely to resume quiet
-recovery.
+An event still marked incomplete after bounded T059 replay stays outside
+ordinary polling. A later rebuild needs the missing proof and an audit trail.
 
 `PostgresCoveragePublisher.publish(CoverageProof(...), now_utc=...)` writes the
 coverage row. The upstream ingress/normalization worker must supply an attested
@@ -50,17 +47,30 @@ The timer also waits while a correlation receipt is in flight, so it cannot
 resolve a quiet group between an event claim and its result or guard commit.
 
 The configured component must write a row to `pipeline_runtime_status` for the
-same scope. `coverage_started_at` and a heartbeat no older than 10 seconds are
-required. `details` must contain `safe_received_through` (UTC ISO timestamp),
+same scope. `coverage_started_at` and a heartbeat no older than 3 seconds are
+required by default. `details` must contain `safe_received_through` (UTC ISO timestamp),
 `backlog_at_or_before_cutoff: false`, `unresolved_gap: false`,
-`clock_verified: true`, and nonnegative integer `clock_margin_ms`. Missing or
-stale evidence blocks recovery. `safe_since` must be the start of the current
-continuous safe interval; after an unresolved gap it must move to the new safe
-interval, so quiet recovery waits a full 60 seconds again. The source cutoff retains the shared three
-second reorder delay before applying the clock margin.
+`clock_verified: true`, a nonnegative integer `clock_margin_ms`, and a start
+`safe_since` for the continuous interval. Missing or stale evidence blocks the
+worker. For an upstream `details.inflight` receipt, all locators in
+`event_locators` must identify an event and give a UTC `received_at` strictly
+after the receive cutoff to permit progress. An unknown receipt shape holds
+coverage. The publisher preserves receipts and retains the last certified
+`safe_received_through` while blocked.
+
+The publisher persists `gap_epoch` and the last explicit observation loss. It
+will not resume from an old `safe_since` after a reported gap or loss of clock
+verification. Quiet recovery uses the new safe start. LinkFlap starts counting
+from the first observation in the new epoch. A batch or standalone timer locks
+the upstream row and checks the same proof before changing state. If the row
+changed, work remains pending and that pause consumes no handler retry.
+
+With a gap from second 30 to second 100 and a 60-second quiet period, the earliest
+recovery effective time is 160. With zero verified clock margin, the source
+cutoff reaches that point at wall time 163 because of the shared reorder delay.
 
 Set `N42_RECOVERY_POLL_SECONDS` to change the default one second polling interval.
-The upstream proof producer is a separate dependency; the timer does not manufacture
-its own safety evidence. Recovery and its history row commit together. Restarting
+The deployed upstream proof producer remains a separate dependency. Recovery and its
+history row commit together with the epoch, safe start and source cutoff. Restarting
 the timer reads the durable alert and checkpoint state and does not repeat a
 completed recovery.

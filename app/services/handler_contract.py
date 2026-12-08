@@ -107,6 +107,7 @@ class EvaluationContext:
     evaluation_time: datetime | None = None
     history: HistoryContext | None = None
     activation_floor: datetime | None = None
+    coverage_epoch: int = 0
 
     def __post_init__(self):
         if not isinstance(self.group_key, (GroupKey, GroupIdentity)) or self.mode not in ("live", "rebuild"):
@@ -116,6 +117,10 @@ class EvaluationContext:
                 _require_utc(value)
         if type(self.timer_allowed) is not bool or type(self.signal_active) is not bool:
             raise ValueError("handler coverage/lifecycle flags must be booleans")
+        if type(self.coverage_epoch) is not int or self.coverage_epoch < 0:
+            raise ValueError("handler coverage epoch must be a nonnegative integer")
+        if self.coverage_epoch and self.safe_since is None:
+            raise ValueError("coverage epoch requires a certified observation start")
         if self.history is not None:
             if not isinstance(self.history, HistoryContext):
                 raise ValueError("invalid history context")

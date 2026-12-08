@@ -7,41 +7,44 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from app.services.source_coverage import CoverageSnapshot, advance_source_cutoff
+from app.services.source_coverage import REORDER_DELAY, CoverageSnapshot, advance_source_cutoff, upstream_receipt_blocks
+from app.services.source_coverage import utc_instant
+from app.store.coverage import read_coverage_row, stamp_for
 from app.store.postgres_correlation import PostgresCorrelationStore
 
 logger = logging.getLogger(__name__)
 
 
 class PostgresCoverageReader:
-    def __init__(self, connection: Any, *, scope: str, component: str, heartbeat_seconds: int = 10) -> None:
+    def __init__(self, connection: Any, *, scope: str, component: str, heartbeat_seconds: int = 3) -> None:
+        if component == "correlation" or type(heartbeat_seconds) is not int or heartbeat_seconds <= 0:
+            raise ValueError("upstream component and positive heartbeat age required")
         self.connection = connection
         self.scope = scope
         self.component = component
         self.heartbeat_seconds = heartbeat_seconds
 
     def read(self, now_utc: datetime) -> CoverageSnapshot:
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """SELECT heartbeat_at,coverage_started_at,details FROM pipeline_runtime_status
-                   WHERE component=%s AND correlation_scope=%s""",
-                (self.component, self.scope),
-            )
-            row = cursor.fetchone()
-        self.connection.commit()
-        heartbeat, started, details = row if row is not None else (None, None, {})
-        safe_raw = details.get("safe_received_through")
-        since_raw = details.get("safe_since")
-        try:
-            safe = datetime.fromisoformat(safe_raw) if isinstance(safe_raw, str) else None
-        except ValueError:
-            safe = None
-        try:
-            safe_since = datetime.fromisoformat(since_raw) if isinstance(since_raw, str) else None
-        except ValueError:
-            safe_since = None
+        if now_utc.utcoffset() != timedelta(0):
+            raise ValueError("coverage clock must be UTC")
+        with self.connection, self.connection.cursor() as cursor:
+            row = read_coverage_row(cursor, self.component, self.scope)
+        heartbeat, started, status, details, _ = row if row is not None else (None, None, None, {}, 0)
+        safe = utc_instant(details.get("safe_received_through"))
+        safe_since = utc_instant(details.get("safe_since"))
+        floor = utc_instant(details.get("safe_since_floor"))
+        gap = utc_instant(details.get("gap_observed_at"))
+        inconsistent = (
+            status != "running"
+            or ("gap_pending" in details and type(details["gap_pending"]) is not bool)
+            or ("safe_since_floor" in details and floor is None)
+            or (floor is not None and (safe_since is None or safe_since < floor))
+            or (details.get("gap_observed_at") is not None and (gap is None or safe_since is None or safe_since < gap))
+        )
         fresh = (
             started is not None
+            and safe_since is not None
+            and started <= safe_since <= now_utc
             and heartbeat is not None
             and timedelta(0) <= now_utc - heartbeat <= timedelta(seconds=self.heartbeat_seconds)
         )
@@ -50,10 +53,15 @@ class PostgresCoverageReader:
             safe_received_through=safe,
             heartbeat_fresh=fresh,
             backlog_at_or_before_cutoff=details.get("backlog_at_or_before_cutoff") is not False,
-            unresolved_gap=details.get("unresolved_gap") is not False,
+            unresolved_gap=details.get("unresolved_gap") is not False
+            or details.get("gap_pending") is True
+            or inconsistent,
             clock_verified=details.get("clock_verified") is True,
             clock_margin_ms=details.get("clock_margin_ms"),
             safe_since=safe_since,
+            gap_epoch=details.get("gap_epoch", 0),
+            upstream_inflight=upstream_receipt_blocks(details.get("inflight"), now_utc - REORDER_DELAY),
+            stamp=stamp_for(self.scope, self.component, row) if row else None,
         )
 
 

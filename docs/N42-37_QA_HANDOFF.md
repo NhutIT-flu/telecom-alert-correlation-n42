@@ -162,6 +162,28 @@ CLOSE sau claim, đổi layer có owner cũ và tính bù quanh baseline mượn
 flake8 và quét dữ liệu nhạy cảm đạt. Hai cảnh báo pytest do môi trường thiếu
 pytest-asyncio.
 
+## Coverage theo scope T061
+
+Publisher giữ receipt upstream và watermark nhận đã chứng minh gần nhất. Raw
+chưa chuẩn hóa hoặc receipt có thể che event trước hay đúng cutoff giữ worker
+chờ. Reader kiểm heartbeat, gap và clock margin trong cùng một bản ghi theo
+scope. Batch và timer xác minh lại bản ghi dưới khóa trước khi ghi kết luận.
+
+Gap epoch và `safe_since` được lưu bền vững. Sau mất quan sát 30–100, quiet
+60 giây chỉ cho RECOVER có hiệu lực từ giây 160. Với clock margin bằng 0 đã
+xác minh, worker chốt được mốc này ở giây 163. ACTIVATE ngừng ghép transition
+xuyên gap và giữ event trước epoch hiện tại kèm mã diagnostic. History RECOVER
+ghi epoch, `safe_since` và source cutoff đã dùng.
+
+Các ca lab dùng publisher và fixture tổng hợp. Producer UDP/API thực tế vẫn
+cần xác nhận khả năng công bố proof bao phủ tất cả nguồn.
+
+Hồi quy ngày 2026-12-09 trên PostgreSQL 16/TimescaleDB lab đạt **296 passed**,
+không bỏ qua test DB. Bảy ca mới kiểm gap qua restart và nâng cấp bản ghi cũ,
+receipt trước và sau cutoff, proof đổi trước commit, raw backlog và event tại
+deadline, cùng ACTIVATE sau gap. Hai cảnh báo pytest do môi trường thiếu
+pytest-asyncio. Black, flake8 và quét dữ liệu nhạy cảm đạt.
+
 ## Phụ thuộc trước nghiệm thu end-to-end
 
 1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`

@@ -189,7 +189,9 @@ class ResultCommitter:
             source="correction" if late else "syslog",
         )
 
-    def recover(self, cursor, alert_id, snapshot, *, effective_at, reason, outcome, evidence, source="timer"):
+    def recover(
+        self, cursor, alert_id, snapshot, *, effective_at, reason, outcome, evidence, source="timer", coverage=None
+    ):
         _require_utc(effective_at)
         if snapshot.workflow == "closed" or snapshot.signal != "active" or not evidence:
             raise ValueError("recovery requires an active alert and real evidence")
@@ -203,6 +205,9 @@ class ResultCommitter:
         if changed is None:
             raise RuntimeError("alert changed while applying recovery")
         before = snapshot.state()
+        after = dict(before, signal_status="recovered", outcome=outcome)
+        if coverage is not None:
+            after["coverage"] = coverage
         return self.record(
             cursor,
             alert_id,
@@ -210,7 +215,7 @@ class ResultCommitter:
             effective_at,
             reason,
             before,
-            dict(before, signal_status="recovered", outcome=outcome),
+            after,
             evidence,
             source=source,
         )

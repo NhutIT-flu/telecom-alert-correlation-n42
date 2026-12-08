@@ -163,6 +163,7 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             and state.observations
             and observation.interface_state != state.observations[-1].interface_state
             and (floor is None or observation.event_time > floor)
+            and (not context.coverage_epoch or state.observations[-1].event_time >= context.safe_since)
         ):
             last_transition = observation.event_time
         candidate = replace(
@@ -171,10 +172,13 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             last_transition_at=last_transition,
         )
         candidate = self.prune(candidate, replace(context, evaluation_time=event.event_time)).new_state
+        observations = episode_history(
+            candidate.observations, candidate.episode_boundary, baseline_pruned=candidate.boundary_baseline_pruned
+        )
+        if context.coverage_epoch:
+            observations = [item for item in observations if item.event_time >= context.safe_since]
         evaluation = evaluate_link_flap_window(
-            episode_history(
-                candidate.observations, candidate.episode_boundary, baseline_pruned=candidate.boundary_baseline_pruned
-            ),
+            observations,
             group_key=group,
             as_of=event.event_time,
             window_seconds=self.window_seconds,
@@ -182,15 +186,16 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             history_complete=candidate.history_complete,
             transition_floor=min(floor, event.event_time) if floor is not None else None,
         )
+        quiet_anchor = (
+            max(last_transition, context.safe_since) if last_transition and context.coverage_epoch else last_transition
+        )
         return RuleResult(
             new_state=candidate,
             decision="ACTIVATE" if evaluation.threshold_met else "NONE",
             evidence_ids=evaluation.transition_event_ids,
             reason_code="LINK_FLAP_THRESHOLD" if evaluation.threshold_met else "LINK_FLAP_TRACKING",
             effective_at=event.event_time if evaluation.threshold_met else None,
-            next_check_at=(
-                last_transition + timedelta(seconds=self.quiet_seconds) if last_transition is not None else None
-            ),
+            next_check_at=(quiet_anchor + timedelta(seconds=self.quiet_seconds) if quiet_anchor is not None else None),
         )
 
     def _rebuild_unpublished(self, event, state, context) -> RuleResult[Checkpoint]:
@@ -238,6 +243,8 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
             raise HistoryIncomplete(history.reason_code)
         group = context.group_key
         facts = ((history.baseline,) if history.baseline else ()) + history.observations
+        if context.coverage_epoch:
+            facts = tuple(fact for fact in facts if fact.event_time >= context.safe_since)
         rebuilt = [
             Observation(group, fact.event_id, fact.event_time, dict(fact.fields)["interface_state"], fact.received_at)
             for fact in facts
@@ -299,12 +306,15 @@ class LinkFlapHandler(SafeHandlerDefaults[Checkpoint]):
         )
         candidate = self.prune(candidate, replace(context, evaluation_time=rebuilt[-1].event_time)).new_state
         self._check_state(candidate, context)
+        quiet_anchor = (
+            max(last_transition, context.safe_since) if last_transition and context.coverage_epoch else last_transition
+        )
         return LinkFlapReplay(
             candidate,
             first_positive,
             last_positive,
             tuple(rebuilt[index] for start, end in spans for index in range(start, end + 1)),
-            last_transition + timedelta(seconds=self.quiet_seconds) if last_transition else None,
+            quiet_anchor + timedelta(seconds=self.quiet_seconds) if quiet_anchor else None,
         )
 
     def on_time(self, state: Checkpoint, context: EvaluationContext) -> RuleResult[Checkpoint]:

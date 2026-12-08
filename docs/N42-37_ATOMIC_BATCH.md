@@ -67,8 +67,8 @@ shared [lifecycle writer](N42-37_QA_HANDOFF.md#vòng-đời-alert-t058) and an i
 boundary for authorized CLOSE. T059 adds bounded LinkFlap replay and reconciliation.
 Incomplete history keeps its guard and pending input. T060 pins an unclosed
 alert to its database revision and enforces the activation and handoff boundaries.
-Upstream coverage integration (T061), metrics and load acceptance (T062), and
-the Cisco parser corpus remain open.
+T061 validates scoped coverage, receipt, gap and clock proof before writing
+results. Metrics, load acceptance (T062), and the Cisco parser corpus remain open.
 
 No DDL migration is added. Checkpoint storage v1 remains readable. Older inflight
 receipt versions are rejected explicitly for controlled recovery, rather than

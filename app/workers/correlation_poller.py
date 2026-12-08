@@ -67,13 +67,13 @@ class CorrelationPoller:
                 )
                 if not self.batch.last_deferred:
                     if processed == 0:
-                        self._recover_timers(decision)
+                        self._recover_timers(fresh_decision())
                     return processed
-            self._recover_timers(decision)
+            self._recover_timers(fresh_decision())
             return 0
         except CacheCapacityExceeded:
             logger.warning("correlation cache capacity blocked; all unclaimed input remains pending")
-            self._recover_timers(decision)
+            self._recover_timers(fresh_decision())
             return 0
 
     def _recover_timers(self, decision):

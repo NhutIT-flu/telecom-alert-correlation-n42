@@ -27,6 +27,7 @@ from app.services.rule_dispatcher import RuleCandidate, RuleDispatcher
 from app.services.rule_registry import RegistrySnapshot
 from app.services.sliding_window import AmbiguousOrdering, _require_utc, canonical_rule_version
 from app.store.correlation_batch import PostgresBatchStore
+from app.store.coverage import lock_current_coverage
 
 
 def snapshot_references(snapshot):
@@ -238,6 +239,13 @@ class BatchExecutor:
                     raise BatchDeferred(event, rule.rule_id, None, decision.reason_code)
                 if decision.kind != "APPLY":
                     continue
+                if (
+                    timer_decision.gap_epoch > 0
+                    and timer_decision.safe_since is not None
+                    and event.event_time < timer_decision.safe_since
+                ):
+                    dispositions[-1].update(kind="NOT_APPLICABLE", reason_code="BEFORE_CURRENT_COVERAGE_EPOCH")
+                    continue
                 group = group_for(candidate, event)
                 if transaction.blocked_history(rule.rule_id, event):
                     raise BatchDeferred(event, rule.rule_id, group, "GROUP_REBUILD_BARRIER")
@@ -248,6 +256,7 @@ class BatchExecutor:
                     datetime.now(timezone.utc),
                     evaluation_time=event.event_time,
                     safe_since=timer_decision.safe_since,
+                    coverage_epoch=timer_decision.gap_epoch,
                     activation_floor=rule.activated_at if group.correlation_scope == "live" else None,
                 )
                 if state.version == 0:
@@ -322,6 +331,7 @@ class BatchExecutor:
         )
 
     def publish_cache(self, cache, snapshot):
+        cache = {group: state for group, state in cache.items() if state.version}
         evicted = len(set(self.worker.cache) - set(cache))
         self.worker.cache = cache
         self.worker.cache_evictions += evicted
@@ -412,17 +422,22 @@ class BatchExecutor:
             self.failure_context = {"phase": "begin_transaction"}
             try:
                 with self.repository.transaction(receipt) as transaction:
-                    self._evaluate(transaction, receipt, snapshot, timer_decision, should_abort)
-                    if should_abort():
-                        raise BatchShutdown("shutdown grace expired")
-                    for group in transaction.touched & cache.keys():
-                        state = transaction.checkpoint(group)
-                        if state.version:
-                            cache[group] = state
-                        else:
-                            del cache[group]
-                    self.failure_context = {"phase": "commit"}
-                    transaction.finish()
+                    proof_current = lock_current_coverage(transaction.cursor, timer_decision, self.store.scope)
+                    if proof_current:
+                        self._evaluate(transaction, receipt, snapshot, timer_decision, should_abort)
+                        if should_abort():
+                            raise BatchShutdown("shutdown grace expired")
+                        for group in transaction.touched & cache.keys():
+                            state = transaction.checkpoint(group)
+                            if state.version:
+                                cache[group] = state
+                            else:
+                                del cache[group]
+                        self.failure_context = {"phase": "commit"}
+                        transaction.finish()
+                if not proof_current:
+                    self.repository.pause_unstarted_attempt(receipt)
+                    return 0
             except BatchDeferred as deferred:
                 self.repository.defer(receipt, deferred)
                 self.last_deferred = True

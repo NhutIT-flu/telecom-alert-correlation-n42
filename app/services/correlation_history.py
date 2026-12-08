@@ -48,6 +48,7 @@ def load_link_history(cursor, rule, group, state, event, request, decision, cloc
         start < decision.safe_since
         and state.observations[0].event_time < decision.safe_since
         and (state.episode_boundary is None or state.episode_boundary < decision.safe_since)
+        and not decision.gap_epoch
     ):
         return incomplete(request, "HISTORY_COVERAGE_GAP")
     # The latest applied observation is the end of the frozen work prefix.
@@ -111,6 +112,8 @@ def load_link_history(cursor, rule, group, state, event, request, decision, cloc
     for row in baseline_rows + rows:
         event_id, t, time_status, received_at, fields, metadata, normalization, status, details = row
         event_id = UUID(str(event_id))
+        if decision.gap_epoch and t is not None and t < decision.safe_since:
+            continue
         disposition = next(
             (item["kind"] for item in details.get("rule_dispositions", []) if item["rule_id"] == str(rule.rule_id)),
             None,

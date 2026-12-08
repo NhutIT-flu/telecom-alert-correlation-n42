@@ -18,6 +18,7 @@ from app.services.result_committer import AlertSnapshot, ResultCommitter
 from app.services.revision_owner import RevisionOwner
 from app.services.rule_registry import RegistryError, RegistrySnapshot, RuleRegistry, default_registrations
 from app.store.correlation_events import project_pending_event
+from app.store.coverage import lock_current_coverage
 
 MAX_CHECKPOINT_OBSERVATIONS = 10_000
 LINK_FLAP_QUIET_SECONDS = 60
@@ -561,6 +562,8 @@ class PostgresCorrelationStore:
             return 0
         with self.connection:
             with self.connection.cursor() as cursor:
+                if not lock_current_coverage(cursor, decision, self.scope):
+                    return 0
                 return self._recover_due_alerts(cursor, decision, limit=limit, touched=touched)
 
     def _recover_due_alerts(
@@ -651,10 +654,29 @@ class PostgresCorrelationStore:
                 safe_since=decision.safe_since,
                 signal_active=signal == "active",
                 activation_floor=activated_at if self.scope == "live" else None,
+                coverage_epoch=decision.gap_epoch,
             )
             facts = handler.on_time(state, context)
             validate_result(handler.metadata, facts, state, context)
-            if facts.next_check_at is None or facts.next_check_at > cutoff:
+            if facts.next_check_at is None:
+                continue
+            if facts.next_check_at > cutoff:
+                if decision.gap_epoch and facts.next_check_at != deadline:
+                    cursor.execute(
+                        """UPDATE rule_group_states SET next_check_at=%s,
+                                  checkpoint_version=checkpoint_version+1,updated_at=now()
+                           WHERE rule_id=%s AND correlation_scope=%s AND group_values=%s::jsonb
+                             AND checkpoint_version=%s""",
+                        (
+                            facts.next_check_at,
+                            str(rule_id),
+                            self.scope,
+                            json.dumps(group_values),
+                            checkpoint_version,
+                        ),
+                    )
+                    if touched is not None:
+                        touched.add(group)
                 continue
             effective_deadline = facts.next_check_at
             cursor.execute(
@@ -710,6 +732,11 @@ class PostgresCorrelationStore:
                 reason=facts.reason_code,
                 outcome=outcome,
                 evidence=timer_evidence,
+                coverage={
+                    "gap_epoch": decision.gap_epoch,
+                    "safe_since": decision.safe_since.isoformat(),
+                    "source_cutoff": cutoff.isoformat(),
+                },
             )
             payload["last_outcome"] = outcome
             payload["episode_boundary"] = {
