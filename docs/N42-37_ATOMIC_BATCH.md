@@ -62,9 +62,9 @@ timer refuses an inflight workset. Durable timer changes refresh touched cache
 entries after commit. Legacy single-rule calls retain their independent atomic
 transaction for compatibility.
 
-Current storage application supports the LinkFlap handler family. Arbitrary
-business-handler lifecycle adapters, a common Lifecycle/result committer and
-authorized CLOSE remain T058. History reconciliation (T059), complete revision
+Current storage application supports the LinkFlap handler family. T058 adds the
+shared [lifecycle writer](N42-37_QA_HANDOFF.md#vòng-đời-alert-t058) and an internal
+boundary for authorized CLOSE. History reconciliation (T059), complete revision
 activation/migration (T060), upstream coverage integration (T061), metrics and
 load acceptance (T062), and the Cisco parser corpus remain open. Deferred history
 keeps its guard and pending input; it is not accepted as a completed replay.

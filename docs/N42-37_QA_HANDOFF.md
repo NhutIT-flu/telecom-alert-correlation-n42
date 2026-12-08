@@ -89,6 +89,29 @@ pytest do môi trường tập trung không cài pytest-asyncio; validator AI ki
 bằng chứng và giới hạn của đợt mới tại [N42-37_ATOMIC_BATCH.md](N42-37_ATOMIC_BATCH.md).
 Chưa có kết quả tải toàn pipeline hay nghiệm thu UDP/API; không merge PR.
 
+## Vòng đời alert T058
+
+`app/services/result_committer.py` dùng chung cách ghi history và phát thông báo
+cho ACTIVATE, RECOVER, correction, ACK và CLOSE. Timer và batch dùng cùng transaction
+với checkpoint và tiến độ xử lý. PostgreSQL phát tín hiệu `n42_alert_changed` sau
+commit để consumer đọc snapshot mới nhất.
+
+ACK/CLOSE là thao tác nội bộ. Caller cung cấp actor đã xác thực và hàm kiểm quyền
+theo action/scope. CLOSE kiểm signal và lịch sử recovery trong DB dưới khóa hàng,
+đối chiếu `state_version` người gọi đã đọc, và trả lại phiên bản closed khi retry.
+Recovery giữ ACK. Alert đã closed giữ nguyên khi nhóm phát sinh đợt mới.
+
+Correction nhận locator đã được xác định từ kết quả tính bù. Writer kiểm revision
+owner và phiên bản dưới cùng khóa hàng, ghi các locator mất hiệu lực vào history,
+giữ bằng chứng cũ và bật cờ review khi số trigger hiện hành về 0. T059 sẽ nối bộ
+tính bù lịch sử với writer này. Hợp đồng API và tích hợp UI do nhóm Lifecycle
+xác nhận riêng.
+
+Hồi quy correlation trên Python 3.12 và PostgreSQL 16/TimescaleDB lab đạt
+**278 passed**, gồm năm ca T058. Hai cảnh báo pytest liên quan đến cấu hình
+pytest-asyncio trong môi trường không cài plugin. Black/flake8 và quét dữ liệu
+nhạy cảm đạt.
+
 ## Phụ thuộc trước nghiệm thu end-to-end
 
 1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`

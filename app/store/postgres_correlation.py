@@ -14,6 +14,7 @@ from app.services.correlation_input import InputDecision
 from app.services.sliding_window import GroupKey, WindowEvaluation, canonical_rule_version
 from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.source_coverage import CutoffDecision
+from app.services.result_committer import AlertSnapshot, ResultCommitter
 from app.services.rule_registry import RegistryError, RegistrySnapshot, RuleRegistry, default_registrations
 from app.store.correlation_events import project_pending_event
 
@@ -25,6 +26,7 @@ class PostgresCorrelationStore:
     def __init__(self, connection: Any, *, scope: str, owner_instance_id: str, owner_lock_key: int = 37) -> None:
         self.connection = connection
         self.scope = scope
+        self.lifecycle = ResultCommitter(connection, scope)
         self.owner_instance_id = owner_instance_id
         self.owner_lock_key = owner_lock_key
         self._owns_lock = False
@@ -474,116 +476,8 @@ class PostgresCorrelationStore:
         self.connection.commit()
         return [(UUID(str(event_id)), received_at, event_time) for event_id, received_at, event_time in rows]
 
-    def _commit_alert(
-        self,
-        cursor: Any,
-        group_key: GroupKey,
-        event: NormalizedEvent,
-        checkpoint: Checkpoint,
-        evaluation: WindowEvaluation,
-    ) -> None:
-        first_transition = next(
-            index
-            for index, item in enumerate(checkpoint.observations)
-            if item.event_id == evaluation.transition_event_ids[0]
-        )
-        evidence = checkpoint.observations[max(0, first_transition - 1) :]
-        locators = [{"event_id": str(item.event_id), "received_at": item.received_at.isoformat()} for item in evidence]
-        cursor.execute(
-            """SELECT a.id,a.state_version,a.event_count,a.last_seen,a.signal_status,
-                      a.workflow_status FROM alerts a
-               WHERE a.rule_key=%s AND a.correlation_scope=%s AND a.group_values=%s::jsonb
-                 AND a.workflow_status<>'closed' FOR UPDATE""",
-            (group_key.rule_key, self.scope, self._group_values(group_key)),
-        )
-        existing = cursor.fetchone()
-        if existing is None:
-            cursor.execute("SELECT hostname FROM devices WHERE id=%s", (str(group_key.device_id),))
-            device = cursor.fetchone()
-            cursor.execute(
-                "SELECT alert_severity FROM rules WHERE rule_key=%s AND version=%s AND handler_revision=%s",
-                (group_key.rule_key, str(group_key.config_version), group_key.handler_revision),
-            )
-            severity = cursor.fetchone()[0]
-            if device is None or severity is None:
-                raise RuntimeError("alert requires a device hostname and published severity")
-            alert_id = uuid4()
-            cursor.execute(
-                """INSERT INTO alerts(id,incident_name,rule_key,rule_version,correlation_scope,
-                      group_values,hostname,root_cause_type,severity,first_seen,last_seen,event_count)
-                   VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,'LINK_FLAP',%s,%s,%s,%s)""",
-                (
-                    str(alert_id),
-                    f"Giao diện mạng {group_key.interface_name} trên thiết bị {device[0]} đang bị dao động (Link Flap)",
-                    group_key.rule_key,
-                    str(group_key.config_version),
-                    self.scope,
-                    self._group_values(group_key),
-                    device[0],
-                    severity,
-                    evidence[0].event_time,
-                    event.event_time,
-                    len(evidence),
-                ),
-            )
-            before_state = {}
-            version = 1
-        else:
-            alert_id, old_version, old_count, old_last_seen, signal, workflow = existing
-            if workflow == "closed":
-                raise RuntimeError("existing alert is closed")
-            before_state = {
-                "signal_status": signal,
-                "workflow_status": workflow,
-                "event_count": old_count,
-                "last_seen": old_last_seen.isoformat(),
-            }
-            version = old_version + 1
-        added = []
-        for item, locator in zip(evidence, locators, strict=True):
-            cursor.execute(
-                """INSERT INTO alert_events(alert_id,event_id,event_received_at,correlation_scope)
-                   VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-                (str(alert_id), str(item.event_id), item.received_at, self.scope),
-            )
-            if cursor.rowcount:
-                added.append(locator)
-        if existing is not None:
-            if not added:
-                raise RuntimeError("threshold event added no alert evidence")
-            cursor.execute(
-                """UPDATE alerts SET event_count=event_count+%s,last_seen=GREATEST(last_seen,%s),
-                      signal_status='active'
-                   WHERE id=%s RETURNING state_version,event_count,last_seen""",
-                (len(added), event.event_time, str(alert_id)),
-            )
-            version, count, last_seen = cursor.fetchone()
-        else:
-            count, last_seen = len(evidence), event.event_time
-        after_state = {
-            "signal_status": "active",
-            "workflow_status": "new" if existing is None else workflow,
-            "event_count": count,
-            "last_seen": last_seen.isoformat(),
-        }
-        cursor.execute(
-            """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
-                  decision_source,reason_code,before_state,after_state,changed_event_locators)
-               VALUES (%s,%s,%s,'syslog',%s,%s::jsonb,%s::jsonb,%s::jsonb)""",
-            (
-                str(alert_id),
-                version,
-                event.event_time,
-                (
-                    "LINK_FLAP_ACTIVATED"
-                    if existing is None
-                    else ("LINK_FLAP_REACTIVATED" if signal == "recovered" else "LINK_FLAP_EXTENDED")
-                ),
-                json.dumps(before_state),
-                json.dumps(after_state),
-                json.dumps(added),
-            ),
-        )
+    def _commit_alert(self, cursor, group_key, event, checkpoint, evaluation):
+        self.lifecycle.activate(cursor, group_key, event, checkpoint, evaluation, self._group_values(group_key))
 
     def _write_checkpoint(self, cursor, group_key, expected_version, event, checkpoint, next_check_at):
         if checkpoint.version != expected_version + 1:
@@ -730,10 +624,11 @@ class PostgresCorrelationStore:
                 return 0
         cursor.execute(
             """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
-                      a.signal_status,a.workflow_status,a.event_count,a.last_seen,
+                      a.signal_status,a.workflow_status,a.event_count,a.last_seen,a.evidence_review_required,
                       r.rule_key,r.version,r.handler_revision,r.definition,s.checkpoint_version
                FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
-               JOIN alerts a ON a.rule_key=r.rule_key AND a.correlation_scope=s.correlation_scope
+               JOIN alerts a ON a.rule_key=r.rule_key AND a.rule_version=r.version
+                 AND a.correlation_scope=s.correlation_scope
                  AND a.group_values=s.group_values AND a.workflow_status<>'closed'
                WHERE s.correlation_scope=%s AND s.next_check_at<=%s
                  AND a.signal_status='active'
@@ -752,6 +647,7 @@ class PostgresCorrelationStore:
             workflow,
             count,
             last_seen,
+            review_required,
             rule_key,
             config_version,
             handler_revision,
@@ -817,12 +713,6 @@ class PostgresCorrelationStore:
             )
             if cursor.fetchone() is not None:
                 continue
-            before = {
-                "signal_status": signal,
-                "workflow_status": workflow,
-                "event_count": count,
-                "last_seen": last_seen.isoformat(),
-            }
             safe_context = replace(context, timer_allowed=True)
             facts = handler.on_time(state, safe_context)
             validate_result(handler.metadata, facts, state, safe_context)
@@ -835,34 +725,22 @@ class PostgresCorrelationStore:
                 for item in state.observations
                 if item.event_id in facts.evidence_ids
             ]
-            after = dict(before, signal_status="recovered", outcome=outcome)
-            cursor.execute(
-                """UPDATE alerts SET signal_status='recovered'
-                   WHERE id=%s AND state_version=%s AND signal_status='active'
-                   RETURNING state_version""",
-                (str(alert_id), version),
+            snapshot = AlertSnapshot(
+                version, signal, workflow, count, last_seen, review_required, rule_key, config_version, group_values
             )
-            changed = cursor.fetchone()
-            if changed is None:
-                raise RuntimeError("alert changed while applying quiet timer")
-            cursor.execute(
-                """INSERT INTO alert_state_history(alert_id,state_version,effective_at,
-                      decision_source,reason_code,before_state,after_state,changed_event_locators)
-                   VALUES (%s,%s,%s,'timer',%s,%s::jsonb,%s::jsonb,%s::jsonb)""",
-                (
-                    str(alert_id),
-                    changed[0],
-                    effective_deadline,
-                    facts.reason_code,
-                    json.dumps(before),
-                    json.dumps(after),
-                    json.dumps(timer_evidence),
-                ),
+            recovered_version = self.lifecycle.recover(
+                cursor,
+                alert_id,
+                snapshot,
+                effective_at=effective_deadline,
+                reason=facts.reason_code,
+                outcome=outcome,
+                evidence=timer_evidence,
             )
             payload["last_outcome"] = outcome
             payload["episode_boundary"] = {
                 "effective_at": effective_deadline.isoformat(),
-                "history_version": changed[0],
+                "history_version": recovered_version,
             }
             payload["boundary_baseline_pruned"] = facts.new_state.boundary_baseline_pruned
             cursor.execute(
