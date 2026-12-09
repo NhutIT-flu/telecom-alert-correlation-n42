@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+import ipaddress
 import logging
 from typing import Optional
 
@@ -8,21 +9,42 @@ from app.receiver.metrics import ReceiverMetrics
 
 logger = logging.getLogger(__name__)
 
+# Ngưỡng biên B cho một datagram Syslog UDP theo UC-03 (E2) & TC-ING-004/005 (N42-32)
+DEFAULT_MAX_UDP_PAYLOAD_BYTES = 8192
+FALLBACK_SOURCE_IP = "0.0.0.0"
+
+
+def _extract_source_ip(addr: Optional[tuple[str, int]]) -> str:
+    """Trích xuất và xác thực IP nguồn từ peer address; fallback '0.0.0.0' nếu thiếu/không hợp lệ."""
+    if addr and len(addr) >= 1 and isinstance(addr[0], str):
+        candidate = addr[0].strip()
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            logger.warning("Invalid UDP peer address %r; using fallback %s", addr[0], FALLBACK_SOURCE_IP)
+            return FALLBACK_SOURCE_IP
+    logger.warning("Missing UDP peer address %r; using fallback %s", addr, FALLBACK_SOURCE_IP)
+    return FALLBACK_SOURCE_IP
+
 
 class SyslogUDPProtocol(asyncio.DatagramProtocol):
     """Giao thức xử lý Syslog UDP Socket (Module M1 - BE1).
 
     Tuân thủ tuyệt đối nguyên tắc non-blocking: không parse nghiệp vụ,
-    chỉ đóng gói RawEvent và chuyển tiếp vào bounded queue cho BE2.
+    chỉ kiểm tra biên kích thước, đóng gói RawEvent và chuyển tiếp vào bounded queue cho BE2.
     """
 
     def __init__(
         self,
         queue: asyncio.Queue[RawEvent],
         metrics: Optional[ReceiverMetrics] = None,
+        max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
     ) -> None:
+        if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
+            raise ValueError(f"max_payload_bytes phải là số nguyên lớn hơn 0, nhận được: {max_payload_bytes!r}")
         self.queue = queue
         self.metrics = metrics or ReceiverMetrics()
+        self.max_payload_bytes = max_payload_bytes
         self.transport: Optional[asyncio.DatagramTransport] = None
 
     def connection_made(self, transport: asyncio.DatagramTransport) -> None:  # type: ignore[override]
@@ -38,19 +60,41 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
                 self.metrics.udp_dropped_empty += 1
                 return
 
-            source_ip = addr[0] if addr else "unknown"
+            source_ip = _extract_source_ip(addr)
             received_at = datetime.now(timezone.utc)
 
+            # TC-ING-004/005 & UC-03 (E2): Giữ trọn gói <= B; gói > B cắt về đúng B
+            # kèm payload_truncated=True và original_payload_size để tầng sau không parse nhầm.
+            original_size = len(data)
+            if original_size > self.max_payload_bytes:
+                payload = data[: self.max_payload_bytes]
+                payload_truncated = True
+                original_payload_size: Optional[int] = original_size
+                self.metrics.udp_truncated_total += 1
+                logger.warning(
+                    "Truncated oversized UDP payload from %s: original_bytes=%d, max_bytes=%d",
+                    source_ip,
+                    original_size,
+                    self.max_payload_bytes,
+                )
+            else:
+                payload = data
+                payload_truncated = False
+                original_payload_size = None
+
             event = RawEvent(
-                payload=data,
+                payload=payload,
                 source_ip=source_ip,
                 received_at=received_at,
                 channel="udp",
+                payload_truncated=payload_truncated,
+                original_payload_size=original_payload_size,
             )
 
             # Đẩy vào queue không nghẽn (non-blocking)
             try:
                 self.queue.put_nowait(event)
+                self.metrics.udp_enqueued_total += 1
             except asyncio.QueueFull:
                 self.metrics.udp_queue_full_drops += 1
                 logger.warning(

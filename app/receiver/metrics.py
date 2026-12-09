@@ -7,6 +7,8 @@ class ReceiverMetrics:
     """Bộ đếm metrics nội bộ cho UDP Receiver (Module M1)."""
 
     udp_received_total: int = 0
+    udp_enqueued_total: int = 0
+    udp_truncated_total: int = 0
     udp_dropped_empty: int = 0
     udp_queue_full_drops: int = 0
     udp_errors: int = 0
@@ -15,6 +17,8 @@ class ReceiverMetrics:
         """Trả về bản sao các chỉ số hiện tại."""
         return {
             "udp_received_total": self.udp_received_total,
+            "udp_enqueued_total": self.udp_enqueued_total,
+            "udp_truncated_total": self.udp_truncated_total,
             "udp_dropped_empty": self.udp_dropped_empty,
             "udp_queue_full_drops": self.udp_queue_full_drops,
             "udp_errors": self.udp_errors,
@@ -23,6 +27,8 @@ class ReceiverMetrics:
     def reset(self) -> None:
         """Đặt lại các bộ đếm về 0."""
         self.udp_received_total = 0
+        self.udp_enqueued_total = 0
+        self.udp_truncated_total = 0
         self.udp_dropped_empty = 0
         self.udp_queue_full_drops = 0
         self.udp_errors = 0

@@ -618,7 +618,7 @@ class JuniperNormalizer:
         Loại trừ payload lỗi UTF-8, lỗi ký tự điều khiển, timestamp không hợp lệ/tràn UTC
         và mọi định dạng không phải Juniper (Cisco, Huawei, Linux...).
         """
-        if not raw.payload or len(raw.payload) > MAX_JUNIPER_PAYLOAD_BYTES:
+        if raw.payload_truncated or not raw.payload or len(raw.payload) > MAX_JUNIPER_PAYLOAD_BYTES:
             return False
         try:
             text = raw.payload.decode("utf-8")
@@ -649,6 +649,9 @@ class JuniperNormalizer:
 
     def parse(self, raw: RawEvent) -> JuniperAlertEvent:
         """Giải mã RawEvent an toàn; không ném exception khi payload có byte lỗi hoặc vượt ngưỡng."""
+        if raw.payload_truncated:
+            safe_raw = raw.payload[:MAX_JUNIPER_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+            return _make_juniper_fallback(safe_raw, raw.source_ip, raw.received_at, "payload_truncated")
         if len(raw.payload) > MAX_JUNIPER_PAYLOAD_BYTES:
             safe_raw = raw.payload[:MAX_JUNIPER_PAYLOAD_BYTES].decode("utf-8", errors="replace")
             return _make_juniper_fallback(safe_raw, raw.source_ip, raw.received_at, "payload_too_large")
