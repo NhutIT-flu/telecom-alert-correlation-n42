@@ -1254,6 +1254,62 @@ def test_poller_applies_event_at_quiet_deadline_before_timer(isolated_db) -> Non
     isolated_db.commit()
 
 
+@pytest.mark.parametrize("other_seconds", [9, 11], ids=["other-before-conflict", "other-after-conflict"])
+def test_poller_defers_timestamp_conflict_and_processes_other_interface_in_same_call(isolated_db, other_seconds):
+    baseline = seed_rule_and_event(isolated_db, number=1, seconds=10, state="UP")
+    publisher = PostgresCoveragePublisher(isolated_db, scope="live")
+    first_now = T0 + timedelta(seconds=20)
+    assert publisher.publish(
+        CoverageProof(first_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=first_now
+    )
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="poller-ambiguity-regression")
+    store.acquire_owner()
+    poller = CorrelationPoller(store, PostgresCoverageReader(isolated_db, scope="live", component="normalizer"))
+    # Commit the baseline before either of the two target inputs is available.
+    assert poller.run_once(first_now) == 1
+    group = GroupKey("interface_link_flap", 1, "1", "live", DEVICE, "Gi0/0")
+    committed = store.load_checkpoint(group)
+    assert committed.version == 1 and committed.observations[0].event_id == baseline[0]
+
+    conflict = seed_rule_and_event(isolated_db, number=2, seconds=10, state="DOWN", received_seconds=25)
+    other = seed_rule_and_event(
+        isolated_db, number=3, seconds=other_seconds, interface_name="Gi0/1", received_seconds=26
+    )
+    second_now = T0 + timedelta(seconds=30)
+    assert publisher.publish(
+        CoverageProof(second_now - timedelta(seconds=3), True, False, True, 0, T0), now_utc=second_now
+    )
+    # One call must roll back the mixed batch, guard Gi0/0 and commit Gi0/1.
+    assert poller.run_once(second_now) == 1
+    assert store.load_checkpoint(group) == committed
+    assert poller.worker.cache[group] == committed
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "SELECT correlation_status,correlation_details FROM events WHERE id=%s AND received_at=%s",
+            (str(conflict[0]), conflict[1]),
+        )
+        status, details = cursor.fetchone()
+        assert status == "pending"
+        assert details["rebuild"]["reason_code"] == "HISTORY_ORDERING_AMBIGUOUS"
+        assert details["guard"]["kind"] == "BLOCKED_FOR_QUIET"
+        assert details["guard"]["scope_kind"] == "group"
+        assert details["guard"]["interface_name"] == "Gi0/0"
+        assert details["guard"]["released_at"] is None
+        cursor.execute(
+            "SELECT correlation_status FROM events WHERE id=%s AND received_at=%s", (str(other[0]), other[1])
+        )
+        assert cursor.fetchone()[0] == "processed"
+        cursor.execute("""SELECT group_values->>'interface_name',checkpoint_version,last_event_id::text
+               FROM rule_group_states ORDER BY group_values->>'interface_name'""")
+        assert cursor.fetchall() == [("Gi0/0", 1, str(baseline[0])), ("Gi0/1", 1, str(other[0]))]
+        for table in ("alerts", "alert_events", "alert_state_history"):
+            cursor.execute(f"SELECT count(*) FROM {table}")
+            assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT status,details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone() == ("running", False)
+    isolated_db.commit()
+
+
 def test_poller_reconciles_late_detection_and_continues_other_groups(isolated_db) -> None:
     for index, (seconds, state) in enumerate(
         [(0, "UP"), (10, "DOWN"), (20, "UP"), (40, "DOWN"), (50, "UP"), (60, "UP")]

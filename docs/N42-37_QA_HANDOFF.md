@@ -5,6 +5,38 @@ Baseline bàn giao ban đầu: ngày 2026-12-07, commit `a38dd5b` trên nhánh
 `C:\Projects\vnpt\specs\003-link-flap\` và engine tại
 `C:\Projects\vnpt\specs\002-rule-engine\`.
 
+## Hồi quy hai interface trong cùng lượt poll — 2026-12-09
+
+Bổ sung bằng chứng cho điều kiện TL giữ lại trong review PR #35 trên
+`67d8b3a` và `fef7bbe`. Test nằm tại
+`tests/test_postgres_correlation_integration.py`, hàm
+`test_poller_defers_timestamp_conflict_and_processes_other_interface_in_same_call`.
+
+Setup xử lý baseline Gi0/0=UP tại T=10 và commit trước. Sau đó thêm Gi0/0=DOWN
+cũng tại T=10 cùng một event hợp lệ của Gi0/1, công bố coverage và gọi đúng
+một `run_once(T=30)` cho hai input mục tiêu. Hai biến thể dùng Gi0/1 tại T=9
+(trước conflict) và T=11 (sau conflict) theo thứ tự thời gian nguồn.
+
+| Expected trong cùng lời gọi mục tiêu | Actual cả hai biến thể |
+|---|---|
+| Không thoát bằng exception, Gi0/1 hoàn tất | `run_once` trả 1, Gi0/1 `processed` |
+| Gi0/0 chờ đối soát và có guard nhóm | `pending`, `HISTORY_ORDERING_AMBIGUOUS`, `BLOCKED_FOR_QUIET` |
+| Giữ checkpoint/cache Gi0/0 đã commit | Bằng baseline ban đầu, version 1 |
+| Rollback rồi chọn lại không ghi trùng Gi0/1 | Checkpoint Gi0/1 version 1, đúng event locator |
+| Không ghi alert/history ngoài kết quả hợp lệ | alerts/evidence/history đều 0 với dữ liệu baseline này |
+| Giải phóng receipt và giữ worker chạy | runtime `running`, không còn `inflight` |
+
+Hai ca đạt trên PostgreSQL lab với runtime hiện tại; không cần sửa code app.
+Kiểm tra âm tính trong tiến trình test riêng mô phỏng dừng sau defer làm cả
+hai ca thất bại tại `run_once` (trả 0 thay vì 1). Đã gỡ mô phỏng trước khi
+chạy hồi quy toàn bộ. Đây là bằng chứng bổ sung để TL xác nhận lại, chưa tự
+đóng review hoặc đổi trạng thái Jira.
+
+Hồi quy đầy đủ với PostgreSQL lab đạt **646 passed, 5 skipped, 669 subtests
+passed** trong 184,34 giây, ba cảnh báo deprecation đã có. Black kiểm đủ
+109 file, flake8 và sensitive scan đạt. Đợt này chỉ thêm test và bằng chứng
+QA; không chạy pilot tải mới.
+
 ## Sửa lỗi tồn đọng trước khi đo tải tiếp — 2026-12-09
 
 - Worker một event bắt `AmbiguousOrdering` ở cả nhánh append và rebuild. Event
