@@ -75,6 +75,12 @@ def test_second_candidate_failure_rolls_back_everything_and_survives_restart(iso
     with pytest.raises(BatchFailed):
         engine.run_once(T0 + timedelta(seconds=30))
     assert not engine.worker.cache
+    metrics = engine.metrics.snapshot(engine.store, engine.worker)
+    assert metrics["durable"]["processed"] == 0 and metrics["durable"]["pending"] == 5
+    assert metrics["worker"]["events_evaluated_attempts"] == 6
+    assert metrics["worker"].get("events_committed", 0) == 0
+    assert metrics["worker"]["failed_batches"] == 1
+    assert metrics["revision_errors"] == {str(UUID(int=38)): 1}
     with isolated_db.cursor() as cursor:
         for table in ("alerts", "alert_events", "alert_state_history", "rule_group_states"):
             cursor.execute(f"SELECT count(*) FROM {table}")

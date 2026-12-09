@@ -22,6 +22,7 @@ from app.models.correlation_batch import (
 from app.models.correlation_state import Checkpoint
 from app.services.cleanup_manager import CacheCapacityExceeded, make_cache_room
 from app.services.correlation_input import classify_rule_input
+from app.services.correlation_metrics import CorrelationMetrics
 from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.rule_dispatcher import RuleCandidate, RuleDispatcher
 from app.services.rule_registry import RegistrySnapshot
@@ -43,11 +44,12 @@ def snapshot_references(snapshot):
 
 
 class BatchExecutor:
-    def __init__(self, store, worker, *, max_retries=5, retry_wait=time.sleep):
+    def __init__(self, store, worker, *, max_retries=5, retry_wait=time.sleep, metrics=None):
         if type(max_retries) is not int or not 0 <= max_retries <= 5:
             raise ValueError("max_retries must be between zero and five")
         self.store, self.worker = store, worker
         self.repository = PostgresBatchStore(store)
+        self.metrics = metrics if metrics is not None else CorrelationMetrics()
         self.max_retries, self.retry_wait = max_retries, retry_wait
         self.current_batch_id = None
         self.last_deferred = False
@@ -206,12 +208,14 @@ class BatchExecutor:
             if should_abort():
                 raise BatchShutdown("shutdown grace expired")
             event, existing = self.repository.load_event(transaction.cursor, entry)
+            self.metrics.counts["events_evaluated_attempts"] += 1
             self.failure_context = {"phase": "timer", "event_locator": locator(event)}
             transaction.recover_before(event.event_time, timer_decision)
             candidates = tuple(
                 RuleCandidate(snapshot.by_id(UUID(item["rule_id"])), item["allow_new_group"])
                 for item in entry["candidates"]
             )
+            self.metrics.counts["rule_candidates_attempted"] += len(candidates)
             dispositions, guards, rebuilt = [], [], []
             for candidate in candidates:
                 if should_abort():
@@ -284,6 +288,7 @@ class BatchExecutor:
                     )
                     continue
                 try:
+                    self.metrics.counts["handler_calls"] += 1
                     facts = rule.handler.on_event(event.model_copy(deep=True), state, context)
                 except AmbiguousOrdering:
                     raise BatchDeferred(event, rule.rule_id, group, "HISTORY_ORDERING_AMBIGUOUS") from None
@@ -350,6 +355,7 @@ class BatchExecutor:
         should_abort=lambda: False,
         stop_retry=lambda: False,
     ):
+        batch_started = time.monotonic()
         self.last_deferred = False
         if snapshot.scope != self.store.scope:
             raise BatchFailed("registry/workset scope mismatch")
@@ -416,6 +422,8 @@ class BatchExecutor:
                 )
             if receipt.get("attempts", 0) > self.max_retries:
                 self.repository.fail(receipt, "RETRIES_EXHAUSTED")
+                self.metrics.counts["failed_batches"] += 1
+                self.metrics.error(None)
                 raise BatchFailed("batch retry budget exhausted")
             receipt = self.repository.start_attempt(receipt)
             transaction = None
@@ -437,13 +445,16 @@ class BatchExecutor:
                         transaction.finish()
                 if not proof_current:
                     self.repository.pause_unstarted_attempt(receipt)
+                    self.metrics.counts["coverage_pauses"] += 1
                     return 0
             except BatchDeferred as deferred:
                 self.repository.defer(receipt, deferred)
+                self.metrics.counts["deferred_batches"] += 1
                 self.last_deferred = True
                 return 0
             except BatchOwnerChanged:
                 self.repository.replan_closed_owner(receipt)
+                self.metrics.counts["owner_replans"] += 1
                 self.last_deferred = True
                 return 0
             except BatchShutdown:
@@ -453,6 +464,7 @@ class BatchExecutor:
                 # Never guess whether a failed COMMIT response means rollback.
                 outcome = self.repository.outcome(receipt)
                 if outcome == "COMMITTED":
+                    self.metrics.counts["commit_responses_reconciled"] += 1
                     for group in transaction.touched & cache.keys():
                         state = self.store.load_checkpoint(group)
                         if state.version:
@@ -464,6 +476,7 @@ class BatchExecutor:
                     if stop_retry() or should_abort():
                         self.repository.stopped()
                         return 0
+                    self.metrics.counts["batch_retries"] += 1
                     self.retry_wait(min(0.5 * 2 ** (receipt["attempts"] - 1), 8.0))
                     continue
                 self.repository.fail(
@@ -471,7 +484,15 @@ class BatchExecutor:
                     "RETRIES_EXHAUSTED" if self.transient(error) else "HANDLER_OR_SCHEMA_ERROR",
                     context=dict(self.failure_context, error_type=type(error).__name__),
                 )
+                self.metrics.counts["failed_batches"] += 1
+                self.metrics.error(self.failure_context.get("rule_id"))
                 raise BatchFailed("batch failed; progress stopped until authorized recovery") from error
             break
         self.publish_cache(cache, snapshot)
+        self.metrics.counts["events_committed"] += len(receipt["inputs"])
+        self.metrics.counts["rule_dispositions_committed"] += sum(
+            len(entry["candidates"]) for entry in receipt["inputs"]
+        )
+        self.metrics.counts["batches_committed"] += 1
+        self.metrics.batch(time.monotonic() - batch_started)
         return len(receipt["inputs"])

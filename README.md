@@ -135,6 +135,9 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 - **Tài liệu Swagger OpenAPI**: `http://127.0.0.1:8000/docs`
 - **Chạy kiểm thử Unit Test**: `python -m unittest discover -s tests -p "test_*.py"`
 
+Đo tải LinkFlap trong PostgreSQL lab theo [hướng dẫn và kết quả T062](tests/performance/README.md).
+Phép đo DB và nghiệm thu độ trễ hiển thị được ghi riêng.
+
 ---
 
 ## 5. Quy chuẩn Đóng góp & Phát triển (Git Flow)

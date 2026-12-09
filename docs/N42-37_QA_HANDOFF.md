@@ -184,6 +184,18 @@ receipt trước và sau cutoff, proof đổi trước commit, raw backlog và e
 deadline, cùng ACTIVATE sau gap. Hai cảnh báo pytest do môi trường thiếu
 pytest-asyncio. Black, flake8 và quét dữ liệu nhạy cảm đạt.
 
+## Chỉ số và pilot tải T062
+
+Đã bổ sung metric worker và bộ phát tải Storage v2. Bốn pilot 1.000 interface
+ở 1/5 rule đều ghi đủ 7.000 input. Worker hoàn tất 400–1.100 event và còn
+5.900–6.600 pending sau thời gian chờ. Lượt smoke năm rule đối soát đủ 22
+event, 110 disposition và 10 alert. T062/T053 còn mở cho phép đo một giờ và
+độ trễ hiển thị. Xem [bảng pilot và cách tái lập](../tests/performance/README.md).
+
+Toàn bộ pytest local đạt **626 passed, 5 skipped**, cùng 653 subtests passed.
+Đã chạy với PostgreSQL lab. Black/flake8 và sensitive scan đạt. Các cảnh báo
+deprecation và cấu hình Git riêng cho test Windows được ghi trong README tải.
+
 ## Phụ thuộc trước nghiệm thu end-to-end
 
 1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`
