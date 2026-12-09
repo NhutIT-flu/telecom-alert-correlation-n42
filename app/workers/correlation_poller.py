@@ -5,6 +5,8 @@ import json
 import os
 import signal
 import time
+import math
+from contextlib import closing
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -14,6 +16,7 @@ from app.store.postgres_correlation import PostgresCorrelationStore
 from app.workers.correlation import CorrelationWorker
 from app.workers.correlation_batch import BatchExecutor
 from app.workers.recovery_timer import PostgresCoverageReader
+from app.workers.rule_health import instance_path
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,8 @@ class CorrelationPoller:
         self.stop_requested = False
         self.shutdown_deadline = None
         self.previous_cutoff: datetime | None = None
+        self.worker_state = "starting"
+        self.wait_reason = None
 
     def request_stop(self, *, grace_seconds=30):
         if not self.stop_requested:
@@ -62,9 +67,11 @@ class CorrelationPoller:
         snapshot = self.coverage.read(now)
         decision = advance_source_cutoff(snapshot, self.previous_cutoff)
         if not decision.timer_allowed or decision.source_cutoff is None:
+            self.worker_state, self.wait_reason = "waiting_coverage", decision.reason_code
             self.metrics.counts["coverage_blocked_polls"] += 1
             return 0
         self.previous_cutoff = decision.source_cutoff
+        self.worker_state, self.wait_reason = "running", None
         registry = self.store.load_rule_registry()
 
         def fresh_decision():
@@ -106,12 +113,20 @@ class CorrelationPoller:
                 cache[group] = self.store.load_checkpoint(group)
             self.worker.cache = cache
 
-    def run_forever(self, *, poll_seconds: float = 0.2, metrics_seconds: float = 0) -> None:
-        if poll_seconds <= 0 or metrics_seconds < 0:
+    def run_forever(
+        self, *, poll_seconds: float = 0.2, metrics_seconds: float = 0, heartbeat_seconds: float = 0
+    ) -> None:
+        if not all(math.isfinite(v) for v in (poll_seconds, metrics_seconds, heartbeat_seconds)) or (
+            poll_seconds <= 0 or metrics_seconds < 0 or heartbeat_seconds < 0
+        ):
             raise ValueError("invalid polling or metrics interval")
         next_report = time.monotonic() + metrics_seconds
+        next_heartbeat = 0
         while not self.stop_requested:
             count = self.run_once()
+            if heartbeat_seconds and time.monotonic() >= next_heartbeat:
+                self.batch.repository.heartbeat(self.worker_state, self.wait_reason)
+                next_heartbeat = time.monotonic() + heartbeat_seconds
             if metrics_seconds and time.monotonic() >= next_report:
                 self._log_metrics()
                 next_report = time.monotonic() + metrics_seconds
@@ -120,6 +135,8 @@ class CorrelationPoller:
                 continue
             time.sleep(poll_seconds)
         self.batch.repository.stopped()
+        if heartbeat_seconds:
+            self.batch.repository.heartbeat("stopped")
 
     def _log_metrics(self):
         try:
@@ -132,14 +149,22 @@ def main() -> None:
     import psycopg2
 
     dsn = os.environ["N42_DATABASE_DSN"]
+    if not dsn.strip():
+        raise ValueError("N42_DATABASE_DSN is required")
     scope = os.environ.get("N42_CORRELATION_SCOPE", "live")
     component = os.environ["N42_COVERAGE_COMPONENT"]
     poll_seconds = float(os.environ.get("N42_CORRELATION_POLL_SECONDS", "0.2"))
     metrics_seconds = float(os.environ.get("N42_CORRELATION_METRICS_SECONDS", "0"))
     cache_groups = int(os.environ.get("N42_CORRELATION_CACHE_GROUPS", "1024"))
+    heartbeat_seconds = float(os.environ.get("N42_RULE_HEARTBEAT_SECONDS", "5"))
+    if not math.isfinite(heartbeat_seconds) or heartbeat_seconds <= 0:
+        raise ValueError("heartbeat interval must be finite and positive")
+    owner = f"correlation-{uuid4()}"
+    instance_path().write_text(owner, encoding="utf-8")
     logging.basicConfig(level=logging.INFO)
-    with psycopg2.connect(dsn) as connection:
-        store = PostgresCorrelationStore(connection, scope=scope, owner_instance_id=f"correlation-{uuid4()}")
+    # Store operations own transaction boundaries; this context only closes the session.
+    with closing(psycopg2.connect(dsn)) as connection:
+        store = PostgresCorrelationStore(connection, scope=scope, owner_instance_id=owner)
         store.acquire_owner()
         store.load_rule_registry()
         poller = CorrelationPoller(
@@ -149,8 +174,11 @@ def main() -> None:
         )
         signal.signal(signal.SIGTERM, lambda *_: poller.request_stop())
         signal.signal(signal.SIGINT, lambda *_: poller.request_stop())
+        poller.batch.repository.heartbeat("starting")
         try:
-            poller.run_forever(poll_seconds=poll_seconds, metrics_seconds=metrics_seconds)
+            poller.run_forever(
+                poll_seconds=poll_seconds, metrics_seconds=metrics_seconds, heartbeat_seconds=heartbeat_seconds
+            )
         except Exception:
             if metrics_seconds:
                 poller._log_metrics()

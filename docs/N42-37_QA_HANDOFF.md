@@ -5,6 +5,58 @@ Baseline bàn giao ban đầu: ngày 2026-12-07, commit `a38dd5b` trên nhánh
 `C:\Projects\vnpt\specs\003-link-flap\` và engine tại
 `C:\Projects\vnpt\specs\002-rule-engine\`.
 
+## Rule worker trong Docker Compose
+
+Service `rule-worker` dùng Dockerfile hiện có và entrypoint
+`python -m app.workers.correlation_poller`. Profile `rule` tách khỏi app/QA.
+Không mở port mới, không tự tạo rule hoặc công bố coverage thay upstream.
+
+Đặt `N42_RULE_DATABASE_DSN` trong môi trường riêng: DSN phải trỏ đúng DB
+Storage v2 đã khởi tạo; trong mạng Compose dùng hostname `db`. Không commit DSN.
+Sau đó chạy từ thư mục repo:
+
+```powershell
+docker compose --profile rule up -d --build rule-worker
+docker compose logs -f rule-worker
+docker compose exec rule-worker python -m app.workers.rule_health
+docker compose stop rule-worker
+```
+
+Nếu dùng DB đã chạy ở project khác, đặt DSN tới địa chỉ container truy cập
+được (Docker Desktop thường dùng `host.docker.internal`), rồi dùng
+`docker compose --profile rule up -d --no-deps --build rule-worker` để
+không tạo lại service DB đang được quản lý ở project khác.
+
+Các biến tùy chọn: `N42_CORRELATION_SCOPE=live`,
+`N42_COVERAGE_COMPONENT=normalizer`, `N42_CORRELATION_POLL_SECONDS=0.2`,
+`N42_CORRELATION_CACHE_GROUPS=1024`, `N42_CORRELATION_METRICS_SECONDS=30`,
+`N42_RULE_HEARTBEAT_SECONDS=5`, `N42_RULE_HEALTH_MAX_AGE=120`.
+Tuổi heartbeat tối đa cần lớn hơn thời gian batch/retry được phép khi điều chỉnh tải.
+
+Heartbeat ghi vào component `correlation` của đúng scope, chỉ cập nhật phần
+`details.worker`, owner và heartbeat; không xóa receipt/audit/failed barrier.
+Probe đọc instance ID trong file tạm của container và đối chiếu owner DB.
+Tuổi heartbeat dùng đồng hồ DB. `waiting_coverage` là healthy nhưng chưa sẵn
+sàng chốt dữ liệu; thiếu/stale heartbeat, sai owner, failed hoặc stopped trả
+exit 1. Compose restart khi tiến trình lỗi; healthcheck unhealthy tự nó không
+khởi động lại container. SIGTERM có grace 30 giây trong worker, Compose cho 45 giây.
+
+Đã sửa entrypoint dùng context đóng kết nối thay cho context transaction
+bao ngoài, để các thao tác store tự sở hữu transaction và không bị lỗi
+`connection cannot be re-entered recursively`.
+
+Smoke dùng dữ liệu giả lập, DB/container tạm riêng, không đụng DB ứng dụng:
+đặt `N42_TEST_DB_DSN` có quyền tạo DB lab, rồi chạy
+`python -m tests.rule_worker_container_smoke`. Từ container, host DB mặc định
+là `host.docker.internal`; đổi `N42_DOCKER_DB_HOST` nếu lab dùng địa chỉ khác.
+Kết quả đã chạy: chờ coverage vẫn healthy và giữ pending; có proof thì xử lý;
+SIGTERM ghi stopped/exit 0; restart giữ checkpoint và xử lý event tiếp đúng một lần.
+
+Hồi quy cuối với PostgreSQL lab: **658 passed, 5 skipped, 669 subtests passed**,
+199,71 giây; ba cảnh báo deprecation đã có. Black kiểm đủ 112 file, flake8,
+sensitive scan và `docker compose --profile rule config --quiet` đạt.
+Image cuối đã build và chạy smoke thành công. DB/container thử nghiệm được dọn sau test.
+
 ## Hồi quy hai interface trong cùng lượt poll — 2026-12-09
 
 Bổ sung bằng chứng cho điều kiện TL giữ lại trong review PR #35 trên

@@ -337,6 +337,28 @@ class PostgresBatchStore:
                     (self.store.scope, self.store.owner_instance_id),
                 )
 
+    def heartbeat(self, state, reason=None):
+        if state not in ("starting", "running", "waiting_coverage", "stopped", "failed"):
+            raise ValueError("invalid worker state")
+        with self.connection, self.connection.cursor() as cursor:
+            self.assert_owner(cursor)
+            cursor.execute(
+                """INSERT INTO pipeline_runtime_status
+                (component,correlation_scope,owner_instance_id,status,heartbeat_at,details)
+                VALUES ('correlation',%s,%s,%s,clock_timestamp(),%s::jsonb)
+                ON CONFLICT (component,correlation_scope) DO UPDATE
+                SET owner_instance_id=EXCLUDED.owner_instance_id,heartbeat_at=EXCLUDED.heartbeat_at,
+                status=CASE WHEN pipeline_runtime_status.status='failed' THEN 'failed' ELSE EXCLUDED.status END,
+                details=pipeline_runtime_status.details || EXCLUDED.details,
+                row_version=pipeline_runtime_status.row_version+1""",
+                (
+                    self.store.scope,
+                    self.store.owner_instance_id,
+                    "failed" if state == "failed" else ("stopped" if state == "stopped" else "running"),
+                    json.dumps({"worker": {"state": state, "reason": reason}}),
+                ),
+            )
+
     def requeue_failed(self, *, actor, reason, request_id, authorize=None):
         """Trusted administrative boundary; no unauthenticated reset or skip path."""
         if authorize is None or authorize(actor, self.store.scope) is not True:
