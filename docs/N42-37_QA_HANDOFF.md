@@ -1,9 +1,32 @@
 # N42-37 — Bằng chứng kiểm chứng LinkFlap
 
-Ngày đo: 2026-12-07. Code và ca kiểm thử: commit `a38dd5b` trên nhánh
+Baseline bàn giao ban đầu: ngày 2026-12-07, commit `a38dd5b` trên nhánh
 `feature/N42-37-sliding-window-engine`. Specs chuẩn nằm ngoài repo ứng dụng tại
 `C:\Projects\vnpt\specs\003-link-flap\` và engine tại
 `C:\Projects\vnpt\specs\002-rule-engine\`.
+
+## Sửa lỗi tồn đọng trước khi đo tải tiếp — 2026-12-09
+
+- Worker một event bắt `AmbiguousOrdering` ở cả nhánh append và rebuild. Event
+  giữ pending, ghi `HISTORY_ORDERING_AMBIGUOUS` cùng guard `BLOCKED_FOR_QUIET`,
+  giải phóng receipt và báo `LateRebuildRequired` theo hợp đồng defer hiện có.
+  Checkpoint/cache/alert/history đã commit giữ nguyên; caller xử lý defer bằng
+  exception này, không coi đó là kết quả NONE thành công.
+- Codec checkpoint từ chối hơn 10.000 observation trước khi tạo đối tượng
+  Observation. Cùng một giới hạn được dùng khi đọc và ghi; không thay dữ liệu
+  lỗi bằng checkpoint rỗng. Đã kiểm đúng 10.000 round-trip và 10.001 bị từ chối.
+- Test PostgreSQL kiểm guard qua worker restart, recovery bị chặn và interface
+  khác vẫn xử lý. Test handler vượt 256 KiB kiểm rollback toàn batch, không
+  công bố cache và giữ failed barrier sau restart. Fail-stop theo scope vẫn
+  là chính sách lỗi thực thi hiện hành, không đổi thành bỏ qua riêng nhóm.
+- Hồi quy toàn bộ với PostgreSQL lab: **573 passed, 5 skipped, 653 subtests
+  passed**, 149,14 giây. Hai cảnh báo deprecation từ dependency. Black kiểm
+  đủ 92 file, flake8 và sensitive scan đạt. Test dùng requirements pin Python
+  3.12; đặt `GIT_CONFIG_COUNT=0` riêng trong tiến trình chạy test trên Windows.
+- Review TL hiện có trên PR #35 thuộc HEAD `7d97b3d`; bản sửa mới cần reviewer
+  xác nhận lại. Chưa có approval mới. PR không được merge.
+- Các phụ thuộc UDP/API, công bố revision có phân quyền/audit và hiển thị UI
+  vẫn mở. Chưa chạy lại pilot tải hoặc tối ưu hiệu năng trong đợt sửa lỗi này.
 
 ## Môi trường và lệnh kiểm chứng
 
@@ -14,10 +37,10 @@ Ngày đo: 2026-12-07. Code và ca kiểm thử: commit `a38dd5b` trên nhánh
   pytest sẽ skip ca DB và không tạo bằng chứng tích hợp:
 
   ```powershell
-  uv run --no-project --python 3.12 --with psycopg2-binary==2.9.10 --with pydantic==2.14.3 --with pytest==9.2.0 --with ruamel-yaml==0.18.16 python -m pytest -q tests/test_worker_restart.py tests/test_sliding_window.py tests/test_correlation_input.py tests/test_postgres_correlation_integration.py tests/test_rules_config.py
+  uv run --no-project --python 3.12 --with-requirements requirements.txt python -m pytest -q
   ```
 
-- Kết quả thực tế: **155 passed**, 2 cảnh báo cấu hình pytest do môi trường đo không
+- Kết quả lịch sử tại `a38dd5b`: **155 passed**, 2 cảnh báo cấu hình pytest do môi trường đo không
   cài `pytest-asyncio` (`asyncio_default_fixture_loop_scope`, `asyncio_mode`).
   `git diff --check` sạch. `black` và `flake8` đã qua ở lần bàn giao trước;
   chưa chạy lại trên commit này vì môi trường hiện không có hai công cụ đó.

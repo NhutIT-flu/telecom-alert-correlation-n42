@@ -8,7 +8,8 @@ import pytest
 from app.handlers.link_flap import LinkFlapHandler
 from app.services.handler_contract import EvaluationContext, RuleResult, validate_result
 from app.services.handler_contract import HistoryContext, HistoryFact, HistoryRequest, SafeHandlerDefaults
-from app.models.correlation_state import restore_checkpoint
+from app.models.correlation_state import Checkpoint, checkpoint_payload, restore_checkpoint
+from app.services.sliding_window import Observation
 from tests.test_worker_restart import GROUP, T0, event
 
 
@@ -19,6 +20,26 @@ def context(seconds=200, **changes):
         now_utc=T0 + timedelta(seconds=seconds + 3),
         **changes,
     )
+
+
+def test_restore_rejects_observation_budget_before_decoding():
+    observation = {
+        "event_id": str(event(1, 0, "UP").event_id),
+        "event_time": T0.isoformat(),
+        "received_at": T0.isoformat(),
+        "interface_state": "UP",
+    }
+    payload = {"history_complete": True, "observations": [observation] * 10_001}
+    with pytest.raises(RuntimeError, match="budget"):
+        restore_checkpoint(GROUP, payload, 1)
+
+
+def test_checkpoint_observation_limit_roundtrips_and_rejects_overflow_on_write():
+    observations = tuple(Observation(GROUP, event(i, 0, "UP").event_id, T0, "UP", T0) for i in range(1, 10_001))
+    state = Checkpoint(1, observations, True)
+    assert restore_checkpoint(GROUP, checkpoint_payload(state), 1) == state
+    with pytest.raises(RuntimeError, match="budget"):
+        checkpoint_payload(replace(state, observations=observations + (observations[-1],)))
 
 
 def test_handler_has_five_operations_and_versioned_metadata():

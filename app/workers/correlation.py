@@ -17,6 +17,7 @@ from app.services.cleanup_manager import make_cache_room
 from app.services.handler_contract import EvaluationContext, validate_result
 from app.services.correlation_input import InputDecision, classify_link_flap_input
 from app.services.sliding_window import (
+    AmbiguousOrdering,
     GroupKey,
     WindowEvaluation,
 )
@@ -161,7 +162,11 @@ class CorrelationWorker:
                 self.store.defer_rebuild(group, event, batch_id, "LATE_HISTORY_OR_ALERT")
                 raise LateRebuildRequired("late event needs persisted history and alert reconciliation")
             context = replace(context, mode="rebuild")
-        facts = handler.on_event(event.model_copy(deep=True), durable, context)
+        try:
+            facts = handler.on_event(event.model_copy(deep=True), durable, context)
+        except AmbiguousOrdering:
+            self.store.defer_rebuild(group, event, batch_id, "HISTORY_ORDERING_AMBIGUOUS")
+            raise LateRebuildRequired("ambiguous source ordering requires history reconciliation") from None
         validate_result(handler.metadata, facts, durable, context)
         if facts.evaluation_status != "READY":
             self.store.defer_rebuild(group, event, batch_id, facts.reason_code)

@@ -6,6 +6,8 @@ from uuid import UUID
 
 from app.services.sliding_window import GroupKey, Observation, _require_utc
 
+MAX_CHECKPOINT_OBSERVATIONS = 10_000
+
 
 @dataclass(frozen=True)
 class Checkpoint:
@@ -49,6 +51,8 @@ def restore_checkpoint(group: GroupKey, payload: dict, version: int, schema_vers
     """Decode the existing storage v1 payload; restore failure never means empty."""
     if schema_version != 1 or not isinstance(payload, dict) or payload.get("history_complete") is not True:
         raise RuntimeError("checkpoint schema or history is unavailable")
+    if not isinstance(payload.get("observations"), list) or len(payload["observations"]) > MAX_CHECKPOINT_OBSERVATIONS:
+        raise RuntimeError("checkpoint observation budget or schema unavailable")
     try:
         observations = tuple(
             Observation(
@@ -83,7 +87,7 @@ def checkpoint_payload(checkpoint: Checkpoint) -> dict:
     """One storage codec shared by legacy and atomic-batch writes."""
     from app.services.sliding_window import episode_history
 
-    if not checkpoint.history_complete or len(checkpoint.observations) > 10_000:
+    if not checkpoint.history_complete or len(checkpoint.observations) > MAX_CHECKPOINT_OBSERVATIONS:
         raise RuntimeError("checkpoint history or observation budget unavailable")
     episode_history(
         checkpoint.observations, checkpoint.episode_boundary, baseline_pruned=checkpoint.boundary_baseline_pruned

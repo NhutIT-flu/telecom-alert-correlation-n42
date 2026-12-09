@@ -1,6 +1,7 @@
 """Atomic multi-event/multi-rule worksets on disposable PostgreSQL databases."""
 
 from datetime import timedelta
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -38,6 +39,37 @@ def seed_stream(db, count=6):
     return [
         seed_rule_and_event(db, number=i + 1, seconds=i, state="UP" if i % 2 == 0 else "DOWN") for i in range(count)
     ]
+
+
+def test_oversized_handler_state_rolls_back_and_preserves_failure_barrier(isolated_db, monkeypatch):
+    seed_stream(isolated_db)
+    engine = poller(isolated_db)
+    original = LinkFlapHandler.on_event
+
+    def oversized(self, event, state, context):
+        result = original(self, event, state, context)
+        if event.event_id == UUID(int=6):
+            observations = result.new_state.observations
+            result = replace(
+                result, new_state=replace(result.new_state, observations=observations[:1] * 3000 + observations[1:])
+            )
+        return result
+
+    monkeypatch.setattr(LinkFlapHandler, "on_event", oversized)
+    with pytest.raises(BatchFailed, match="failed") as failure:
+        engine.run_once(T0 + timedelta(seconds=30))
+    assert "payload budget" in str(failure.value.__cause__)
+    assert not engine.worker.cache
+    with isolated_db.cursor() as cursor:
+        for table in ("alerts", "alert_events", "alert_state_history", "rule_group_states"):
+            cursor.execute(f"SELECT count(*) FROM {table}")
+            assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT correlation_status,count(*) FROM events GROUP BY correlation_status ORDER BY 1")
+        assert cursor.fetchall() == [("failed", 1), ("pending", 5)]
+    isolated_db.commit()
+    monkeypatch.setattr(LinkFlapHandler, "on_event", original)
+    with pytest.raises(BatchFailed):
+        CorrelationPoller(engine.store, SafeCoverage()).run_once(T0 + timedelta(seconds=30))
 
 
 def test_hundred_events_five_rules_commit_exactly_once(isolated_db):

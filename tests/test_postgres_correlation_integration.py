@@ -11,7 +11,7 @@ import pytest
 from app.store.postgres_correlation import PostgresCorrelationStore
 from app.services.sliding_window import GroupKey
 from app.services.source_coverage import CutoffDecision
-from app.workers.correlation import CorrelationWorker
+from app.workers.correlation import CorrelationWorker, LateRebuildRequired
 from app.workers.correlation_poller import CorrelationPoller
 from app.workers.coverage_publisher import CoverageProof, PostgresCoveragePublisher
 from app.workers.recovery_timer import PostgresCoverageReader, RecoveryTimer
@@ -135,6 +135,42 @@ def process(worker, locator):
         window_seconds=60,
         min_transitions=5,
     )
+
+
+def test_legacy_ambiguity_guard_survives_restart_and_blocks_recovery(isolated_db):
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=i * 5, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="ambiguity-regression")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in locators:
+        process(worker, locator)
+    group = GroupKey("interface_link_flap", 1, "1", "live", DEVICE, "Gi0/0")
+    committed = store.load_checkpoint(group)
+    conflict = seed_rule_and_event(isolated_db, number=7, seconds=25, state="UP", received_seconds=29)
+    for current in (worker, CorrelationWorker(store)):
+        with pytest.raises(LateRebuildRequired, match="ambiguous"):
+            process(current, conflict)
+        assert store.load_checkpoint(group) == committed
+    assert worker.cache[group] == committed
+    other = seed_rule_and_event(isolated_db, number=8, seconds=26, interface_name="Gi0/1")
+    assert process(worker, other) is not None
+    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == 0
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT correlation_status,correlation_details FROM events WHERE id=%s", (str(conflict[0]),))
+        status, details = cursor.fetchone()
+        assert status == "pending"
+        assert details["guard"]["kind"] == "BLOCKED_FOR_QUIET"
+        assert details["rebuild"]["reason_code"] == "HISTORY_ORDERING_AMBIGUOUS"
+        cursor.execute("SELECT signal_status FROM alerts")
+        assert cursor.fetchall() == [("active",)]
+        cursor.execute("SELECT count(*) FROM alert_state_history")
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("SELECT details ? 'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+        assert cursor.fetchone()[0] is False
+    isolated_db.commit()
 
 
 def add_registry_rule(db, *, number=38, rule_key="second_link_flap", version="1", threshold=5, activated_at=T0):

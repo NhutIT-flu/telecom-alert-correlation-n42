@@ -165,6 +165,28 @@ def test_missing_history_fails_before_commit() -> None:
     assert not store.completed
 
 
+@pytest.mark.parametrize("later_observation", [False, True])
+def test_ambiguous_ordering_defers_without_changing_committed_state(later_observation) -> None:
+    baseline = event(1, 5, "UP")
+    conflict = event(3, 5, "DOWN")
+    known = [baseline] + ([event(2, 10, "UP")] if later_observation else [])
+    store = TransactionalStoreFake(known + [conflict])
+    worker = CorrelationWorker(store)
+    for item in known:
+        process(worker, item)
+    committed = store.checkpoints[GROUP]
+    cache = worker.cache.copy()
+    for current in (worker, CorrelationWorker(store)):
+        with pytest.raises(LateRebuildRequired, match="ambiguous"):
+            process(current, conflict)
+        assert store.deferred[(conflict.event_id, conflict.received_at)] == "HISTORY_ORDERING_AMBIGUOUS"
+        assert store.checkpoints[GROUP] == committed
+        assert (conflict.event_id, conflict.received_at) not in store.completed
+        assert not store.inflight
+    assert worker.cache == cache
+    assert len(store.results) == len(known)
+
+
 def test_late_event_without_alert_rebuilds_affected_endpoints() -> None:
     baseline, first, late = event(1, 0, "UP"), event(2, 10, "DOWN"), event(3, 5, "UP")
     store = TransactionalStoreFake([baseline, first, late])
