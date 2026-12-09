@@ -140,8 +140,8 @@ Phép đo DB và nghiệm thu độ trễ hiển thị được ghi riêng.
 
 Worker correlation nạp revision từ bảng PostgreSQL `rules` qua registry và giữ
 snapshot trong tiến trình. Công bố revision mới cần khởi động lại worker có
-kiểm soát. `app/services/rules.yaml` là catalog nháp để kiểm tra offline.
-FastAPI khởi động độc lập với catalog này. Công cụ công bố revision có quyền
+kiểm soát. DB là nguồn cấu hình rule duy nhất. Catalog YAML và loader nháp
+đã được gỡ. Công cụ công bố revision có quyền
 và audit còn là phần cần triển khai theo hợp đồng của nhóm.
 
 ---

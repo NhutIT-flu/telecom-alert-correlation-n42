@@ -28,9 +28,9 @@
 
 The PostgreSQL adapter reads `rules` and the revisions referenced by durable
 checkpoints, unclosed alerts and inflight receipts. No YAML fallback is read.
-FastAPI startup also runs independently of the draft YAML catalog. Its lifespan
-does not populate `application.state.rule_configuration`. The offline loader and
-draft fixtures remain available for configuration-authoring tests.
+The draft YAML catalog, loader and fixtures have been removed. FastAPI startup
+does not populate `application.state.rule_configuration`. Rule definitions are
+validated against the database revision schema and registered handler metadata.
 The owner process pins its validated snapshot; configuration changes require a
 controlled restart, not automatic hot reload. Database DDL already rejects changes
 to immutable rule content. This change does not add a public rule editing API or

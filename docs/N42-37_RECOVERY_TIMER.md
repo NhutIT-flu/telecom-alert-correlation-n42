@@ -24,9 +24,8 @@ python -m app.workers.correlation_poller
 ```
 
 The LinkFlap revision must be enabled and activated in `rules` with a valid
-definition. The checked-in `rules.yaml` remains disabled until that publication
-step is approved. This worker revision accepts `quiet_seconds=60`; other values
-fail at startup of a polling cycle instead of silently using the wrong deadline.
+definition. PostgreSQL `rules` is the sole rule configuration source. Parameters
+and recovery policy are validated against the registered handler schema at startup.
 The default event batch is 500 and idle polling interval is 200 ms.
 
 If a late event needs history or alert reconciliation, the poller records
