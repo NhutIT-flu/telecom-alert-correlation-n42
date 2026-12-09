@@ -5,6 +5,31 @@ Baseline bàn giao ban đầu: ngày 2026-12-07, commit `a38dd5b` trên nhánh
 `C:\Projects\vnpt\specs\003-link-flap\` và engine tại
 `C:\Projects\vnpt\specs\002-rule-engine\`.
 
+## Khôi phục receipt sát 1 MiB — review ngày 2026-12-09
+
+Đã tái hiện lỗi: receipt hợp lệ có thể vượt 1 MiB sau khi thêm owner trước đó
+và bộ đếm adoption; lần restore tiếp theo dừng với `receipt budget exceeded`.
+
+- Dùng cùng JSON compact để tính byte khi prepare, ghi tham số JSONB và restore.
+  Không thay đổi schema v2, fingerprint, event locator hay registry snapshot.
+- Batch mới chừa 4 KiB trong giới hạn 1 MiB cho metadata owner/retry/failure.
+  Hai owner VARCHAR(100) có thể chiếm 2.400 byte khi escape Unicode; phần còn
+  lại dành cho bộ đếm và failure context. Trước mọi lần lưu receipt, store kiểm
+  tổng byte thực tế và rollback nếu vượt giới hạn.
+- Receipt cũ được đọc lại từ JSONB và mã hóa compact, tránh từ chối chỉ vì
+  khoảng trắng của cách mã hóa trước đây; không tách hoặc chọn lại workset.
+- Ba ca hồi quy mới đã chạy trên lab: reserve cho hai owner Unicode dài tối đa
+  và failure metadata; receipt cũ trong 14 byte sát ngưỡng 1 MiB qua hai lần đổi
+  kết nối/owner và counter 9 → 10; receipt quá lớn bị từ chối mà input vẫn pending.
+  Ca restart kiểm chứng `CorrelationPoller.run_once()` xử lý đúng workset và
+  batch ID đã cố định, xóa receipt khi hoàn tất và không tạo alert giả.
+
+Kiểm chứng ngày 2026-12-10: toàn bộ pytest trên Python 3.12.16/PostgreSQL 16
+đạt **676 passed, 5 skipped, 669 subtests passed** trong 276,88 giây; ba cảnh
+báo deprecation đã có. Black kiểm đủ 114 file, flake8 và sensitive scan đạt.
+AI-kit validator đạt 0 lỗi, 5 cảnh báo tài liệu có sẵn (chạy với output UTF-8
+trên Windows). PR #35 tiếp tục chờ TL review lại; không merge.
+
 ## Metric đầu vào T032
 
 `app/services/input_metrics.py` tổng hợp dữ liệu đã lưu theo scope và đưa vào

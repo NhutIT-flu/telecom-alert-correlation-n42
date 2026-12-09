@@ -6,7 +6,15 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from app.models.correlation_batch import BatchDeferred, BatchFailed, BatchOwnerChanged, fingerprint, input_guard
+from app.models.correlation_batch import (
+    BatchDeferred,
+    BatchFailed,
+    BatchOwnerChanged,
+    MAX_RECEIPT_BYTES,
+    fingerprint,
+    input_guard,
+    receipt_json,
+)
 from app.models.correlation_state import Checkpoint, checkpoint_payload, restore_checkpoint
 from app.services.correlation_history import load_link_history, resolve_history
 from app.services.handler_contract import HistoryContext
@@ -102,11 +110,14 @@ class PostgresBatchStore:
                 return receipt
 
     def _save_receipt(self, cursor, receipt, status):
+        encoded = receipt_json(receipt)
+        if len(encoded.encode()) > MAX_RECEIPT_BYTES:
+            raise BatchFailed("receipt budget exceeded")
         cursor.execute(
             """UPDATE pipeline_runtime_status SET details=jsonb_set(details,'{inflight}',%s::jsonb,true),
             owner_instance_id=%s,status=%s,row_version=row_version+1
             WHERE component='correlation' AND correlation_scope=%s""",
-            (json.dumps(receipt), self.store.owner_instance_id, status, self.store.scope),
+            (encoded, self.store.owner_instance_id, status, self.store.scope),
         )
         if cursor.rowcount != 1:
             raise BatchFailed("durable receipt disappeared")

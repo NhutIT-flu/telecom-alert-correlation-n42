@@ -1,12 +1,11 @@
 """Preparation budgets and event identity costs without a database."""
 
-import json
 from datetime import timedelta
 from uuid import UUID
 
 import pytest
 
-from app.models.correlation_batch import fingerprint
+from app.models.correlation_batch import fingerprint, receipt_json, RECEIPT_METADATA_RESERVE_BYTES
 from app.services.cleanup_manager import CacheCapacityExceeded
 from app.services.source_coverage import CutoffDecision
 from app.workers.correlation import CorrelationWorker
@@ -65,18 +64,18 @@ def test_preparation_accepts_exact_byte_budget_and_excludes_one_byte_over(monkey
     engine, snapshot, decision, _ = prepare(monkeypatch, rules=5)
     engine.store.owner_instance_id = "synthetic-đ"
     reference, _ = engine.prepare(snapshot, decision, True, 3)
-    budget = len(json.dumps(reference).encode()) + remaining_bytes
+    budget = len(receipt_json(reference).encode()) + RECEIPT_METADATA_RESERVE_BYTES + remaining_bytes
     monkeypatch.setattr(correlation_batch, "MAX_RECEIPT_BYTES", budget)
     receipt, _ = engine.prepare(snapshot, decision, True, 100)
     assert len(receipt["inputs"]) == expected_count
-    assert len(json.dumps(receipt).encode()) <= budget
+    assert len(receipt_json(receipt).encode()) + RECEIPT_METADATA_RESERVE_BYTES <= budget
 
 
 def test_preparation_stops_before_receipt_budget_and_leaves_remaining_inputs_pending(monkeypatch):
-    engine, snapshot, decision, events = prepare(monkeypatch, budget=2500)
+    engine, snapshot, decision, events = prepare(monkeypatch, budget=8192)
     receipt, _ = engine.prepare(snapshot, decision, True, 100)
     assert 0 < len(receipt["inputs"]) < 100
-    assert len(json.dumps(receipt).encode()) <= 2500
+    assert len(receipt_json(receipt).encode()) + RECEIPT_METADATA_RESERVE_BYTES <= 8192
     next_event = events[len(receipt["inputs"])]
     next_input = dict(receipt["inputs"][-1], event_id=str(next_event.event_id), event_hash=fingerprint(next_event))
     next_input["received_at"] = next_event.received_at.isoformat()
@@ -84,7 +83,7 @@ def test_preparation_stops_before_receipt_budget_and_leaves_remaining_inputs_pen
     receipt["event_locators"].append(
         {"event_id": str(next_event.event_id), "received_at": next_event.received_at.isoformat()}
     )
-    assert len(json.dumps(receipt).encode()) > 2500
+    assert len(receipt_json(receipt).encode()) + RECEIPT_METADATA_RESERVE_BYTES > 8192
     assert not engine.worker.cache and not engine.store.completed
 
 
@@ -93,3 +92,23 @@ def test_one_input_over_budget_does_not_claim_or_publish_state(monkeypatch):
     with pytest.raises(CacheCapacityExceeded):
         engine.prepare(snapshot, decision, True, 100)
     assert not engine.worker.cache and not engine.store.inflight
+
+
+def test_preparation_leaves_room_for_owner_replacement_and_failure_metadata(monkeypatch):
+    engine, snapshot, decision, _ = prepare(monkeypatch, budget=8192, rules=5)
+    receipt, _ = engine.prepare(snapshot, decision, True, 100)
+    receipt.update(
+        owner_instance_id="\U0001f680" * 100,
+        previous_owner_instance_id="\U0001f680" * 100,
+        owner_adoptions=10,
+        attempts=6,
+        state="FAILED",
+        failure_code="RETRIES_EXHAUSTED",
+        failure_context={
+            "phase": "handler",
+            "event_locator": receipt["event_locators"][0],
+            "rule_id": str(snapshot.rules[0].rule_id),
+            "error_type": "OperationalError",
+        },
+    )
+    engine.restore_snapshot(receipt, snapshot)

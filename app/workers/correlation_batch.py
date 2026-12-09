@@ -1,7 +1,6 @@
 """Atomic batch coordinator. Handler facts and cache become visible only at commit."""
 
 import hashlib
-import json
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -13,10 +12,12 @@ from app.models.correlation_batch import (
     BatchOwnerChanged,
     BatchShutdown,
     MAX_RECEIPT_BYTES,
+    RECEIPT_METADATA_RESERVE_BYTES,
     fingerprint,
     group_for,
     input_guard,
     locator,
+    receipt_json,
 )
 from app.models.correlation_state import Checkpoint
 from app.services.cleanup_manager import CacheCapacityExceeded, make_cache_room
@@ -114,7 +115,7 @@ class BatchExecutor:
         pinned = set()
         cache = self.worker.cache.copy()
         receipt = self._receipt(snapshot, [], decision, clock_verified, uuid4())
-        receipt_bytes = len(json.dumps(receipt).encode())
+        receipt_bytes = len(receipt_json(receipt).encode()) + RECEIPT_METADATA_RESERVE_BYTES
         dispatcher = RuleDispatcher(snapshot)
         for event, owners in self.store.pending_workset(snapshot, source_cutoff=decision.source_cutoff, limit=limit):
             candidates = dispatcher.candidates(event, owner_rule_ids=owners)
@@ -134,9 +135,9 @@ class BatchExecutor:
                     for candidate in candidates
                 ],
             }
-            # Default JSON adds ", " between entries in each of the two arrays.
-            added_bytes = len(json.dumps(entry).encode()) + len(json.dumps(event_locator).encode())
-            added_bytes += 4 if receipt["inputs"] else 0
+            # Compact JSON adds one comma per array between entries.
+            added_bytes = len(receipt_json(entry).encode()) + len(receipt_json(event_locator).encode())
+            added_bytes += 2 if receipt["inputs"] else 0
             if receipt_bytes + added_bytes > MAX_RECEIPT_BYTES:
                 if receipt["inputs"]:
                     break
@@ -152,7 +153,7 @@ class BatchExecutor:
     def restore_snapshot(self, receipt, current):
         if receipt.get("contract_version") != 2 or receipt.get("scope") != self.store.scope:
             raise BatchFailed("unsupported receipt schema; controlled recovery required")
-        if len(json.dumps(receipt).encode()) > MAX_RECEIPT_BYTES:
+        if len(receipt_json(receipt).encode()) > MAX_RECEIPT_BYTES:
             raise BatchFailed("receipt budget exceeded")
         if type(receipt.get("attempts")) is not int or receipt["attempts"] < 0:
             raise BatchFailed("invalid receipt retry counter")

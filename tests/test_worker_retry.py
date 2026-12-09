@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from dataclasses import replace
+import json
 from uuid import UUID
 
 import pytest
@@ -374,6 +375,101 @@ def test_receipt_restart_adopts_new_owner_and_preserves_old_registry(isolated_db
             assert cursor.fetchone()[0] == 1
     finally:
         connection.close()
+
+
+def test_legacy_receipt_at_one_mib_survives_two_owner_replacements(isolated_db):
+    import os
+    from contextlib import closing
+    import psycopg2
+    from app.models.correlation_batch import MAX_RECEIPT_BYTES, fingerprint, locator
+    from app.store.correlation_batch import pinned
+
+    seed_stream(isolated_db, 450)
+    for number in range(38, 67):
+        add_registry_rule(isolated_db, number=number, rule_key=f"synthetic_{number}")
+    # Protocol observations exercise all dispositions without allocating 30 hot groups per event.
+    with isolated_db.cursor() as cursor:
+        cursor.execute('UPDATE events SET attributes=attributes || \'{"interface_layer":"protocol"}\'::jsonb')
+    isolated_db.commit()
+    engine = poller(isolated_db, owner="a")
+    snapshot = engine.store.load_rule_registry()
+    decision = CutoffDecision(T0 + timedelta(seconds=1000), True, safe_since=T0)
+    receipt = engine.batch._receipt(snapshot, [], decision, True, UUID(int=999999))
+    receipt.update(owner_adoptions=9, previous_owner_instance_id="a")
+    for item, _ in engine.store.pending_workset(snapshot, source_cutoff=decision.source_cutoff, limit=500):
+        event_locator = locator(item)
+        entry = {
+            **event_locator,
+            "event_hash": fingerprint(item),
+            "candidates": [{"rule_id": str(rule.rule_id), "allow_new_group": True} for rule in snapshot.rules],
+        }
+        receipt["inputs"].append(entry)
+        receipt["event_locators"].append(event_locator)
+        if len(json.dumps(receipt).encode()) > MAX_RECEIPT_BYTES:
+            receipt["inputs"].pop()
+            receipt["event_locators"].pop()
+            break
+    # Equivalent UTC spellings approach the byte boundary without changing any locator or candidate.
+    for entry, event_locator in zip(receipt["inputs"], receipt["event_locators"], strict=True):
+        if len(json.dumps(receipt).encode()) + 14 <= MAX_RECEIPT_BYTES:
+            value = entry["received_at"].replace("+00:00", ".000000+00:00")
+            entry["received_at"] = event_locator["received_at"] = value
+    assert 1_048_562 < len(json.dumps(receipt).encode()) <= 1_048_576
+    frozen = pinned(receipt)
+    # Persist the exact old-format receipt, as a worker from before this fix would.
+    engine.batch.repository.claim(receipt)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "UPDATE pipeline_runtime_status SET details=jsonb_set(details,'{inflight}',%s::jsonb) "
+            "WHERE component='correlation' AND correlation_scope='live'",
+            (json.dumps(receipt),),
+        )
+    isolated_db.commit()
+    params = psycopg2.extensions.parse_dsn(os.environ["N42_TEST_DB_DSN"])
+    params["dbname"] = isolated_db.get_dsn_parameters()["dbname"]
+    isolated_db.close()
+    with closing(psycopg2.connect(**params)) as connection:
+        adopted = poller(connection, owner="\U0001f680" * 100)
+        receipt = adopted.batch.repository.claim(adopted.batch.repository.existing())
+        receipt = adopted.batch.repository.start_attempt(receipt)
+        assert pinned(receipt) == frozen
+        assert receipt["owner_adoptions"] == 10
+        assert len(json.dumps(receipt).encode()) > MAX_RECEIPT_BYTES
+        adopted.batch.restore_snapshot(receipt, snapshot)
+    with closing(psycopg2.connect(**params)) as connection:
+        restarted = poller(connection, owner="\U0001f680" * 99 + "b")
+        assert restarted.run_once(T0 + timedelta(seconds=1003)) == len(frozen["inputs"])
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT correlation_status,count(*) FROM events GROUP BY correlation_status")
+            assert dict(cursor.fetchall()) == {
+                "processed": len(frozen["inputs"]),
+                "pending": 450 - len(frozen["inputs"]),
+            }
+            cursor.execute(
+                "SELECT DISTINCT correlation_details->>'batch_id' FROM events " "WHERE correlation_status='processed'"
+            )
+            assert cursor.fetchall() == [(frozen["batch_id"],)]
+            cursor.execute("SELECT details->'inflight' FROM pipeline_runtime_status WHERE component='correlation'")
+            assert cursor.fetchone()[0] is None
+            cursor.execute("SELECT count(*) FROM alerts")
+            assert cursor.fetchone()[0] == 0
+
+
+def test_oversized_receipt_cannot_be_persisted(isolated_db):
+    from app.models.correlation_batch import MAX_RECEIPT_BYTES
+
+    seed_stream(isolated_db)
+    engine = poller(isolated_db)
+    receipt, _ = engine.batch.prepare(
+        engine.store.load_rule_registry(), CutoffDecision(T0 + timedelta(seconds=30), True, safe_since=T0), True, 100
+    )
+    receipt["oversized_metadata"] = "x" * MAX_RECEIPT_BYTES
+    with pytest.raises(BatchFailed, match="receipt budget"):
+        engine.batch.repository.claim(receipt)
+    assert engine.batch.repository.existing() is None
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT DISTINCT correlation_status FROM events")
+        assert cursor.fetchall() == [("pending",)]
 
 
 def test_commit_response_loss_is_checked_before_retry(isolated_db):

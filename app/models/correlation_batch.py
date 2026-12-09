@@ -10,6 +10,13 @@ from app.services.rule_dispatcher import RuleCandidate
 from app.services.sliding_window import GroupKey, canonical_rule_version
 
 MAX_RECEIPT_BYTES = 1_048_576
+# Two VARCHAR(100) owners can occupy 2,400 escaped JSON bytes; leave room for failure context and counters too.
+RECEIPT_METADATA_RESERVE_BYTES = 4096
+
+
+def receipt_json(value) -> str:
+    """Use the same UTF-8 JSON representation for receipt admission, persistence and restore."""
+    return json.dumps(value, separators=(",", ":"))
 
 
 class BatchFailed(RuntimeError):
