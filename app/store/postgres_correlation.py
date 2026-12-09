@@ -647,17 +647,14 @@ class PostgresCorrelationStore:
             raise ValueError("limit must be positive")
         resolved = 0
         cursor.execute(
-            "SELECT 1 FROM events WHERE correlation_scope=%s AND correlation_status='failed' LIMIT 1", (self.scope,)
-        )
-        if cursor.fetchone() is not None:
-            return 0
-        cursor.execute(
-            """SELECT details->'inflight' FROM pipeline_runtime_status
+            """SELECT details->'inflight', EXISTS (
+                 SELECT 1 FROM events WHERE correlation_scope=%s AND correlation_status='failed'
+               ) FROM pipeline_runtime_status
                WHERE component='correlation' AND correlation_scope=%s FOR UPDATE""",
-            (self.scope,),
+            (self.scope, self.scope),
         )
         receipt = cursor.fetchone()
-        if receipt is None:
+        if receipt is None or receipt[1]:
             return 0
         if receipt[0] is not None:
             inflight = receipt[0]

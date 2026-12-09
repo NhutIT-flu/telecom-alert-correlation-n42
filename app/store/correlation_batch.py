@@ -97,8 +97,7 @@ class PostgresBatchStore:
                     receipt["previous_owner_instance_id"] = receipt.get("owner_instance_id")
                     receipt["owner_adoptions"] = receipt.get("owner_adoptions", 0) + 1
                 receipt["owner_instance_id"] = self.store.owner_instance_id
-                for entry in receipt["inputs"]:
-                    self.load_event(cursor, entry)
+                self._lock_claim_inputs(cursor, receipt["inputs"])
                 self._save_receipt(cursor, receipt, "running")
                 return receipt
 
@@ -154,6 +153,37 @@ class PostgresBatchStore:
         if values is None:
             raise BatchFailed("batch input locator is missing")
         row = dict(zip((column[0] for column in cursor.description), values, strict=True))
+        return self._validate_event(row, entry)
+
+    def _lock_claim_inputs(self, cursor, entries):
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 500:
+            raise BatchFailed("invalid claim input count")
+        locators = [
+            {"event_id": entry["event_id"], "received_at": entry["received_at"], "input_order": index}
+            for index, entry in enumerate(entries)
+        ]
+        identities = {(UUID(row["event_id"]), datetime.fromisoformat(row["received_at"])) for row in locators}
+        if len(identities) != len(locators):
+            raise BatchFailed("duplicate claim input locators")
+        cursor.execute(
+            """SELECT e.id,e.event_type,e.event_time,e.time_status,e.received_at,e.device_id,
+            e.correlation_scope,e.attributes,e.source_metadata,e.normalization_status,
+            e.correlation_status,e.correlation_details
+            FROM jsonb_to_recordset(%s::jsonb)
+              AS p(event_id uuid,received_at timestamptz,input_order integer)
+            JOIN events e ON e.id=p.event_id AND e.received_at=p.received_at
+            WHERE e.correlation_scope=%s ORDER BY p.input_order FOR UPDATE OF e""",
+            (json.dumps(locators), self.store.scope),
+        )
+        rows = cursor.fetchall()
+        if len(rows) != len(entries):
+            raise BatchFailed("batch input locator is missing")
+        columns = [column[0] for column in cursor.description]
+        for entry, values in zip(entries, rows, strict=True):
+            self._validate_event(dict(zip(columns, values, strict=True)), entry)
+
+    @staticmethod
+    def _validate_event(row, entry):
         if row["correlation_status"] != "pending":
             raise BatchFailed("batch input is no longer pending")
         row["id"] = UUID(str(row["id"]))

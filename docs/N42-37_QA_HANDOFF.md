@@ -40,6 +40,30 @@ Hồi quy toàn bộ mới nhất với PostgreSQL lab đạt **579 passed, 5 sk
 653 subtests passed**, 143,74 giây, hai cảnh báo deprecation. Black kiểm
 đủ 93 file, flake8 và sensitive scan đạt. Chưa chạy PostgreSQL một giờ/UI.
 
+## Tiến độ SQL claim/timer — 2026-12-09
+
+Claim khóa và kiểm hash/status toàn bộ tối đa 500 locator trong một câu SQL,
+rồi lưu receipt cùng giao dịch. Đường đánh giá vẫn đọc/khóa và kiểm lại input.
+Timer gộp failed barrier với receipt dưới khóa runtime, giữ thứ tự deadline.
+Tám ca PostgreSQL mới kiểm số round-trip, khóa qua hai kết nối, rollback và
+input bị sửa/thiếu/trùng. Claim 100 input giảm 106 xuống 7 câu; timer chưa có
+deadline đến hạn giảm 3 xuống 2 câu.
+
+Cặp pilot steady/1 rule cùng cấu hình tăng 2.900 lên 3.300 event hoàn tất,
+còn 3.700 pending; đủ 7.000 raw/event, không có lỗi worker/disposition sai.
+Xem [báo cáo tải](../tests/performance/README.md) và JSON T062-claim-before/after.
+T062/T053 vẫn mở, chưa đạt tải phát 250 transition/giây, chưa chạy một giờ/UI.
+
+Hồi quy trước khi đồng bộ main với PostgreSQL lab: **587 passed, 5 skipped, 653 subtests
+passed**, 148,15 giây, hai cảnh báo deprecation. Black kiểm đủ 93 file, flake8
+và sensitive scan đạt. Không bỏ qua kiểm thử DB do thiếu kết nối.
+
+Sau khi rebase bản tối ưu lên commit đồng bộ main `fef7bbe`, chạy lại toàn
+bộ được **644 passed, 5 skipped, 669 subtests passed** trong 188,86 giây.
+Ba cảnh báo deprecation từ dependency/công cụ generator mới trên main.
+Black kiểm đủ 109 file, flake8 và sensitive scan đạt. Cặp pilot phía trên
+được đo trước đồng bộ; các adapter correlation nền không đổi trong lần đồng bộ.
+
 ## Môi trường và lệnh kiểm chứng
 
 - Windows 11 build 26300, CPython 3.12.16; PostgreSQL 16/TimescaleDB lab trong

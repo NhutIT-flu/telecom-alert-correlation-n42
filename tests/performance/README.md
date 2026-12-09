@@ -169,3 +169,50 @@ SQL trên đường đánh giá/ghi kết quả.
 Hồi quy sau tối ưu receipt trên PostgreSQL lab đạt **579 passed, 5 skipped,
 653 subtests passed** trong 143,74 giây; hai cảnh báo deprecation từ dependency.
 Black kiểm đủ 93 file, flake8 và sensitive scan đạt.
+
+## Bulk claim và gộp kiểm tra timer — 2026-12-09
+
+Claim đọc/khóa tối đa 500 locator bằng một `jsonb_to_recordset` join chính
+xác `(id, received_at, scope)`, giữ thứ tự receipt và kiểm hash/trạng thái
+của mọi input trước khi lưu receipt. Đường đánh giá vẫn đọc và kiểm lại
+từng event dưới khóa. Timer gộp phép đọc failed barrier và receipt trong
+một câu SQL; vẫn khóa bản ghi runtime và giữ quy tắc thứ tự event/deadline.
+
+Trên PostgreSQL, claim 100 input dùng 7 câu SQL kể cả kiểm owner và ghi
+receipt, so với 106 câu trước đó. Timer không có deadline đến hạn dùng
+2 câu thay vì 3. Tám ca hồi quy kiểm số round-trip, locator thiếu/trùng,
+metadata/hash/trạng thái bị sửa, rollback receipt và khóa dòng qua hai
+kết nối cho đến commit.
+
+Cặp pilot steady/1 rule dùng 1.000 interface, 7.000 input, phát 24 giây,
+drain 28 giây, batch 100, đều bật profile. Baseline dùng hai adapter store
+từ `67d8b3a`; bản tối ưu thay hai adapter này. Hai lượt chạy tuần tự trên
+DB tạm riêng sau khi khởi động lại Docker, không chạy test song song.
+File gốc: `results/T062-claim-before.json` và `results/T062-claim-after.json`.
+
+| Chỉ số | Trước | Sau |
+|---|---:|---:|
+| Thời gian thực (s) | 52,45 | 53,25 |
+| Rate phát quan sát (transition/s) | 247,74 | 248,45 |
+| Event đã xử lý | 2.900 | 3.300 |
+| Event pending | 4.100 | 3.700 |
+| Lượt execute của thread profile | 35.028 | 33.013 |
+| Execute / event hoàn tất | 12,08 | 10,00 |
+| CPU process (s) | 8,45 | 8,27 |
+| RSS đỉnh (MiB) | 40,30 | 40,27 |
+
+Cả hai lưu đủ 7.000 raw/event, không có lỗi worker hoặc disposition sai.
+Số event hoàn tất tăng khoảng 13,8% trong cặp đo này; các lượt execute có
+cả startup/idle nên tỷ lệ chỉ là chỉ báo. Chưa chứng minh mức tăng ổn định
+qua nhiều lượt hoặc các mức 3/5 rule và burst. Backlog vẫn tăng: T062/T053,
+PostgreSQL một giờ và độ trễ hiển thị UI tiếp tục mở, **NOT RUN**.
+
+Hồi quy sau tối ưu claim/timer trên PostgreSQL lab đạt **587 passed,
+5 skipped, 653 subtests passed** trong 148,15 giây, hai cảnh báo deprecation
+từ dependency. Black kiểm đủ 93 file, flake8 và sensitive scan đạt.
+
+Remote sau đó bổ sung commit đồng bộ main `fef7bbe`. Đặt bản tối ưu SQL lên
+sau commit này và chạy lại toàn bộ: **644 passed, 5 skipped, 669 subtests
+passed** trong 188,86 giây, ba cảnh báo deprecation. Black kiểm đủ 109 file,
+flake8 và sensitive scan đạt. Các adapter correlation nền không đổi trong
+lần đồng bộ; cặp pilot claim/timer ở trên được đo trước lần đồng bộ này.

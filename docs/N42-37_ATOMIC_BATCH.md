@@ -110,3 +110,18 @@ limit. The final rerun above was authorized and completed successfully. Local
 checks do not establish GitHub CI success, throughput SLA or full-spec completion.
 The code is reviewed through [PR #35](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/35);
 merging is outside the user's authorization.
+
+## Bounded claim reads — 2026-12-09
+
+Claim now locks the full workset (at most 500 exact event locators) with a
+single ordered join, validates every pending status and projection hash,
+then saves the durable receipt in that same transaction. A missing,
+duplicate or changed input rejects the whole claim. Evaluation continues
+to read, lock and validate each event against the frozen hash; no event
+payload from preparation or claim is reused as evaluation authority.
+
+The timer reads its scope failed barrier alongside the locked runtime
+receipt, preserving the existing ownership checks and deadline ordering.
+PostgreSQL regressions verify receipt rollback and event row locks using
+a second connection, including release only after receipt commit. Pilot
+results and current acceptance limits are recorded in the performance README.

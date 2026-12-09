@@ -24,6 +24,25 @@ def isolated_db():
     yield from _isolated_db.__wrapped__()
 
 
+@pytest.fixture
+def recorded_queries(isolated_db):
+    import psycopg2.extensions
+
+    calls = []
+
+    class RecordingCursor(psycopg2.extensions.cursor):
+        def execute(self, query, *args, **kwargs):
+            calls.append(query)
+            return super().execute(query, *args, **kwargs)
+
+    previous = isolated_db.cursor_factory
+    isolated_db.cursor_factory = RecordingCursor
+    try:
+        yield calls
+    finally:
+        isolated_db.cursor_factory = previous
+
+
 class SafeCoverage:
     def read(self, now):
         return CoverageSnapshot(now, now, True, False, False, True, 0, T0)
@@ -39,6 +58,138 @@ def seed_stream(db, count=6):
     return [
         seed_rule_and_event(db, number=i + 1, seconds=i, state="UP" if i % 2 == 0 else "DOWN") for i in range(count)
     ]
+
+
+def test_hundred_input_claim_uses_bounded_postgres_round_trips(isolated_db, recorded_queries):
+    seed_stream(isolated_db, 100)
+    engine = poller(isolated_db)
+    receipt, _ = engine.batch.prepare(
+        engine.store.load_rule_registry(), CutoffDecision(T0 + timedelta(seconds=130), True, safe_since=T0), True, 100
+    )
+    recorded_queries.clear()
+    claimed = engine.batch.repository.claim(receipt)
+    assert len(claimed["inputs"]) == 100
+    assert len(recorded_queries) <= 7
+
+
+def test_timer_reads_barrier_and_receipt_in_one_postgres_round_trip(isolated_db, recorded_queries):
+    seed_stream(isolated_db, 1)
+    engine = poller(isolated_db)
+    assert engine.run_once(T0 + timedelta(seconds=30)) == 1
+    recorded_queries.clear()
+    with isolated_db.cursor() as cursor:
+        assert (
+            engine.store._recover_due_alerts(cursor, CutoffDecision(T0 + timedelta(seconds=30), True, safe_since=T0))
+            == 0
+        )
+    assert len(recorded_queries) == 2
+    isolated_db.commit()
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("metadata", "changed after claim"),
+        ("status", "no longer pending"),
+        ("missing", "locator is missing"),
+        ("duplicate", "duplicate"),
+    ],
+)
+def test_bulk_claim_rejects_changed_workset_without_partial_receipt(isolated_db, change, reason):
+    seed_stream(isolated_db)
+    engine = poller(isolated_db)
+    snapshot = engine.store.load_rule_registry()
+    decision = CutoffDecision(T0 + timedelta(seconds=30), True, safe_since=T0)
+    receipt, _ = engine.batch.prepare(snapshot, decision, True, 100)
+    entry = receipt["inputs"][-1]
+    if change == "metadata":
+        with isolated_db.cursor() as cursor:
+            cursor.execute(
+                """UPDATE events SET source_metadata=
+                   jsonb_set(source_metadata,'{parser_revision}',%s::jsonb) WHERE id=%s""",
+                ('"synthetic-changed"', entry["event_id"]),
+            )
+        isolated_db.commit()
+    elif change == "status":
+        with isolated_db.cursor() as cursor:
+            cursor.execute("UPDATE events SET correlation_status='skipped' WHERE id=%s", (entry["event_id"],))
+        isolated_db.commit()
+    elif change == "missing":
+        entry["received_at"] = (T0 + timedelta(seconds=999)).isoformat()
+        receipt["event_locators"][-1]["received_at"] = entry["received_at"]
+    else:
+        receipt["inputs"][-1] = dict(receipt["inputs"][0])
+        receipt["event_locators"][-1] = dict(receipt["event_locators"][0])
+    with pytest.raises(BatchFailed, match=reason):
+        engine.batch.repository.claim(receipt)
+    assert not engine.worker.cache
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM pipeline_runtime_status WHERE details ? 'inflight'")
+        assert cursor.fetchone()[0] == 0
+        for table in ("alerts", "rule_group_states", "alert_state_history"):
+            cursor.execute(f"SELECT count(*) FROM {table}")
+            assert cursor.fetchone()[0] == 0
+    isolated_db.commit()
+
+
+def test_bulk_claim_holds_all_event_locks_until_receipt_commit(isolated_db, monkeypatch):
+    import os
+    import psycopg2
+
+    locators = seed_stream(isolated_db)
+    engine = poller(isolated_db)
+    receipt, _ = engine.batch.prepare(
+        engine.store.load_rule_registry(), CutoffDecision(T0 + timedelta(seconds=30), True, safe_since=T0), True, 100
+    )
+    params = psycopg2.extensions.parse_dsn(os.environ["N42_TEST_DB_DSN"])
+    params["dbname"] = isolated_db.get_dsn_parameters()["dbname"]
+    other = psycopg2.connect(**params)
+    original = engine.batch.repository._save_receipt
+
+    def save_after_check(cursor, receipt, status):
+        with other.cursor() as competing:
+            with pytest.raises(psycopg2.errors.LockNotAvailable):
+                competing.execute(
+                    "SELECT id FROM events WHERE id=%s AND received_at=%s FOR UPDATE NOWAIT",
+                    (str(locators[-1][0]), locators[-1][1]),
+                )
+        other.rollback()
+        return original(cursor, receipt, status)
+
+    monkeypatch.setattr(engine.batch.repository, "_save_receipt", save_after_check)
+    try:
+        engine.batch.repository.claim(receipt)
+        with other.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM events WHERE id=%s AND received_at=%s FOR UPDATE NOWAIT",
+                (str(locators[-1][0]), locators[-1][1]),
+            )
+            assert cursor.fetchone() is not None
+        other.rollback()
+    finally:
+        other.close()
+
+
+def test_durable_receipt_still_rejects_input_changed_before_evaluation(isolated_db):
+    seed_stream(isolated_db)
+    engine = poller(isolated_db)
+    receipt, _ = engine.batch.prepare(
+        engine.store.load_rule_registry(), CutoffDecision(T0 + timedelta(seconds=30), True, safe_since=T0), True, 100
+    )
+    engine.batch.repository.claim(receipt)
+    with isolated_db.cursor() as cursor:
+        cursor.execute(
+            "UPDATE events SET attributes=jsonb_set(attributes,'{interface_state}','\"UP\"') WHERE id=%s",
+            (receipt["inputs"][-1]["event_id"],),
+        )
+    isolated_db.commit()
+    with pytest.raises(BatchFailed, match="changed after claim"):
+        engine.run_once(T0 + timedelta(seconds=30))
+    assert not engine.worker.cache
+    with isolated_db.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM events WHERE correlation_status='processed'")
+        assert cursor.fetchone()[0] == 0
+    isolated_db.commit()
 
 
 def test_oversized_handler_state_rolls_back_and_preserves_failure_barrier(isolated_db, monkeypatch):
