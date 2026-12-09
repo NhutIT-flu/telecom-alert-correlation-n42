@@ -5,6 +5,48 @@ Baseline bàn giao ban đầu: ngày 2026-12-07, commit `a38dd5b` trên nhánh
 `C:\Projects\vnpt\specs\003-link-flap\` và engine tại
 `C:\Projects\vnpt\specs\002-rule-engine\`.
 
+## Metric đầu vào T032
+
+`app/services/input_metrics.py` tổng hợp dữ liệu đã lưu theo scope và đưa vào
+`CorrelationMetrics.snapshot()` tại `input_contract`. Log định kỳ hiện có
+(`N42_CORRELATION_METRICS_SECONDS`, mặc định Compose 30 giây) xuất thêm phần này.
+Không thêm truy vấn thống kê vào mỗi event/handler, không sửa kết quả nghiệp vụ.
+
+- `unique_event_ids`: số ID khác nhau trong các event success/partial của scope.
+- `locators`: số công việc vật lý `(id,received_at)` theo input/processed/pending/
+  failed/skipped và tuổi pending lâu nhất. Khóa `durable` cũ dùng cùng số liệu
+  này để giữ tương thích; một ID có nhiều locator không bị nhập thành một job.
+- `dispositions`: kết quả đang lưu theo rule/kind/reason, tách số locator với
+  số ID duy nhất trong mỗi bucket. Không cộng các bucket để suy ra tổng event.
+- `awaiting_evaluation_locators`: pending chưa có disposition nào; không tự
+  suy ra rule chưa đi qua là NOT_APPLICABLE. `no_candidate_locators` ghi riêng
+  kết quả hoàn tất không có candidate.
+- `guards`: chỉ tính BLOCKED_FOR_QUIET chưa released, ưu tiên mảng `guards`,
+  fallback alias `guard` cho schema cũ; khử bản ghi trùng trong mảng. Có tổng,
+  số event/locator có guard, bucket theo rule/reason/phạm vi và tối đa 20 mẫu
+  event locator để truy vết trong DB. `group_guard_targets` chỉ đếm đích group
+  cụ thể; không suy diễn số nhóm chịu ảnh hưởng từ guard device/source/scope.
+
+Số liệu input/guard/disposition cùng một câu SQL, có `observed_at`. Tổng vẫn
+đầy đủ khi output giới hạn 128 bucket; `total_buckets` và `truncated` báo phần
+bị lược. Label dài có cờ `labels_truncated`. Query có timeout 2 giây; lỗi đọc
+được logger báo, không xuất snapshot số 0 giả và không làm worker dừng xử lý.
+Chi phí trên dữ liệu dài hạn còn thuộc đo tải/T033, chưa chứng minh SLA.
+
+Bộ đếm attempts/retry/CPU/rate trong `worker` vẫn thuộc phiên chạy và reset
+khi khởi động lại; snapshot nghiệp vụ từ DB không reset. Phần này phản ánh
+trạng thái/disposition hiện tại, không phải bộ đếm lịch sử tích lũy mọi lần DEFER.
+
+15 ca PostgreSQL tại `tests/test_input_metrics.py` đã đạt: 100 event/5 rule,
+owner và kết nối mới, rollback/retry, failed barrier, ID khác locator, guard
+4 phạm vi/schema cũ-mới/released/alias, no-candidate/NOT_APPLICABLE/chưa xét,
+INVALID_FOR_RULE đã processed vẫn có guard, scope isolation và giới hạn bucket.
+
+Hồi quy toàn dự án: **673 passed, 5 skipped, 669 subtests passed** trong
+241,05 giây, ba cảnh báo deprecation đã có. Nhóm metric cuối chạy riêng đạt
+15 passed. Black kiểm đủ 114 file, flake8 và sensitive scan đạt. T032 được
+cập nhật trong specs ngoài repo; T031/T033 và nghiệm thu tải vẫn mở.
+
 ## Rule worker trong Docker Compose
 
 Service `rule-worker` dùng Dockerfile hiện có và entrypoint

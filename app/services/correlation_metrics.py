@@ -5,6 +5,7 @@ import os
 import time
 from collections import Counter
 from pathlib import Path
+from app.services.input_metrics import read_input_metrics
 
 BUCKET_SECONDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
 
@@ -68,16 +69,9 @@ class CorrelationMetrics:
 
     def snapshot(self, store, worker):
         with store.connection, store.connection.cursor() as cursor:
+            input_contract = read_input_metrics(cursor, store.scope)
             cursor.execute(
                 """SELECT
-                     (SELECT jsonb_build_object('input',count(*),
-                         'processed',count(*) FILTER (WHERE correlation_status='processed'),
-                         'pending',count(*) FILTER (WHERE correlation_status='pending'),
-                         'failed',count(*) FILTER (WHERE correlation_status='failed'),
-                         'oldest_pending_seconds',
-                          EXTRACT(EPOCH FROM statement_timestamp()-min(received_at)
-                             FILTER (WHERE correlation_status='pending')))
-                      FROM events WHERE correlation_scope=%s AND normalization_status IN ('success','partial')),
                      (SELECT jsonb_build_object('groups',count(*),
                          'observations',COALESCE(sum(jsonb_array_length(state_payload->'observations')),0),
                          'payload_bytes',COALESCE(sum(pg_column_size(state_payload)),0))
@@ -86,9 +80,9 @@ class CorrelationMetrics:
                          'failure_code',details->'inflight'->>'failure_code')
                       FROM pipeline_runtime_status WHERE component='correlation' AND correlation_scope=%s),
                      pg_database_size(current_database())""",
-                (store.scope, store.scope, store.scope),
+                (store.scope, store.scope),
             )
-            source, checkpoint, health, database_bytes = cursor.fetchone()
+            checkpoint, health, database_bytes = cursor.fetchone()
         elapsed = time.monotonic() - self.started
         return {
             "scope": store.scope,
@@ -104,7 +98,8 @@ class CorrelationMetrics:
                 "counts_including_overflow": self.batch_buckets.copy(),
                 "max": self.batch_max_seconds,
             },
-            "durable": source,
+            "durable": input_contract["locators"],
+            "input_contract": input_contract,
             "runtime": health,
             "cache": worker.cache_stats(),
             "checkpoint": checkpoint,
