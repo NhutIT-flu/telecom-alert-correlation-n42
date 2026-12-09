@@ -128,3 +128,44 @@ Tải PostgreSQL trọn một giờ và hiển thị UI vẫn NOT RUN.
 
 Hồi quy sau tối ưu đạt 567 passed, 5 skipped và 653 subtests passed với
 PostgreSQL lab. Black, flake8 và sensitive scan đạt.
+
+## Chuẩn bị receipt tăng dần — 2026-12-09
+
+Sau bản sửa lỗi `2907f56`, đo lại một cặp pilot steady/1 rule với cùng
+1.000 interface, 7.000 input, rate 250, phát 24 giây, drain 28 giây và batch
+100. Cả hai lượt bật `--profile` và chạy tuần tự. Kết quả gốc nằm ở
+`results/T062-receipt-before.json` và `results/T062-receipt-after.json`.
+
+Prepare cũ dựng lại receipt và hash toàn bộ danh sách sau mỗi event được
+thêm. Batch 100 event cần 5.150 hash chỉ trong prepare. Bản mới tạo envelope
+một lần, thêm input/locator tăng dần, tính hash một lần cho mỗi input và
+cộng đúng kích thước JSON của hai mảng, kể cả dấu phân cách. Claim và xử lý
+vẫn đọc/khóa event từ DB rồi xác minh hash theo receipt đã đóng băng.
+
+| Chỉ số | Trước | Sau |
+|---|---:|---:|
+| Thời gian thực (s) | 53,39 | 53,47 |
+| Rate phát quan sát (transition/s) | 248,32 | 249,66 |
+| Event đã xử lý | 2.200 | 2.500 |
+| Event pending | 4.800 | 4.500 |
+| Tổng số gọi fingerprint | 117.700 | 7.500 |
+| CPU process (s) | 15,06 | 10,77 |
+| RSS đỉnh (MiB) | 39,71 | 39,88 |
+
+Hai lượt đều lưu đủ 7.000 raw/event, không có lỗi worker hoặc disposition
+sai. Số event hoàn tất tăng khoảng 13,6% trong cặp đo này. CPU process có
+cả ingest/coverage/worker và ảnh hưởng của profiler; một cặp pilot chưa
+chứng minh mức tăng ổn định. Chỉ những event hoàn tất mới có mẫu commit.
+
+Sáu ca unit kiểm batch 100/1 rule và 500/5 rule, hash/locator đúng, giới hạn
+receipt đúng đến một byte, owner Unicode và không claim/cache khi vượt
+budget. Phép kiểm riêng truy vấn rebuild chưa cho thấy thêm index giúp
+giảm thời gian rõ rệt nên không thay index/schema trong đợt này.
+
+T062/T053 vẫn mở vì backlog còn tăng; PostgreSQL một giờ và hiển thị UI
+vẫn **NOT RUN**. Đây là tối ưu prepare receipt, chưa giải quyết hết chi phí
+SQL trên đường đánh giá/ghi kết quả.
+
+Hồi quy sau tối ưu receipt trên PostgreSQL lab đạt **579 passed, 5 skipped,
+653 subtests passed** trong 143,74 giây; hai cảnh báo deprecation từ dependency.
+Black kiểm đủ 93 file, flake8 và sensitive scan đạt.

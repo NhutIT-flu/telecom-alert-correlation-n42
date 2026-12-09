@@ -13,7 +13,6 @@ from app.models.correlation_batch import (
     BatchOwnerChanged,
     BatchShutdown,
     MAX_RECEIPT_BYTES,
-    PlannedInput,
     fingerprint,
     group_for,
     input_guard,
@@ -55,7 +54,7 @@ class BatchExecutor:
         self.last_deferred = False
         self.failure_context = {}
 
-    def _receipt(self, snapshot, selected, decision, clock_verified, batch_id):
+    def _receipt(self, snapshot, inputs, decision, clock_verified, batch_id):
         return {
             "contract_version": 2,
             "batch_id": str(batch_id),
@@ -65,18 +64,8 @@ class BatchExecutor:
             "attempts": 0,
             "registry_rule_ids": [str(rule.rule_id) for rule in snapshot.rules],
             "registry_snapshot": snapshot_references(snapshot),
-            "event_locators": [locator(item.event) for item in selected],
-            "inputs": [
-                {
-                    **locator(item.event),
-                    "event_hash": fingerprint(item.event),
-                    "candidates": [
-                        {"rule_id": str(candidate.rule_id), "allow_new_group": candidate.allow_new_group}
-                        for candidate in item.candidates
-                    ],
-                }
-                for item in selected
-            ],
+            "event_locators": [{"event_id": item["event_id"], "received_at": item["received_at"]} for item in inputs],
+            "inputs": inputs,
             "source_cutoff": decision.source_cutoff.isoformat(),
             "safe_since": decision.safe_since.isoformat() if decision.safe_since else None,
             "clock_verified": clock_verified,
@@ -122,9 +111,10 @@ class BatchExecutor:
     def prepare(self, snapshot, decision, clock_verified, limit):
         if snapshot.scope != self.store.scope:
             raise BatchFailed("registry/workset scope mismatch")
-        selected, pinned = [], set()
+        pinned = set()
         cache = self.worker.cache.copy()
-        batch_id = uuid4()
+        receipt = self._receipt(snapshot, [], decision, clock_verified, uuid4())
+        receipt_bytes = len(json.dumps(receipt).encode())
         dispatcher = RuleDispatcher(snapshot)
         for event, owners in self.store.pending_workset(snapshot, source_cutoff=decision.source_cutoff, limit=limit):
             candidates = dispatcher.candidates(event, owner_rule_ids=owners)
@@ -132,19 +122,32 @@ class BatchExecutor:
             try:
                 self._admit(tentative, next_pinned, candidates, event, snapshot, decision, clock_verified)
             except CacheCapacityExceeded:
-                if selected:
+                if receipt["inputs"]:
                     break
                 raise
-            next_selected = selected + [PlannedInput(event, candidates)]
-            proposal = self._receipt(snapshot, next_selected, decision, clock_verified, batch_id)
-            if len(json.dumps(proposal).encode()) > MAX_RECEIPT_BYTES:
-                if selected:
+            event_locator = locator(event)
+            entry = {
+                **event_locator,
+                "event_hash": fingerprint(event),
+                "candidates": [
+                    {"rule_id": str(candidate.rule_id), "allow_new_group": candidate.allow_new_group}
+                    for candidate in candidates
+                ],
+            }
+            # Default JSON adds ", " between entries in each of the two arrays.
+            added_bytes = len(json.dumps(entry).encode()) + len(json.dumps(event_locator).encode())
+            added_bytes += 4 if receipt["inputs"] else 0
+            if receipt_bytes + added_bytes > MAX_RECEIPT_BYTES:
+                if receipt["inputs"]:
                     break
                 raise CacheCapacityExceeded("one event's receipt exceeds the durable workset budget")
-            selected, cache, pinned = next_selected, tentative, next_pinned
-        if not selected:
+            receipt["inputs"].append(entry)
+            receipt["event_locators"].append(event_locator)
+            receipt_bytes += added_bytes
+            cache, pinned = tentative, next_pinned
+        if not receipt["inputs"]:
             return None, cache
-        return self._receipt(snapshot, selected, decision, clock_verified, batch_id), cache
+        return receipt, cache
 
     def restore_snapshot(self, receipt, current):
         if receipt.get("contract_version") != 2 or receipt.get("scope") != self.store.scope:

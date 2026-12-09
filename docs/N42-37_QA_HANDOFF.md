@@ -28,6 +28,18 @@ Baseline bàn giao ban đầu: ngày 2026-12-07, commit `a38dd5b` trên nhánh
 - Các phụ thuộc UDP/API, công bố revision có phân quyền/audit và hiển thị UI
   vẫn mở. Chưa chạy lại pilot tải hoặc tối ưu hiệu năng trong đợt sửa lỗi này.
 
+## Tiến độ hiệu năng sau sửa lỗi — 2026-12-09
+
+Prepare receipt đã bỏ việc hash lại toàn bộ danh sách sau mỗi event. Đã kiểm
+giới hạn byte chính xác và batch 500 event/5 rule. Cặp pilot steady/1 rule
+cùng cấu hình tăng 2.200 lên 2.500 event hoàn tất, còn 4.500 pending; chưa
+đạt tải phát 250 transition/giây. Bảng so sánh và profile gốc ở
+[README tải](../tests/performance/README.md). T062/T053 tiếp tục mở.
+
+Hồi quy toàn bộ mới nhất với PostgreSQL lab đạt **579 passed, 5 skipped,
+653 subtests passed**, 143,74 giây, hai cảnh báo deprecation. Black kiểm
+đủ 93 file, flake8 và sensitive scan đạt. Chưa chạy PostgreSQL một giờ/UI.
+
 ## Môi trường và lệnh kiểm chứng
 
 - Windows 11 build 26300, CPython 3.12.16; PostgreSQL 16/TimescaleDB lab trong
