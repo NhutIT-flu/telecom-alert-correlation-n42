@@ -254,7 +254,9 @@ function renderSimulation(run) {
   const log = el("download-syslog");
   log.hidden = !ready || !run.file_ready;
   log.href = run.file_group ? `/api/simulations/file-groups/${run.file_group}/syslog.log` : `${base}/generated.log`;
-  setText("download-syslog", run.file_group ? "Tải file log gộp" : (run.binary_ready ? "Tải mẫu đối chứng" : "Tải file log"));
+  const fileLabel = run.file_group ? "Tải file log gộp" : (run.binary_ready ? "Tải mẫu đối chứng" : "Tải file log");
+  const udpLabel = run.binary_ready ? "Tải bản sao log phía phát (mẫu đối chứng)" : "Tải bản sao log phía phát";
+  setText("download-syslog", run.mode === "udp" ? udpLabel : fileLabel);
   for (const [id, filename, available] of [
     ["download-binary", "payload.bin", run.binary_ready],
     ["download-report", "run.json", run.elapsed_seconds !== undefined || run.status === "interrupted"],
