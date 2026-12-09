@@ -1,15 +1,17 @@
 #!/bin/sh
 set -eu
 
-APP_USER="${N42_APP_USER:-n42_app}"
-APP_PASSWORD="${N42_APP_PASSWORD:-n42_app_local_dev}"
+if [ -z "${N42_APP_USER:-}" ] || [ -z "${N42_APP_PASSWORD:-}" ]; then
+  echo "N42_APP_USER and N42_APP_PASSWORD must be set" >&2
+  exit 1
+fi
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-  -v app_user="$APP_USER" -v app_password="$APP_PASSWORD" <<'EOSQL'
+  -v app_user="$N42_APP_USER" -v app_secret="$N42_APP_PASSWORD" <<'EOSQL'
 SELECT format(
   'CREATE ROLE %I WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT',
   :'app_user',
-  :'app_password'
+  :'app_secret'
 )
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_user') \gexec
 
@@ -34,4 +36,3 @@ SELECT format(
   :'app_user'
 ) \gexec
 EOSQL
-

@@ -108,14 +108,14 @@ docker exec n42-db psql -U n42 -d n42 -c "SELECT to_regclass('public.events') AS
 ### 4.2 Kiểm tra kết nối & quyền role `n42_app` (AC2)
 
 ```powershell
-# Kết nối hợp lệ (nhập mật khẩu của n42_app)
-docker exec -e PGPASSWORD="<APP_PASSWORD>" n42-db psql -h 127.0.0.1 -U n42_app -d n42 -c "SELECT current_user, current_database();"
+# Kết nối hợp lệ (nhập mật khẩu của n42_app khi được hỏi)
+docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "SELECT current_user, current_database();"
 
-# Kiểm tra bị từ chối khi sai mật khẩu (kỳ vọng: FATAL password authentication failed)
-docker exec -e PGPASSWORD="wrong_password" n42-db psql -h 127.0.0.1 -U n42_app -d n42 -c "SELECT 1;"
+# Kiểm tra bị từ chối khi sai mật khẩu (nhập sai mật khẩu -> kỳ vọng: FATAL password authentication failed)
+docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "SELECT 1;"
 
 # Kiểm tra bị từ chối khi thực hiện lệnh ngoài quyền (kỳ vọng: permission denied)
-docker exec -e PGPASSWORD="<APP_PASSWORD>" n42-db psql -h 127.0.0.1 -U n42_app -d n42 -c "TRUNCATE public.events;"
+docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "TRUNCATE public.events;"
 ```
 
 ### 4.3 Chạy kiểm chứng Storage v2 & bàn giao cho N42-30 (AC4)
