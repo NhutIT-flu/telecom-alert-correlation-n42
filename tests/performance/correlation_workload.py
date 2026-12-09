@@ -1,6 +1,7 @@
 """Run a paced synthetic Storage v2 workload in a disposable PostgreSQL database."""
 
 import argparse
+import cProfile
 import bisect
 import json
 import math
@@ -390,12 +391,32 @@ def main():
     parser.add_argument("--batch-size", type=int, default=500)
     parser.add_argument("--drain-seconds", type=int, default=60)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--profile", action="store_true")
     options = vars(parser.parse_args())
     output = options.pop("output")
+    profile_enabled = options.pop("profile")
     dsn = os.getenv("N42_TEST_DB_DSN")
     if not dsn:
         parser.error("N42_TEST_DB_DSN is required and must allow disposable lab databases")
-    report = run_load(dsn, **options)
+    profiler = cProfile.Profile()
+    report = profiler.runcall(run_load, dsn, **options) if profile_enabled else run_load(dsn, **options)
+    if profile_enabled:
+        import pstats
+
+        stats = pstats.Stats(profiler)
+        report["profile"] = [
+            {
+                "file": Path(filename).name,
+                "function": name,
+                "calls": calls,
+                "self_seconds": own,
+                "cumulative_seconds": total,
+            }
+            for (filename, _, name), (_, calls, own, total, _) in sorted(
+                stats.stats.items(), key=lambda item: item[1][3], reverse=True
+            )
+            if ("app" in filename or "execute" in name or name in ("commit", "run_load"))
+        ][:35]
     rendered = json.dumps(report, indent=2)
     if output:
         output.write_text(rendered + "\n", encoding="utf-8")

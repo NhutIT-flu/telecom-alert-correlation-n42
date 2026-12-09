@@ -407,8 +407,11 @@ class BatchTransaction:
         self.repository, self.cursor, self.receipt = repository, cursor, receipt
         self.store = repository.store
         self.touched = set()
+        self.states = {}
 
     def checkpoint(self, group):
+        if group in self.states:
+            return self.states[group]
         rule_id = self.store._rule_id(self.cursor, group)
         self.cursor.execute(
             """SELECT state_schema_version,state_payload,checkpoint_version FROM rule_group_states
@@ -416,7 +419,9 @@ class BatchTransaction:
             (str(rule_id), self.store.scope, self.store._group_values(group)),
         )
         row = self.cursor.fetchone()
-        return restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
+        state = restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
+        self.states[group] = state
+        return state
 
     def lock_revision(self, candidate, event):
         resolver = self.store.revision_owner
@@ -475,12 +480,16 @@ class BatchTransaction:
     def recover_before(self, event_time, decision):
         scheduled = strictly_before_event(event_time, decision)
         if scheduled:
+            recovered = set()
             self.store._recover_due_alerts(
                 self.cursor,
                 scheduled,
                 batch_id=self.receipt["batch_id"],
-                touched=self.touched,
+                touched=recovered,
             )
+            self.touched.update(recovered)
+            for group in recovered:
+                self.states.pop(group, None)
 
     def reconcile(self, candidate, event, group, state, context, pending, cutoff, clock_verified):
         rule = candidate.rule
@@ -707,12 +716,14 @@ class BatchTransaction:
                 )
                 status, reason = "CORRECTED", "LATE_LINK_FLAP_EVIDENCE"
         self.store._write_checkpoint(cursor, group, state.version, event, checkpoint, result.next_check_at)
+        self.states[group] = checkpoint
         self.touched.add(group)
         return diagnostic(status, reason, effective_at)
 
     def apply(self, event, group, original, facts):
         checkpoint = replace(facts.new_state, version=original.version + 1)
         self.store._write_checkpoint(self.cursor, group, original.version, event, checkpoint, facts.next_check_at)
+        self.states[group] = checkpoint
         if facts.decision == "ACTIVATE":
             evaluation = WindowEvaluation(facts.evidence_ids, len(facts.evidence_ids), True)
             self.store._commit_alert(self.cursor, group, event, checkpoint, evaluation)

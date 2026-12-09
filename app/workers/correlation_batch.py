@@ -126,13 +126,7 @@ class BatchExecutor:
         cache = self.worker.cache.copy()
         batch_id = uuid4()
         dispatcher = RuleDispatcher(snapshot)
-        for event_id, received_at, _ in self.store.list_pending_finalized(
-            source_cutoff=decision.source_cutoff, limit=limit
-        ):
-            event = self.store.load_pending_event(event_id, received_at)
-            if event is None:
-                continue
-            owners = self.store.lookup_rule_owners(event, snapshot)
+        for event, owners in self.store.pending_workset(snapshot, source_cutoff=decision.source_cutoff, limit=limit):
             candidates = dispatcher.candidates(event, owner_rule_ids=owners)
             tentative, next_pinned = cache.copy(), pinned.copy()
             try:

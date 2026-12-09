@@ -35,6 +35,7 @@ class PostgresCorrelationStore:
         self._owns_lock = False
         self._rule_registry = RuleRegistry(default_registrations())
         self._registry_snapshot: RegistrySnapshot | None = None
+        self._rule_ids = {}
 
     def acquire_owner(self) -> None:
         with self.connection.cursor() as cursor:
@@ -128,6 +129,9 @@ class PostgresCorrelationStore:
                 return not cursor.fetchone()[0]
 
     def _rule_id(self, cursor: Any, group: GroupKey) -> UUID:
+        identity = (group.rule_key, str(group.config_version), group.handler_revision)
+        if identity in self._rule_ids:
+            return self._rule_ids[identity]
         cursor.execute(
             "SELECT id FROM rules WHERE rule_key=%s AND version=%s AND handler_revision=%s",
             (group.rule_key, str(group.config_version), group.handler_revision),
@@ -418,6 +422,7 @@ class PostgresCorrelationStore:
                         rows.append(row)
         snapshot = self._rule_registry.load(rows, scope=self.scope, required_rule_ids=required)
         self.revision_owner.validate_grouping(snapshot, unclosed)
+        self._rule_ids = {(rule.rule_key, rule.version, rule.handler_revision): rule.rule_id for rule in snapshot.rules}
         self._registry_snapshot = snapshot
         return snapshot
 
@@ -426,6 +431,71 @@ class PostgresCorrelationStore:
         self._require_owner()
         with self.connection, self.connection.cursor() as cursor:
             return self.revision_owner.lookup(cursor, event, snapshot)
+
+    def pending_workset(self, snapshot, *, source_cutoff, limit):
+        """Read planned events and open owners with two scope-bounded queries."""
+        self._require_owner()
+        if snapshot.scope != self.scope:
+            raise RegistryError("workset scope mismatch")
+        with self.connection, self.connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT id,event_type,event_time,time_status,received_at,device_id,correlation_scope,
+                          attributes,source_metadata,normalization_status,correlation_status
+                   FROM events WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
+                     AND correlation_status='pending' AND (event_time<=%s OR event_time IS NULL)
+                     AND (correlation_details->'rebuild'->>'status' IS DISTINCT FROM 'BLOCKED_REBUILD'
+                          OR correlation_details->'rebuild'->>'reason_code' IN
+                             ('LATE_HISTORY_OR_ALERT','LATE_THRESHOLD_RECONCILIATION'))
+                   ORDER BY event_time NULLS FIRST,received_at,id LIMIT %s""",
+                (self.scope, source_cutoff, limit),
+            )
+            columns = [column[0] for column in cursor.description]
+            events = []
+            for values in cursor.fetchall():
+                row = dict(zip(columns, values, strict=True))
+                row["id"] = UUID(str(row["id"]))
+                if row["device_id"] is not None:
+                    row["device_id"] = UUID(str(row["device_id"]))
+                events.append(project_pending_event(row))
+            identities, event_keys = {}, []
+            for event in events:
+                keys = []
+                subscribed = {rule.rule_key for rule in snapshot.subscribed(event.event_type)}
+                for rule in snapshot.rules:
+                    if rule.rule_key in subscribed:
+                        values = self.revision_owner.group_values(rule, event)
+                        if values is not None:
+                            key = (rule.rule_key, values)
+                            identities[key] = {"rule_key": rule.rule_key, "group_values": json.loads(values)}
+                            keys.append(key)
+                event_keys.append(set(keys))
+            owners = {}
+            if identities:
+                cursor.execute(
+                    """SELECT a.rule_key,a.group_values,r.id FROM alerts a JOIN rules r
+                         ON r.rule_key=a.rule_key AND r.version=a.rule_version
+                       JOIN jsonb_to_recordset(%s::jsonb) q(rule_key text,group_values jsonb)
+                         ON a.rule_key=q.rule_key AND a.group_values=q.group_values
+                       WHERE a.correlation_scope=%s AND a.workflow_status<>'closed'""",
+                    (json.dumps(list(identities.values())), self.scope),
+                )
+                for key, values, rule_id in cursor.fetchall():
+                    # Use a canonical JSON key independent of PostgreSQL jsonb key order.
+                    identity = (key, json.dumps(values, sort_keys=True))
+                    rule_id = UUID(str(rule_id))
+                    snapshot.by_id(rule_id)
+                    owners[identity] = rule_id
+            return [
+                (
+                    event,
+                    {
+                        key: owners[(key, json.dumps(json.loads(values), sort_keys=True))]
+                        for key, values in keys
+                        if (key, json.dumps(json.loads(values), sort_keys=True)) in owners
+                    },
+                )
+                for event, keys in zip(events, event_keys, strict=True)
+            ]
 
     def list_pending_finalized(
         self, *, source_cutoff: datetime, limit: int

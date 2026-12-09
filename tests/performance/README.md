@@ -96,3 +96,35 @@ cảnh báo deprecation từ thư viện phụ thuộc. Lượt cuối dùng Pyt
 requirements pin và PostgreSQL lab. Trên host Windows này cần đặt
 `GIT_CONFIG_COUNT=0` riêng trong tiến trình test để fixture môi trường không
 khôi phục một Git override rỗng gây lỗi đọc SHA. Black/flake8 và sensitive scan đạt.
+
+## Đo lại sau tối ưu DB round-trip
+
+Giữ nguyên 1.000 interface, 250 transition/giây, phát 24 giây, chờ thêm 28
+giây, batch 100 và mức 1/5 rule. Registry đã nạp giữ mapping rule ID bất biến.
+Chuẩn bị workset đọc event và owner theo lô. Checkpoint được dùng lại trong
+cùng giao dịch sau khi khóa, timer đổi state sẽ hủy bản giữ tạm để đọc lại.
+
+| Tải / rule | Xử lý trước tối ưu | Xử lý sau tối ưu | Hệ số | Pending sau tối ưu | Thời gian sau (s) |
+|---|---:|---:|---:|---:|---:|
+| Đều / 1 | 900 | 1.600 | 1,78 | 5.400 | 54,29 |
+| Đều / 5 | 400 | 900 | 2,25 | 6.100 | 54,16 |
+| Dồn / 1 | 1.100 | 2.400 | 2,18 | 4.600 | 52,40 |
+| Dồn / 5 | 400 | 900 | 2,25 | 6.100 | 54,63 |
+
+Cả bốn lượt sau lưu đủ 7.000 raw/event và có 0 disposition sai, 0 lỗi worker.
+RSS đỉnh khoảng 40,1–42,6 MiB. Lượt steady một rule được chạy lại riêng sau
+khi test kết thúc. Lượt ban đầu trùng một phần test hồi quy đạt 2.300 event,
+cho thấy số đo có dao động; bảng dùng lượt độc lập 1.600 event.
+
+Thêm `--profile` để ghi số lần gọi và thời gian cProfile của thread worker.
+Ở phép profile ngắn, trước tối ưu có 8.161 lần execute cho 400 event hoàn tất
+(khoảng 20,4/event), sau tối ưu có 6.975 lần cho 500 event (khoảng 14,0/event).
+Các phép này gồm startup và idle, nên tỷ lệ là chỉ báo của lượt thử. Profile
+vẫn cho thấy SQL trong đánh giá, kiểm lịch và ghi state là chi phí đáng kể.
+File kết quả có tiền tố `T062-optimized-` và `T062-profile-` nằm trong results.
+
+T062 tiếp tục mở. Backlog sau tối ưu vẫn tăng dưới tải phát 250 transition/giây.
+Tải PostgreSQL trọn một giờ và hiển thị UI vẫn NOT RUN.
+
+Hồi quy sau tối ưu đạt 567 passed, 5 skipped và 653 subtests passed với
+PostgreSQL lab. Black, flake8 và sensitive scan đạt.
