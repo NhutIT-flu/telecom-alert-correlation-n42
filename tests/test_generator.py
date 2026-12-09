@@ -479,11 +479,12 @@ class WebTests(unittest.TestCase):
 
     def test_static_catalog_health_and_missing_sample_validation(self):
         with tempfile.TemporaryDirectory() as directory, qa_server(directory) as (server, _):
-            for path in ("/", "/app.js", "/style.css", "/health", "/api/catalog"):
+            for path in ("/", "/control.js", "/style.css", "/health", "/api/catalog"):
                 code, body, headers = self.request(server, path)
                 self.assertEqual(code, 200)
                 self.assertTrue(body)
                 self.assertIn("Content-Security-Policy", headers)
+            self.assertEqual(self.request(server, "/app.js")[0], 404)
             for path in ("/api/preview", "/api/runs"):
                 code, body, _ = self.request(server, path, {})
                 self.assertEqual(code, 422)
