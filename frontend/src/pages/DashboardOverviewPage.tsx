@@ -364,6 +364,39 @@ export const DashboardOverviewPage: React.FC = () => {
                 <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Đặt lại bộ lọc (Reset Filter)</span>
               </button>
+              {(hasPrevPage || hasNextPage) && (
+                <div className="flex items-center justify-center space-x-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={loading || !hasPrevPage}
+                    onClick={goToPrevPage}
+                    className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                      loading || !hasPrevPage
+                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
+                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                    }`}
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Trang trước</span>
+                  </button>
+                  <span className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 font-mono text-xs">
+                    Trang {pageNumber}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loading || !hasNextPage}
+                    onClick={goToNextPage}
+                    className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                      loading || !hasNextPage
+                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
+                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                    }`}
+                  >
+                    <span>Trang sau</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           ) : events.length === 0 ? (
             /* 4. TRẠNG THÁI RỖNG DỮ LIỆU GỐC (EMPTY DATASET STATE) */

@@ -2,7 +2,7 @@
 
 ## `generator.py` — Bộ sinh dữ liệu giả lập Syslog (N42-11, Module M8)
 
-Phát cảnh báo giả lập Cisco / Huawei / Fortinet qua 3 nguồn baseline: **UDP**, **HTTP REST** và **file log**.
+Phát cảnh báo giả lập Cisco và Huawei qua ba nguồn baseline: **UDP**, **HTTP REST** và **file log**.
 Toàn bộ dữ liệu là giả lập; IP thiết bị thuộc dải RFC 1918 (`10.10.x.x`, `192.168.1.x`), IP đối tác minh họa thuộc
 `203.0.113.0/24` (RFC 5737). Chỉ dùng thư viện chuẩn của Python, không cần cài thêm gói nào.
 
@@ -15,7 +15,7 @@ Chạy từ thư mục gốc của repo (PowerShell, không cần kích hoạt `
 ### Ví dụ nhanh
 
 ```powershell
-# 1. Ghi 100 bản tin trộn 3 hãng ra file log (không cần server nào đang chạy)
+# 1. Ghi 100 bản tin Cisco và Huawei ra file log mà không cần chạy server
 python tools/generator.py --mode file --count 100 --rate 500 --file-path logs/simulated_syslog.log
 
 # 2. Bắn UDP tới receiver cổng 5514 (mặc định 127.0.0.1:5514)
@@ -42,7 +42,7 @@ python tools/generator.py --mode udp --count 0 --duration 60 --rate 200
 | `--rate` | `500` | Tốc độ mục tiêu (bản tin/giây) |
 | `--count` | `500` | Tổng số bản tin; `0` = chạy liên tục tới khi hết `--duration` hoặc nhấn Ctrl+C |
 | `--duration` | không giới hạn | Thời gian chạy tối đa (giây) |
-| `--vendor` | `mixed` | `cisco`, `huawei`, `fortinet` hoặc `mixed` |
+| `--vendor` | `mixed` | `cisco`, `huawei` hoặc `mixed` để trộn cả hai hãng |
 | `--format` | `rfc3164` | `rfc3164` hoặc `rfc5424` |
 | `--host`, `--port` | `127.0.0.1`, `5514` | Đích của chế độ UDP |
 | `--api-url` | `http://127.0.0.1:8000/api/v1/events/ingest` | Đích của chế độ HTTP |

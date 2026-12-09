@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>N42 · Bộ sinh log QA</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#config">Đến cấu hình sinh log</a>
+  <header class="app-header">
+    <a class="brand" href="/" aria-label="N42 — Bộ sinh log QA"><span class="brand-mark">N42</span><span>QA / LOG GENERATOR</span></a>
+    <div class="header-tools"><span class="environment">Dữ liệu giả lập · Lab</span><span id="connection" class="connection" role="status">Đang kết nối…</span><button id="reconnect" class="text-button" type="button">Kết nối lại</button></div>
+  </header>
+  <main>
+    <section class="page-heading" aria-labelledby="page-title">
+      <div><p class="overline">CÔNG CỤ KIỂM THỬ / N42-11</p><h1 id="page-title">Bộ sinh log giả lập</h1><p>Chọn nguồn thiết bị và tình huống, kiểm tra log rồi xuất đến đích nhận.</p></div>
+      <a class="history-link" href="#history-section">Lịch sử lần chạy <span aria-hidden="true">↗</span></a>
+    </section>
+    <nav class="workflow" aria-label="Quy trình sinh log">
+      <ol id="steps">
+        <li><a href="#vendor"><span>01</span> Hãng</a></li>
+        <li><a href="#device"><span>02</span> Thiết bị</a></li>
+        <li><a href="#platform"><span>03</span> Loại / nền tảng</a></li>
+        <li><a href="#model"><span>04</span> Model</a></li>
+        <li><a href="#scenario"><span>05</span> Trường hợp</a></li>
+        <li><a href="#output-section"><span>06</span> Sinh log</a></li>
+      </ol>
+    </nav>
+    <div id="message" class="message" role="status" aria-live="polite" tabindex="-1" hidden></div>
+    <div class="workbench">
+      <form id="config" class="configuration" aria-label="Cấu hình sinh log">
+        <fieldset class="source-section">
+          <legend><span class="section-number">01—05</span> Nguồn & tình huống</legend>
+          <p class="section-description">Mỗi lựa chọn giới hạn danh mục ở bước tiếp theo.</p>
+          <div class="form-grid">
+            <label for="vendor">Hãng<select id="vendor" name="vendor" disabled><option>Đang tải…</option></select></label>
+            <label for="device">Thiết bị<select id="device" name="device" disabled><option>Chọn hãng trước</option></select></label>
+            <label class="wide" for="platform">Loại / nền tảng<select id="platform" name="platform" disabled><option>Chọn thiết bị trước</option></select></label>
+            <label class="wide" for="model">Model<select id="model" name="model" aria-describedby="model-note" disabled><option value="">Chọn loại trước</option></select></label>
+            <label class="wide" for="scenario">Trường hợp<select id="scenario" name="scenario" aria-describedby="scenario-note" disabled><option>Chọn nền tảng trước</option></select></label>
+            <label class="wide" for="variant">Biến thể kiểm thử<select id="variant" name="variant" disabled><option>Tiêu chuẩn</option></select></label>
+          </div>
+          <p id="model-note" class="help-text">Danh mục model sẽ được bổ sung theo log mẫu của từng loại.</p>
+          <p id="scenario-note" class="help-text">Danh mục đang được tải từ công cụ QA.</p>
+          <div id="availability" class="availability" role="status">Đang kiểm tra khả năng sinh log…</div>
+        </fieldset>
+        <details class="settings-section">
+          <summary>Thiết bị giả lập<span>Thông tin trong dòng log</span></summary>
+          <div class="form-grid">
+            <label for="hostname">Hostname<input id="hostname" name="hostname" value="lab-device-01" required maxlength="80" autocomplete="off" spellcheck="false"></label>
+            <label for="device-ip">IP thiết bị<input id="device-ip" name="device_ip" value="10.10.1.10" required autocomplete="off" spellcheck="false"></label>
+            <label for="interface">Interface<input id="interface" name="interface" value="lab-port-01" required autocomplete="off" spellcheck="false"></label>
+            <label for="peer-ip">IP peer<input id="peer-ip" name="peer_ip" value="10.10.0.2" required autocomplete="off" spellcheck="false"></label>
+          </div>
+          <p class="help-text">Chỉ dùng IP giả lập trong dải lab hoặc TEST-NET-3.</p>
+        </details>
+        <details class="settings-section" open>
+          <summary>Cấu hình phát<span>Số lượng, thời gian & tái lập</span></summary>
+          <div class="form-grid">
+            <label id="count-label" for="count">Số bản tin<input id="count" name="count" type="number" min="1" max="100000" value="100" required></label>
+            <label id="repeat-label" for="repeat" hidden>Số lần lặp trọn kịch bản<input id="repeat" name="repeat" type="number" min="1" max="1000" value="1" required></label>
+            <label for="rate">Tốc độ tối đa · bản tin/s<input id="rate" name="rate" type="number" min="0.01" max="10000" step="any" value="500" required></label>
+            <label for="seed">Seed tái lập<input id="seed" name="seed" value="N42-11-v1" required maxlength="100" spellcheck="false"></label>
+            <label for="start-time">Mốc log · UTC<input id="start-time" type="datetime-local" value="2026-11-16T00:00:00" step="1" required></label>
+            <label class="rule-field" for="threshold" hidden>Ngưỡng cấu hình thử<input id="threshold" name="threshold" type="number" min="2" max="1000" value="3"></label>
+            <label class="rule-field" for="window" hidden>Cửa sổ thử · giây<input id="window" name="window" type="number" min="0.01" max="3600" step="any" value="300"></label>
+          </div>
+          <p class="help-text">Ngẫu nhiên giữ trọn chuỗi sự kiện. File giữ timestamp mô phỏng; UDP/HTTP phát theo lịch thực tế.</p>
+        </details>
+        <fieldset id="output-section" class="output-section" tabindex="-1">
+          <legend><span class="section-number">06</span> Đầu ra</legend>
+          <div class="output-options">
+            <label><input type="radio" name="mode" value="file" checked><span><strong>File</strong><small>Lưu tại máy</small></span></label>
+            <label><input type="radio" name="mode" value="udp"><span><strong>UDP</strong><small>Syslog receiver</small></span></label>
+            <label><input type="radio" name="mode" value="http"><span><strong>HTTP</strong><small>REST ingest</small></span></label>
+          </div>
+          <div id="udp-fields" class="form-grid" hidden>
+            <label for="host">Host / tên service<input id="host" name="host" value="host.docker.internal" spellcheck="false"></label>
+            <label for="port">Cổng UDP<input id="port" name="port" type="number" min="1" max="65535" value="5514"></label>
+          </div>
+          <label id="http-field" for="api-url" hidden>URL ingest<input id="api-url" name="api_url" type="url" value="http://host.docker.internal:8080/api/v1/events/ingest" spellcheck="false"></label>
+          <p id="output-note" class="help-text">Kết quả lưu tại logs/generator/&lt;run_id&gt;/.</p>
+        </fieldset>
+        <div class="action-bar">
+          <p id="action-note" class="help-text">Đang kiểm tra danh mục…</p>
+          <div class="action-buttons"><button id="preview" class="button secondary" type="button" aria-describedby="action-note" disabled>Xem trước</button><button id="generate" class="button primary" type="submit" aria-describedby="action-note" disabled>Sinh log <span aria-hidden="true">→</span></button></div>
+        </div>
+      </form>
+      <div class="inspection">
+        <section class="preview-section" aria-labelledby="preview-title" aria-busy="false">
+          <div class="section-heading"><h2 id="preview-title">Log xem trước</h2><span id="preview-count" class="mono">0 dòng</span></div>
+          <div class="log-toolbar"><span>RAW SYSLOG</span><span>UTF-8 · Tối đa 20 dòng</span></div>
+          <pre id="log-preview" class="empty" tabindex="0" aria-label="Nội dung log xem trước">Chưa có log xem trước.
+
+Chọn nguồn và tình huống ở bên trái.
+Khi có mẫu sinh phù hợp, chọn “Xem trước”.</pre>
+          <p class="preview-caption">Xem trước không ghi file hoặc gửi đến receiver.</p>
+        </section>
+        <section class="run-section" aria-labelledby="run-title">
+          <div class="section-heading"><h2 id="run-title">Lần chạy đang xem</h2><span id="run-status" class="status-label" role="status">Chưa chạy</span></div>
+          <dl class="run-numbers"><div><dt>Đã tạo</dt><dd id="generated">—</dd></div><div><dt>Thành công đầu ra</dt><dd id="sent">—</dd></div><div><dt>Lỗi</dt><dd id="errors">—</dd></div></dl>
+          <progress id="progress" value="0" max="1" aria-label="Tiến độ sinh log"></progress>
+          <p id="run-detail" class="help-text">Chưa có lần chạy được chọn. Sau khi chạy, số liệu và tệp kết quả sẽ xuất hiện tại đây.</p>
+          <button id="stop" class="button danger" type="button" hidden>Dừng lần chạy</button>
+          <div id="downloads" class="downloads" aria-label="Tải kết quả lần chạy" hidden></div>
+          <p class="run-disclaimer">Thành công đầu ra chưa chứng minh receiver đã nhận hoặc dữ liệu đã lưu DB.</p>
+        </section>
+        <section id="history-section" class="history-section" aria-labelledby="history-title">
+          <div class="section-heading"><h2 id="history-title">Lịch sử lần chạy</h2><button id="refresh" class="text-button" type="button">Làm mới</button></div>
+          <div id="history" class="history" aria-busy="true"><p class="empty-history">Đang tải lịch sử…</p></div>
+        </section>
+      </div>
+    </div>
+    <footer><span>N42 · MODULE M8</span><span>Log giả lập và đáp án kiểm thử được lưu riêng.</span></footer>
+  </main>
+</body>
+</html>
