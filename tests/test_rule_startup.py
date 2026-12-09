@@ -1,31 +1,31 @@
-import asyncio
 import importlib
+from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
+from fastapi.testclient import TestClient
 
 main = importlib.import_module("app.main")
 
 
-def test_startup_loads_disabled_catalog() -> None:
-    async def startup() -> None:
-        async with main.app.router.lifespan_context(main.app):
-            config = main.app.state.rule_configuration
-            assert config.version == "0.2.0"
-            assert len(config.rules) == 3
-            assert all(not rule.enabled for rule in config.rules)
+@pytest.mark.parametrize("catalog_state", ["missing", "invalid"])
+def test_api_startup_does_not_read_draft_rule_catalog(monkeypatch, catalog_state):
+    original = Path.read_bytes
+    reads = []
 
-    asyncio.run(startup())
+    def draft_bytes(path):
+        if path.name == "rules.yaml":
+            reads.append(path)
+            if catalog_state == "missing":
+                raise FileNotFoundError(path)
+            return b'version: "invalid"\nrules: []\n'
+        return original(path)
 
-
-def test_startup_rejects_invalid_catalog(tmp_path, monkeypatch) -> None:
-    path = tmp_path / "invalid.yaml"
-    path.write_text('version: "0.1.1"\nrules: []\n', encoding="utf-8")
-    monkeypatch.setattr(main, "RULES_PATH", path)
-
-    async def startup() -> None:
-        async with main.app.router.lifespan_context(main.app):
-            pytest.fail("startup must not serve with invalid configuration")
-
-    with pytest.raises(ValidationError):
-        asyncio.run(startup())
+    monkeypatch.setattr(Path, "read_bytes", draft_bytes)
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "false")
+    application = main.FastAPI(lifespan=main.lifespan)
+    application.include_router(main.health_router, prefix="/api")
+    with TestClient(application) as client:
+        assert client.get("/api/health").json()["status"] == "UP"
+        assert not hasattr(application.state, "rule_configuration")
+    assert reads == []

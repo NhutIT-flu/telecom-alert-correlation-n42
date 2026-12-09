@@ -45,7 +45,7 @@ flowchart TD
 
     subgraph CoreEngine["Queue (M3), Lưu trữ (M4), Luật (M5), Correlation (M6)"]
         queue["Async Queue Buffer / In-Memory Queue"]
-        rules["Rule Engine (rules.yaml)"]
+        rules["Rule Engine (DB rules revisions)"]
         engine["Sliding Window Correlation Engine<br/>(Deduplication & Root Cause Analysis)"]
         db[("TimescaleDB Hypertable<br/>(Time-Series Event Storage)")]
     end
@@ -137,6 +137,12 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 Đo tải LinkFlap trong PostgreSQL lab theo [hướng dẫn và kết quả T062](tests/performance/README.md).
 Phép đo DB và nghiệm thu độ trễ hiển thị được ghi riêng.
+
+Worker correlation nạp revision từ bảng PostgreSQL `rules` qua registry và giữ
+snapshot trong tiến trình. Công bố revision mới cần khởi động lại worker có
+kiểm soát. `app/services/rules.yaml` là catalog nháp để kiểm tra offline.
+FastAPI khởi động độc lập với catalog này. Công cụ công bố revision có quyền
+và audit còn là phần cần triển khai theo hợp đồng của nhóm.
 
 ---
 

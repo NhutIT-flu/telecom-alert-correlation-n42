@@ -1,3 +1,4 @@
+# Catalog nháp để kiểm tra offline. Worker nạp revision từ DB rules.
 # N42-37: LinkFlap theo hợp đồng specs/003; các mẫu PSU/BGP N42-17 vẫn tắt.
 # match áp dụng đồng thời tất cả cặp trường/giá trị; group_by tạo khóa gom.
 # threshold áp dụng cho phép đếm count trong cửa sổ tính bằng giây.
