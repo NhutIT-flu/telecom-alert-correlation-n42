@@ -38,6 +38,8 @@ PROMPT = re.compile(PROMPT_START + rb"RP/[A-Za-z0-9/]+:[\w.-]+(?:\(config[^\r\n)
 NXOS_PROMPT = re.compile(PROMPT_START + rb"[\w.-]+(?:\([^\r\n)]*\))*[#>]" + PROMPT_END)
 PAGER = re.compile(rb"(?i)(?:--\s*more\s*--|press (?:any key|space) to continue)")
 CONSOLE_CONFIG = re.compile(rb"\(config[^\r\n)]*\)[#>]" + PROMPT_END)
+VERSION_RESPONSE_TIMEOUT = 20
+PROMPT_REDRAW_TIMEOUT = 5
 LOGIN_PROMPTS = [
     PROMPT,
     re.compile(rb"(?i)(?:^|[\r\n])(?:Username|(?:[\w.-]+\s+)?login):[ \t]*$"),
@@ -201,7 +203,7 @@ class Console:
 
     def verify_device(self, prompt):
         self.conn.write(b"show version\r")
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + VERSION_RESPONSE_TIMEOUT
         pages = []
         complete = False
         for _ in range(40):
@@ -239,10 +241,22 @@ class Console:
             raise DeviceError(
                 f"Cổng console đang nối đến Cisco {connected_model}. Nhập lại cổng của Cisco {selected_model}."
             )
-        if not complete:
-            raise DeviceError("Đã nhận thông tin phiên bản nhưng console chưa trở về dấu nhắc sau `show version`")
         if actual == "xrv" and prompt is not PROMPT:
             raise DeviceError("Thiết bị báo IOS XR nhưng dấu nhắc console không đúng định dạng IOS XR")
+        if not complete:
+            # Serial consoles may omit the final prompt while the node finishes booting or prints syslog.
+            # Once the platform is verified, Enter can redraw the prompt without changing the configuration.
+            self.conn.write(b"\r")
+            index, _, data = self.conn.expect([prompt, *LOGIN_PROMPTS[1:3]], timeout=PROMPT_REDRAW_TIMEOUT)
+            if index in (1, 2):
+                raise DeviceError("Console yêu cầu đăng nhập lại sau `show version`; thử kết nối lại")
+            if index != 0:
+                raise DeviceError(
+                    "Đã xác định đúng loại thiết bị nhưng console chưa sẵn sàng. "
+                    "Đợi node khởi động xong, đóng console PNETLab đang mở rồi thử lại."
+                )
+        if CONSOLE_CONFIG.search(data):
+            raise DeviceError("Console đang có phiên cấu hình; cần kiểm tra thủ công")
 
     def command(self, command):
         self.conn.write(command.encode("ascii") + b"\r")

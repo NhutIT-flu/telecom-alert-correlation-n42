@@ -671,6 +671,12 @@ class ControlTest(unittest.TestCase):
                                 output = "\r\nNXOS: version 10.5(2)"
                             elif paging_disabled:
                                 output = "Cisco IOS XR Software, Version 6.1.3"
+                                if self.server.login_start == "cold-start":
+                                    send(output + "\r\n")
+                                    if read_command():
+                                        return
+                                    send(prompt)
+                                    continue
                             else:
                                 return
                         elif cmd == "show interfaces " + INTERFACE:
@@ -690,7 +696,7 @@ class ControlTest(unittest.TestCase):
                 except (EOFError, OSError):
                     return
 
-        for start in ("quiet", "return", "username", "nexus"):
+        for start in ("quiet", "return", "username", "nexus", "cold-start"):
             with self.subTest(start=start):
                 server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Router)
                 server.login_start = start
@@ -725,13 +731,16 @@ class ControlTest(unittest.TestCase):
                     with self.assertRaisesRegex(DeviceError, "Cisco XRv.*Cisco Nexus"):
                         with Console({**config, "device_type": "nexus"}):
                             self.fail("Connected to the wrong platform")
-                with Console(config) as console:
+                with (
+                    patch("tools.qa_generator.control.VERSION_RESPONSE_TIMEOUT", 0.5 if start == "cold-start" else 20),
+                    Console(config) as console,
+                ):
                     self.assertEqual(console.state()["admin"], "up")
                     console.configure(True)
                     self.assertEqual(console.verify(True)["admin"], "administratively down")
                     console.configure(False)
                     self.assertEqual(console.verify()["admin"], "up")
-        self.assertEqual(commands.count("commit"), 6)
+        self.assertEqual(commands.count("commit"), 8)
 
 
 if __name__ == "__main__":
