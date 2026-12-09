@@ -698,7 +698,7 @@ class CiscoNormalizer:
         Loại trừ các định dạng ngoài phạm vi như Juniper Junos (%DAEMON-*, mib2d[], ifOperStatus),
         Huawei VRP, Fortinet KV và Linux syslog.
         """
-        if not raw.payload or len(raw.payload) > MAX_CISCO_PAYLOAD_BYTES:
+        if raw.payload_truncated or not raw.payload or len(raw.payload) > MAX_CISCO_PAYLOAD_BYTES:
             return False
         try:
             text = raw.payload.decode("utf-8")
@@ -760,6 +760,9 @@ class CiscoNormalizer:
 
     def parse(self, raw: RawEvent) -> CiscoAlertEvent:
         """Giải mã RawEvent an toàn; không ném exception khi payload có byte lỗi."""
+        if raw.payload_truncated:
+            safe_raw = raw.payload[:MAX_CISCO_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+            return _make_cisco_fallback(safe_raw, raw.source_ip, raw.received_at, "payload_truncated")
         try:
             text = raw.payload.decode("utf-8")
         except UnicodeDecodeError:
