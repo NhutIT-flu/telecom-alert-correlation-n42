@@ -50,12 +50,12 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-n42}
       POSTGRES_USER: ${POSTGRES_USER:-n42}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-n42_local_dev}   # chi dung lab; du lieu 100% gia lap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=trust"
       N42_APP_USER: ${N42_APP_USER:-n42_app}
-      N42_APP_PASSWORD: ${N42_APP_PASSWORD:-n42_app_local_dev}   # chi dung lab; du lieu 100% gia lap
+      N42_APP_PASSWORD: ${N42_APP_PASSWORD:?Set N42_APP_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "${DB_BIND_IP:-127.0.0.1}:5432:5432"
     volumes:
       - n42-db-data:/var/lib/postgresql/data
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/10-init-n42.sql:ro

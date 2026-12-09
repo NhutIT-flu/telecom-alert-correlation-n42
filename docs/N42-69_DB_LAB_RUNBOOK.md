@@ -16,8 +16,8 @@
 | Database SonarQube | `sonarqube` | Tạo riêng bởi [`docker/init-sonar-db.sql`](../docker/init-sonar-db.sql) |
 | External Volume | `telecom-alert-correlation-n42_n42-db-data` | Mount tại `/var/lib/postgresql/data` |
 | Cổng nội bộ Docker | `5432` | Mạng `n42-network` |
-| Cổng Host Windows | `5432` (`0.0.0.0:5432->5432/tcp`) | Khai báo trong [`docker-compose.yml`](../docker-compose.yml) |
-| Xác thực TCP (`pg_hba`) | `scram-sha-256` (`POSTGRES_INITDB_ARGS`) | Mọi kết nối TCP (`127.0.0.1`, LAN, Docker) bắt buộc mật khẩu |
+| Cổng Host Windows | `127.0.0.1:5432` (`${DB_BIND_IP:-127.0.0.1}:5432:5432`) | Mặc định chỉ lắng nghe localhost; mở LAN qua `DB_BIND_IP` khi được cấp quyền |
+| Xác thực TCP (`pg_hba`) | `scram-sha-256` (`POSTGRES_INITDB_ARGS`) | Mọi kết nối TCP (`127.0.0.1`, LAN, Docker) bắt buộc mật khẩu; Compose không dùng mật khẩu dự phòng |
 
 ---
 
@@ -33,7 +33,9 @@ Sao chép [`.env.example`](../.env.example) thành `.env` và điền mật kh�
 | Windows Host (máy chạy Docker) | `127.0.0.1` | `5432` | `n42` | `postgresql://n42_app:<APP_PASSWORD>@127.0.0.1:5432/n42` |
 | Máy QA / thành viên khác (LAN) | `<IP_HOST_LAB>` | `5432` | `n42` | `postgresql://n42_app:<APP_PASSWORD>@<IP_HOST_LAB>:5432/n42` |
 
-> **Phạm vi mạng khi dùng DB lab chung:** Cổng `5432` lắng nghe trên host (`0.0.0.0:5432`). Khi chia sẻ trong mạng LAN nội bộ, chỉ mở Windows Firewall inbound TCP `5432` cho dải IP máy QA/BE được cấp quyền; tắt rule sau khi kết thúc phiên test.
+> **Phạm vi mạng khi mở DB lab chung qua LAN:** Mặc định Compose chỉ bind `127.0.0.1:5432` (`DB_BIND_IP=127.0.0.1`). Khi cần chia sẻ DB lab chung cho máy QA/BE trong mạng LAN (sau khi được TL/BE2 cấp quyền):
+> 1. Trong `.env`, đặt `DB_BIND_IP=<IP_HOST_LAB>` (hoặc `0.0.0.0`), rồi chạy `docker compose up -d db`.
+> 2. Trên Windows Firewall, chỉ mở inbound TCP port `5432` cho đúng IP máy QA/BE được cấp quyền; tắt rule sau khi kết thúc phiên test.
 
 ### 2.2 Phân tách vai trò DB
 
@@ -70,10 +72,28 @@ Khi volume trống, PostgreSQL tự động chạy lần lượt:
 
 ### 3.2 Dùng lại volume hiện hữu
 
-Nếu volume `telecom-alert-correlation-n42_n42-db-data` đã tồn tại:
-- PostgreSQL **bỏ qua** `/docker-entrypoint-initdb.d/*` và giữ nguyên dữ liệu cũ.
-- Chỉ cần chạy `docker compose up -d db --wait`.
-- **Lưu ý nâng cấp từ schema cũ (3 bảng `alert_events`, `incident_events`, `incidents`):** Storage v2 hiện chỉ có bootstrap cho volume trống. Nếu volume cũ đang chứa schema 3 bảng cũ, cần sao lưu (Mục 6) rồi xóa volume và dựng lại theo Mục 3.1.
+Nếu volume `telecom-alert-correlation-n42_n42-db-data` đã tồn tại, PostgreSQL **bỏ qua** `/docker-entrypoint-initdb.d/*` và giữ nguyên dữ liệu cũ. Kiểm tra schema hiện tại bằng:
+
+```powershell
+docker exec n42-db psql -U n42 -d n42 -c "\dt" -c "\du"
+```
+
+1. **Trường hợp volume đã dùng Storage v2 (đủ 9 bảng) nhưng thiếu role `n42_app`:**
+   Cấp bổ sung role ứng dụng quyền tối thiểu bằng script `docker/init-app-role.sh` (đọc biến từ `.env`):
+   ```powershell
+   docker compose exec -T db sh -c 'POSTGRES_USER=n42 POSTGRES_DB=n42 sh' < docker/init-app-role.sh
+   ```
+2. **Trường hợp volume còn dùng schema cũ (3 bảng `alert_events`, `incident_events`, `incidents`):**
+   Storage v2 hiện chỉ có bootstrap cho volume trống. Thực hiện lần lượt:
+   - Sao lưu dữ liệu cũ ra file nhị phân bằng `pg_dump -Fc` và `docker cp` (xem **Mục 6.1**).
+   - Dừng, xóa volume cũ và dựng lại volume mới theo **Mục 3.1**:
+     ```powershell
+     docker compose stop db
+     docker compose rm -f db
+     docker volume rm telecom-alert-correlation-n42_n42-db-data
+     docker volume create telecom-alert-correlation-n42_n42-db-data
+     docker compose up -d db --wait
+     ```
 
 ### 3.3 Dừng / Khởi động lại service DB
 
@@ -118,6 +138,12 @@ docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "SELECT 1;"
 docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "TRUNCATE public.events;"
 ```
 
+**Kiểm tra kết nối từ môi trường Python backend theo `DATABASE_URL` đã công bố:**
+
+```powershell
+python -c "import os, psycopg2; conn = psycopg2.connect(os.environ['DATABASE_URL']); cur = conn.cursor(); cur.execute('SELECT current_user, current_database()'); print(cur.fetchone()); conn.close()"
+```
+
 ### 4.3 Chạy kiểm chứng Storage v2 & bàn giao cho N42-30 (AC4)
 
 1. **Kiểm chứng rollback trên DB lab `n42` (không để lại dữ liệu rác):**
@@ -152,12 +178,24 @@ docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "TRUNCATE publi
 
 ### 6.1 Sao lưu & Khôi phục
 
-```powershell
-# Sao lưu DB n42 trước khi thay đổi/nâng cấp
-docker exec n42-db pg_dump -U n42 -Fc n42 > backup_n42_$(Get-Date -Format 'yyyyMMdd_HHmmss').dump
+> **Lưu ý:** Không dùng `Get-Content -Raw` hoặc pipe qua text trong PowerShell để truyền file dump nhị phân (`-Fc`), vì thao tác đọc văn bản có thể làm hỏng bản dump. Luôn xuất ra file và chuyển bằng `docker cp`.
 
-# Khôi phục vào DB trống
-Get-Content -Raw backup_n42.dump | docker exec -i n42-db pg_restore -U n42 -d n42 --no-owner
+```powershell
+# 1. Sao lưu DB n42 ra file nhị phân và copy ra host
+docker exec n42-db pg_dump -U n42 -Fc -f /tmp/backup_n42.dump n42
+docker cp n42-db:/tmp/backup_n42.dump ./backup_n42.dump
+docker exec n42-db rm -f /tmp/backup_n42.dump
+
+# 2. Khôi phục vào DB tạm/mới (TimescaleDB pre/post restore)
+docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS n42_restore_tmp;" -c "CREATE DATABASE n42_restore_tmp OWNER n42;"
+docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;" -c "SELECT timescaledb_pre_restore();"
+docker cp ./backup_n42.dump n42-db:/tmp/backup_n42.dump
+docker exec n42-db pg_restore -U n42 -d n42_restore_tmp --no-owner /tmp/backup_n42.dump
+docker exec n42-db rm -f /tmp/backup_n42.dump
+docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
+
+# 3. Đối soát hypertable, số dòng và bản ghi mẫu sau restore
+docker exec n42-db psql -U n42 -d n42_restore_tmp -c "SELECT hypertable_name, num_dimensions FROM timescaledb_information.hypertables;" -c "SELECT count(*) AS device_rows FROM public.devices;"
 ```
 
 ### 6.2 Đầu mối & Phụ thuộc còn mở
