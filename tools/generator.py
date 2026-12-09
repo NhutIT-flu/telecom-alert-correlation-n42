@@ -1,46 +1,51 @@
 # -*- coding: utf-8 -*-
 """
 Công cụ CLI Sinh dữ liệu giả lập Syslog 3 nguồn (Module M8 - QA & Simulation - N42-11).
-Hỗ trợ phát cảnh báo giả lập đa hãng (Cisco, Huawei, Fortinet, Mixed) qua 3 nguồn chuẩn Baseline:
+Hỗ trợ phát cảnh báo giả lập Cisco và Huawei, riêng từng hãng hoặc trộn, qua 3 nguồn chuẩn Baseline:
 1. UDP Socket (mặc định 127.0.0.1:5514, chuẩn RFC 3164 / RFC 5424)
 2. HTTP REST API (POST JSON tới /api/v1/events/ingest theo hợp đồng N42-14, dùng kết nối HTTP keep-alive)
 3. Log File (ghi/append trực tiếp dòng log chuẩn phục vụ File Ingestion)
 
 Tuân thủ:
 - FR-13, TC-REP-001: Hỗ trợ tham số --seed (số nguyên hoặc chuỗi như KB-08-v1) để tái tạo luồng sự kiện tất định.
-- NFR-01, TC-PERF-001..004: Bộ điều tiết tốc độ (Rate Limiter) chính xác cao, đạt >= 1,000 msg/s.
+- NFR-01, TC-PERF-001..004: Hỗ trợ cấu hình tốc độ, bao gồm mốc thử 1.000 msg/s.
 - AC-08, TC-SEC-001..003, D-09: 100% địa chỉ IP thiết bị thuộc dải Private Lab RFC 1918 (10.10.x.x, 192.168.1.x)
   và IP đối tác/minh họa thuộc dải TEST-NET-3 RFC 5737 (203.0.113.0/24).
 """
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import math
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 import random
+import re
 import signal
 import socket
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Literal, Optional, Union
-from urllib.parse import urlsplit
+from uuid import uuid4
 
-VendorChoice = Literal["cisco", "huawei", "fortinet", "mixed"]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools.qa_generator.transport import Output, HTTPOutcomeUnknown, resolve_lab  # noqa: E402
+
+VendorChoice = Literal["cisco", "huawei", "mixed"]
+MIXED_VENDORS: tuple[VendorChoice, ...] = ("cisco", "huawei")
 ModeChoice = Literal["udp", "http", "api", "rest", "file"]
 FormatChoice = Literal["rfc3164", "rfc5424"]
 SeedType = Union[int, str]
 
 # Endpoint REST ingest theo hợp đồng N42-14 (router prefix /api + /v1/events + /ingest)
-DEFAULT_API_URL = "http://127.0.0.1:8000/api/v1/events/ingest"
+DEFAULT_API_URL = "http://127.0.0.1:8080/api/v1/events/ingest"
 
 # Chỉ flush file log định kỳ để tránh nghẽn Disk I/O ở tốc độ cao; phần còn lại được flush khi đóng file
 FILE_FLUSH_EVERY = 200
-
-
-class HTTPOutcomeUnknown(RuntimeError):
-    """POST đã bắt đầu nhưng không nhận được phản hồi đầy đủ; không tự retry."""
 
 
 def _validate_run_options(rate: float, count: int, duration: Optional[float]) -> None:
@@ -64,12 +69,6 @@ HUAWEI_DEVICES: List[Dict[str, str]] = [
     {"hostname": "HW-NE40E-CORE-01", "ip": "10.10.2.1"},
     {"hostname": "HW-NE40E-EDGE-02", "ip": "10.10.2.2"},
     {"hostname": "HW-CE6850-TOR-01", "ip": "192.168.1.21"},
-]
-
-FORTINET_DEVICES: List[Dict[str, str]] = [
-    {"hostname": "FGT-DC-FW-01", "ip": "10.10.3.1", "devid": "FGT60FTK20000001"},
-    {"hostname": "FGT-EDGE-FW-02", "ip": "10.10.3.2", "devid": "FGT60FTK20000002"},
-    {"hostname": "FGT-BRANCH-FW-03", "ip": "192.168.1.31", "devid": "FGT60FTK20000003"},
 ]
 
 CISCO_INTERFACES: List[str] = [
@@ -239,45 +238,18 @@ class SyslogGenerator:
         ts = self._format_rfc3164_timestamp(now)
         return f"<{pri}>{ts} {dev['hostname']} {body}"
 
-    def build_fortinet_message(self, now: Optional[datetime] = None) -> str:
-        """Sinh bản tin Syslog giả lập chuẩn Fortinet FortiOS (RFC 3164 / RFC 5424 + KV)."""
-        self._seq += 1
-        dev = self._rng.choice(FORTINET_DEVICES)
-        src_ip = f"10.10.{self._rng.randint(10, 50)}.{self._rng.randint(2, 200)}"
-        dst_ip = self._rng.choice(SYNTHETIC_PEER_IPS)
-        src_port = self._rng.randint(10000, 60000)
-        dst_port = self._rng.choice([22, 80, 443, 3389, 8080])
-        action = self._rng.choice(["deny", "drop", "server-rst"])
-
-        kv_body = (
-            f"date=2026-11-10 time=12:00:00 "
-            f'devname="{dev["hostname"]}" devid="{dev["devid"]}" eventtime={1794280000 + self._seq} '
-            f'tz="+0700" logid="0000000013" type="traffic" subtype="forward" level="warning" '
-            f"srcip={src_ip} srcport={src_port} dstip={dst_ip} dstport={dst_port} "
-            f'proto=6 action="{action}" policyid=101 msg="Synthetic security traffic alert"'
-        )
-        if self.syslog_format == "rfc5424":
-            iso_ts = self._format_rfc5424_timestamp(now)
-            return f"<188>1 {iso_ts} {dev['hostname']} fortigate {self._seq} TRAFFIC - {kv_body}"
-        ts = self._format_rfc3164_timestamp(now)
-        return f"<188>{ts} {dev['hostname']} {kv_body}"
-
     def generate_message(
         self,
         vendor: VendorChoice = "mixed",
         now: Optional[datetime] = None,
     ) -> str:
-        """Sinh 1 bản tin Syslog theo hãng được chọn (cisco, huawei, fortinet, hoặc mixed)."""
-        chosen_vendor = vendor
-        if vendor == "mixed":
-            chosen_vendor = self._rng.choice(["cisco", "huawei", "fortinet"])  # type: ignore[assignment]
+        """Sinh một bản tin Cisco hoặc Huawei."""
+        chosen_vendor = self._rng.choice(MIXED_VENDORS) if vendor == "mixed" else vendor
 
         if chosen_vendor == "cisco":
             return self.build_cisco_message(now=now)
         if chosen_vendor == "huawei":
             return self.build_huawei_message(now=now)
-        if chosen_vendor == "fortinet":
-            return self.build_fortinet_message(now=now)
         raise ValueError(f"Vendor không hợp lệ: {vendor}")
 
     def _run_rate_controlled_loop(
@@ -304,6 +276,17 @@ class SyslogGenerator:
             if duration_sec is not None and duration_sec > 0:
                 if (time.perf_counter() - start_time) >= duration_sec:
                     break
+
+            due = self.event_offset(sent_count + error_count)
+            if duration_sec is not None and due >= duration_sec:
+                break
+            while not self._stop_requested:
+                remaining = due - (time.perf_counter() - start_time)
+                if remaining <= 0:
+                    break
+                time.sleep(min(remaining, 0.2))
+            if self._stop_requested:
+                break
 
             msg = self.generate_message(vendor=vendor)
             try:
@@ -334,21 +317,25 @@ class SyslogGenerator:
             "vendor": vendor,
         }
 
+    def event_offset(self, index: int) -> float:
+        return 0.0
+
     def emit_udp_batch(
         self,
         rate_per_sec: int,
         count: int,
-        vendor: Literal["cisco", "huawei", "fortinet", "mixed"] = "mixed",
+        vendor: VendorChoice = "mixed",
         duration_sec: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Phát luồng bản tin Syslog qua UDP socket với tần suất điều tiết chuẩn xác."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        address = resolve_lab(self.target_host, self.udp_port)
+        sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1048576)
         except OSError:
             pass
 
-        target_addr = (self.target_host, self.udp_port)
+        target_addr = (address, self.udp_port)
 
         def _send_udp(message: str) -> None:
             sock.sendto(message.encode("utf-8"), target_addr)
@@ -371,7 +358,7 @@ class SyslogGenerator:
         self,
         rate_per_sec: int,
         count: int,
-        vendor: Literal["cisco", "huawei", "fortinet", "mixed"] = "mixed",
+        vendor: VendorChoice = "mixed",
         duration_sec: Optional[float] = None,
         timeout: float = 3.0,
     ) -> Dict[str, Any]:
@@ -381,53 +368,18 @@ class SyslogGenerator:
         Mỗi bản tin chỉ POST một lần. Mất phản hồi được ghi unknown_outcomes (thuộc errors), không tự gửi lại.
         Kết nối mới chỉ dành cho bản tin tiếp theo; chưa có idempotency contract để retry POST an toàn.
         """
-        parts = urlsplit(self.api_url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError(f"api_url không hợp lệ (cần http(s)://host[:port]/path): {self.api_url}")
-
-        connection_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        headers = {"Content-Type": "application/json", "Connection": "keep-alive"}
-        connection = connection_cls(parts.hostname, parts.port, timeout=timeout)
-
-        def _send_http(message: str) -> None:
-            payload = json.dumps(
-                {
-                    "raw_message": message,
-                    "source": "REST_CLIENT",
-                    "vendor": vendor,
-                }
-            ).encode("utf-8")
-            # Lỗi connect xảy ra trước khi POST bắt đầu: không tính là kết quả chưa rõ.
-            if connection.sock is None:
-                try:
-                    connection.connect()
-                except (http.client.HTTPException, OSError):
-                    connection.close()
-                    raise
-            try:
-                connection.request("POST", path, body=payload, headers=headers)
-                response = connection.getresponse()
-                response.read()  # đọc hết body để kết nối được tái sử dụng
-                status = response.status
-                if response.will_close:
-                    connection.close()
-            except (http.client.HTTPException, OSError) as exc:
-                connection.close()
-                raise HTTPOutcomeUnknown("Mất phản hồi HTTP; bản tin có thể đã được backend nhận") from exc
-            if not 200 <= status < 300:
-                raise RuntimeError(f"HTTP {status} từ {self.api_url}")
-
+        output = Output(SimpleNamespace(mode="http", api_url=self.api_url))
+        output.connection.timeout = timeout
         try:
             result = self._run_rate_controlled_loop(
                 rate_per_sec=rate_per_sec,
                 count=count,
                 vendor=vendor,
-                send_fn=_send_http,
+                send_fn=output.send,
                 duration_sec=duration_sec,
             )
         finally:
-            connection.close()
+            output.close()
         result["mode"] = "http"
         result["target"] = self.api_url
         return result
@@ -436,7 +388,7 @@ class SyslogGenerator:
         self,
         rate_per_sec: int,
         count: int,
-        vendor: Literal["cisco", "huawei", "fortinet", "mixed"] = "mixed",
+        vendor: VendorChoice = "mixed",
         duration_sec: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Ghi luồng bản tin Syslog ra file văn bản phục vụ kịch bản File Ingestion.
@@ -469,6 +421,77 @@ class SyslogGenerator:
         return result
 
 
+XR_SCENARIOS = {"random", "kb01", "kb05", "kb08"}
+XR_EVENTS = {
+    "link_down": (187, "ifmgr[100]", "PKT_INFRA-LINK-3-UPDOWN", "Interface {interface}, changed state to Down"),
+    "link_up": (187, "ifmgr[100]", "PKT_INFRA-LINK-3-UPDOWN", "Interface {interface}, changed state to Up"),
+    "bgp_down": (189, "bgp[200]", "ROUTING-BGP-5-ADJCHANGE", "neighbor {peer_ip} Down - Admin. shutdown"),
+    "bgp_up": (189, "bgp[200]", "ROUTING-BGP-5-ADJCHANGE", "neighbor {peer_ip} Up"),
+}
+
+
+def xr_sequence(scenario, variant):
+    if scenario == "kb01":
+        offsets = {
+            "standard": (0, 10, 20, 30, 40, 50, 55),
+            "below": (0, 10, 20, 30, 40),
+            "boundary": (0, 1, 11, 21, 31, 61),
+            "outside": (0, 1, 11, 21, 31, 62),
+        }.get(variant)
+        if offsets is not None:
+            return [(offset, "link_down" if index % 2 else "link_up") for index, offset in enumerate(offsets)]
+    elif scenario == "kb05":
+        recovery = {"standard": 31, "above": 31, "below": 29, "boundary": 30}.get(variant)
+        if recovery is not None:
+            return [(0, "bgp_down"), (recovery, "bgp_up")]
+    raise ValueError("Biến thể IOS XR không hợp lệ cho kịch bản đã chọn")
+
+
+class XRGenerator(SyslogGenerator):
+    def __init__(self, args, **settings):
+        super().__init__(**settings)
+        self.args = args
+        self.index = 0
+        self.start_time = datetime.fromisoformat(args.start_time)
+        if self.start_time.tzinfo is None:
+            raise ValueError("--start-time cần có múi giờ")
+        self.start_time = self.start_time.astimezone(timezone.utc)
+        for name in ("hostname", "interface"):
+            if not re.fullmatch(r"[A-Za-z0-9_./:-]{1,100}", getattr(args, name)):
+                raise ValueError(f"--{name} chứa ký tự không hợp lệ")
+        peer = IPv4Address(args.peer_ip)
+        lab_networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "203.0.113.0/24")
+        if not any(peer in IPv4Network(net) for net in lab_networks):
+            raise ValueError("--peer-ip chỉ dùng IPv4 giả lập RFC1918 hoặc TEST-NET-3")
+        self.sequence = xr_sequence(args.scenario, args.variant) if args.scenario in ("kb01", "kb05") else []
+
+    def timed_event(self, index):
+        group, item = divmod(index, len(self.sequence))
+        offset, event = self.sequence[item]
+        return group * (self.sequence[-1][0] + 61) + offset, event
+
+    def event_offset(self, index):
+        return self.timed_event(index)[0] if self.sequence and self.args.mode != "file" else 0.0
+
+    def generate_message(self, vendor="cisco", now=None):
+        offset, event = (
+            self.timed_event(self.index)
+            if self.sequence
+            else (self.index / self.args.rate, self._rng.choice(tuple(XR_EVENTS)))
+        )
+        timestamp = now or self.start_time + timedelta(seconds=offset)
+        self.index += 1
+        pri, process, mnemonic, body = XR_EVENTS[event]
+        if event.startswith("bgp_"):
+            body += " (VRF: default) (AS: 65102)"
+        months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        stamp = (
+            f"{months[timestamp.month - 1]} {timestamp.day:2d} {timestamp:%H:%M:%S}.{timestamp.microsecond // 1000:03d}"
+        )
+        detail = body.format(interface=self.args.interface, peer_ip=self.args.peer_ip)
+        return f"<{pri}>{self.index}: {self.args.hostname} RP/0/0/CPU0:{stamp} : {process}: %{mnemonic} : {detail}"
+
+
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Phân tích tham số dòng lệnh cho bộ sinh dữ liệu giả lập CLI."""
     parser = argparse.ArgumentParser(
@@ -477,19 +500,19 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         choices=["udp", "http", "api", "rest", "file"],
-        default="udp",
+        default=None,
         help="Nguồn phát bản tin: udp (Syslog UDP), http/api/rest (REST POST), hoặc file (ghi Log File).",
     )
     parser.add_argument(
         "--rate",
-        type=int,
+        type=float,
         default=500,
         help="Tốc độ phát bản tin mục tiêu (messages/sec, mặc định: 500).",
     )
     parser.add_argument(
         "--count",
         type=int,
-        default=500,
+        default=None,
         help="Tổng số bản tin cần phát (đặt 0 để chạy liên tục cho đến khi nhấn Ctrl+C hoặc hết --duration).",
     )
     parser.add_argument(
@@ -500,14 +523,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--vendor",
-        choices=["cisco", "huawei", "fortinet", "mixed"],
-        default="mixed",
-        help="Định dạng hãng thiết bị: cisco, huawei, fortinet, hoặc mixed (mặc định: mixed).",
+        choices=(*MIXED_VENDORS, "mixed"),
+        default=None,
+        help="Cisco, Huawei hoặc mixed (mặc định: mixed, IOS XR dùng Cisco).",
     )
     parser.add_argument(
         "--format",
         choices=["rfc3164", "rfc5424"],
-        default="rfc3164",
+        default=None,
         help="Định dạng chuẩn Syslog header: rfc3164 hoặc rfc5424 (mặc định: rfc3164).",
     )
     parser.add_argument(
@@ -528,23 +551,48 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=DEFAULT_API_URL,
         help=f"URL endpoint nhận bản tin cho chế độ HTTP REST (mặc định: {DEFAULT_API_URL}).",
     )
-    parser.add_argument(
+    destinations = parser.add_mutually_exclusive_group()
+    destinations.add_argument(
         "--file-path",
         type=str,
-        default="logs/simulated_syslog.log",
         help="Đường dẫn file log đầu ra cho chế độ file (mặc định: logs/simulated_syslog.log).",
     )
+    destinations.add_argument("--output-dir", type=Path, help="Thư mục chứa generated.log theo từng lượt chạy")
     parser.add_argument(
         "--seed",
         type=_parse_seed_arg,
         default=None,
         help="Seed ngẫu nhiên (số hoặc chuỗi như KB-08-v1) phục vụ Deterministic Replay (FR-13 / TC-REP-001).",
     )
+    parser.add_argument("--catalog", action="store_true", help="Xem danh mục CLI")
+    parser.add_argument("--platform", choices=["ios-xr"], help="Dùng định dạng console Cisco IOS XR")
+    parser.add_argument("--scenario", choices=sorted(XR_SCENARIOS), help="Kịch bản mô phỏng Cisco IOS XR")
+    parser.add_argument("--variant", default="standard", help="Biến thể của KB‑01 hoặc KB‑05")
+    parser.add_argument("--repeat", type=int, default=1, help="Số lần lặp trọn kịch bản IOS XR")
+    parser.add_argument("--hostname", default="qa-xr-01")
+    parser.add_argument("--interface", default="GigabitEthernet0/0/0/0")
+    parser.add_argument("--peer-ip", default="203.0.113.10")
+    parser.add_argument("--start-time", default="2026-11-16T00:00:00+00:00")
     args = parser.parse_args(argv)
+    args.xr = args.platform == "ios-xr" or args.scenario in ("kb01", "kb05", "kb08")
+    args.scenario = args.scenario or "random"
+    args.mode = args.mode or ("file" if args.xr else "udp")
+    args.vendor = args.vendor or ("cisco" if args.xr else "mixed")
+    args.count = args.count if args.count is not None else (100 if args.xr else 500)
     try:
         _validate_run_options(args.rate, args.count, args.duration)
         if not 1 <= args.port <= 65535:
             raise ValueError("port phải nằm trong khoảng 1–65535")
+        if args.xr and (args.vendor != "cisco" or args.format is not None):
+            raise ValueError("IOS XR dùng vendor cisco và định dạng log XR nguyên bản")
+        if not 1 <= args.repeat <= 1000:
+            raise ValueError("--repeat phải từ 1 đến 1000")
+        if args.xr and args.scenario not in ("kb01", "kb05") and (args.variant != "standard" or args.repeat != 1):
+            raise ValueError("--variant và --repeat chỉ áp dụng cho KB‑01 hoặc KB‑05")
+        if args.xr and args.scenario in ("kb01", "kb05"):
+            args.count = len(xr_sequence(args.scenario, args.variant)) * args.repeat
+        if args.output_dir is not None and args.mode != "file":
+            raise ValueError("--output-dir của CLI này dùng với --mode file")
     except ValueError as exc:
         parser.error(str(exc))
     return args
@@ -552,15 +600,45 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     """Điểm vào chính của chương trình CLI."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    selector.add_argument("--catalog", action="store_true")
+    selector.add_argument("--platform")
+    selector.add_argument("--scenario")
+    selector.add_argument("--vendor")
+    route, _ = selector.parse_known_args(argv)
+    if route.catalog:
+        from tools.generator_profiles import cli_catalog
+
+        print(json.dumps(cli_catalog(), ensure_ascii=False, indent=2))
+        return 0
+    if (
+        route.platform not in (None, "ios-xr")
+        or route.scenario not in {None, *XR_SCENARIOS}
+        or route.vendor == "juniper"
+    ):
+        from tools.generator_profiles import main as profile_main
+
+        return profile_main(argv)
     args = parse_args(argv)
-    generator = SyslogGenerator(
+    file_path = args.file_path or "logs/simulated_syslog.log"
+    if args.output_dir is not None:
+        file_path = str(args.output_dir / uuid4().hex / "generated.log")
+    settings = dict(
         target_host=args.host,
         udp_port=args.port,
         api_url=args.api_url,
-        file_path=args.file_path,
-        seed=args.seed,
-        syslog_format=args.format,
+        file_path=file_path,
+        seed=args.seed if args.seed is not None else ("N42-11-v1" if args.xr else None),
+        syslog_format=args.format or "rfc3164",
     )
+    try:
+        generator = XRGenerator(args, **settings) if args.xr else SyslogGenerator(**settings)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     interrupted = False
 
@@ -574,7 +652,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     print("=" * 68)
     print("N42 TELECOM SYSLOG GENERATOR — BỘ SINH DỮ LIỆU GIẢ LẬP 3 NGUỒN")
-    print(f"Chế độ (Mode) : {args.mode.upper()} | Chuẩn: {args.format.upper()}")
+    wire_format = "IOS XR" if args.xr else generator.syslog_format.upper()
+    print(f"Chế độ (Mode) : {args.mode.upper()} | Chuẩn: {wire_format}")
     print(f"Hãng (Vendor) : {args.vendor}")
     print(f"Tốc độ (Rate) : {args.rate} msg/s | Số lượng (Count): {args.count}")
     if args.seed is not None:

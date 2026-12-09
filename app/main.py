@@ -7,13 +7,17 @@ from fastapi import FastAPI
 
 from app.api.health import router as health_router
 from app.api.ingest import ingest_queue, router as ingest_router
+from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
     DEFAULT_ROTATION_MODE,
     DEFAULT_ROTATION_NAMING,
     FileTailer,
     FileTailerConfig,
 )
+from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES
 from app.receiver.server import (
+    DEFAULT_QUEUE_SIZE,
+    DEFAULT_SO_RCVBUF,
     DEFAULT_UDP_HOST,
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
@@ -22,18 +26,73 @@ from app.receiver.server import (
 logger = logging.getLogger(__name__)
 
 
+def _parse_int_env(
+    name: str,
+    default: int,
+    *,
+    min_value: int,
+    max_value: Optional[int] = None,
+) -> int:
+    """Đọc cấu hình số nguyên từ biến môi trường và kiểm tra miền hợp lệ."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if value < min_value:
+        raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"{name} phải <= {max_value}, nhận được: {value}")
+    return value
+
+
+def _configure_app_logging() -> None:
+    """Đảm bảo logger 'app' xuất log INFO khi chạy dưới Uvicorn (vốn không cấu hình root logger)."""
+    app_logger = logging.getLogger("app")
+    if app_logger.level == logging.NOTSET:
+        app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        app_logger.addHandler(handler)
+        app_logger.propagate = False
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13)
+    _configure_app_logging()
+
+    # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None
+    udp_consumer: Optional[RawEventQueueConsumer] = None
     enable_udp = os.getenv("N42_ENABLE_UDP_RECEIVER", "true").lower() in ("true", "1", "yes")
+    enable_udp_consumer = os.getenv("N42_ENABLE_UDP_CONSUMER", "false").lower() in ("true", "1", "yes")
 
     if enable_udp:
         udp_host = os.getenv("N42_UDP_HOST", DEFAULT_UDP_HOST)
-        udp_port = int(os.getenv("N42_UDP_PORT", str(DEFAULT_UDP_PORT)))
-        receiver = SyslogReceiverServer(host=udp_host, port=udp_port)
+        udp_port = _parse_int_env("N42_UDP_PORT", DEFAULT_UDP_PORT, min_value=0, max_value=65535)
+        udp_so_rcvbuf = _parse_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF, min_value=0)
+        udp_queue_size = _parse_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, min_value=1)
+        udp_max_payload_bytes = _parse_int_env("N42_UDP_MAX_PAYLOAD_BYTES", DEFAULT_MAX_UDP_PAYLOAD_BYTES, min_value=1)
+        source_timezone = parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE"))
+        receiver = SyslogReceiverServer(
+            host=udp_host,
+            port=udp_port,
+            queue_size=udp_queue_size,
+            so_rcvbuf=udp_so_rcvbuf,
+            max_payload_bytes=udp_max_payload_bytes,
+        )
         await receiver.start()
         application.state.syslog_receiver = receiver
+        application.state.udp_queue = receiver.queue
+
+        if enable_udp_consumer:
+            udp_consumer = RawEventQueueConsumer(queue=receiver.queue, source_timezone=source_timezone)
+            await udp_consumer.start()
+            application.state.udp_consumer = udp_consumer
 
     # Tích hợp File Watcher / Tailer vào vòng đời ứng dụng (DoD N42-22)
     file_tailer: Optional[FileTailer] = None
@@ -72,6 +131,8 @@ async def lifespan(application: FastAPI):
     finally:
         if file_tailer and file_tailer.is_running:
             await file_tailer.stop()
+        if udp_consumer and udp_consumer.is_running:
+            await udp_consumer.stop()
         if receiver and receiver.is_running:
             await receiver.stop()
 
