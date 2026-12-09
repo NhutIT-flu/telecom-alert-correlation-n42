@@ -2,6 +2,17 @@
 
 Ma trận này là kế hoạch bao phủ FR/NFR đến tiêu chí nghiệm thu, mã ca kiểm thử và evidence cần thu. Mã test trong ma trận là mã đặc tả trong `TEST_CASE_SPECIFICATION.md`; không đồng nghĩa đã tự động hóa hoặc đã chạy.
 
+## Bổ sung khung N42-27 — 03/12/2026
+
+FR-09/13, AC-05/06 → KB-03/KB-04 → TC-REP-001, TC-COR-008,
+TC-COR-005/006 (trong TC-COR-001–012), TC-PAR-003:
+[khung dữ liệu và kiểm thử N42-27](scenarios/N42-27/README.md) bổ sung 22 ca dự thảo,
+50 lượt log tổng hợp có nhãn, công cụ xuất log/manifest SHA-256 và mẫu báo cáo theo lớp.
+QA chuẩn bị hồ sơ; expected/nhãn còn chờ owner parser và Minh xác nhận.
+Kiểm thử hệ thống **NOT_RUN**; N42-15/N42-45/N42-64 và parser tương ứng cần được
+kiểm tra trước khi chạy. N=3/W=10 chỉ minh họa fixture, chưa phải luật được duyệt.
+Các dòng baseline và snapshot bên dưới giữ nguyên ý nghĩa lịch sử của chúng.
+
 ## 1. Quy ước trạng thái
 
 - **Đặc tả:** Có mô tả ca kiểm thử, chưa có bằng chứng chạy.

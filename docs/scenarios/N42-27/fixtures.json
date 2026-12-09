@@ -1,0 +1,605 @@
+{
+  "version": "N42-27-draft-v1",
+  "prepared_date": "2026-12-03",
+  "source": "Synthetic data authored for QA scaffolding; based on local KB-03/KB-04 examples and Jira N42-27 description.",
+  "assumptions": {
+    "status": "DRAFT_PENDING_TEAM_CONFIRMATION",
+    "threshold_count": 3,
+    "window_seconds": 10,
+    "epsilon_seconds": 1,
+    "clock": "TBD",
+    "boundary": "TBD",
+    "grouping": "TBD",
+    "dedup": "TBD",
+    "missing_fields_policy": "TBD",
+    "source": "100% synthetic QA data; not production"
+  },
+  "cases": [
+    {
+      "id": "KB03-01",
+      "scenario": "KB-03",
+      "title": "Deny TCP đối chứng, không có tín hiệu SYN",
+      "label": "candidate_negative",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; không có tcpflags; mapping/tên trường TBD theo parser contract.",
+      "expected_correlation": "TBD: deny TCP đơn thuần không được tự coi là SYN Flood; nếu luật chỉ dùng deny rate thì cần đổi ca/nhãn sau xác nhận.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1",
+          "id": "KB03-01-E001",
+          "label": "candidate_negative"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1",
+          "id": "KB03-01-E002",
+          "label": "candidate_negative"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:02+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:02 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1",
+          "id": "KB03-01-E003",
+          "label": "candidate_negative"
+        }
+      ]
+    },
+    {
+      "id": "KB03-02",
+      "scenario": "KB-03",
+      "title": "Ngưỡng N-1 với N tạm bằng 3",
+      "label": "candidate_negative",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract.",
+      "expected_correlation": "Dự thảo: không incident nếu luật >=N và các event này đủ điều kiện. Chờ xác nhận N/toán tử/tín hiệu SYN.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-02-E001",
+          "label": "candidate_negative"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-02-E002",
+          "label": "candidate_negative"
+        }
+      ]
+    },
+    {
+      "id": "KB03-03",
+      "scenario": "KB-03",
+      "title": "Ngưỡng N với N tạm bằng 3",
+      "label": "candidate_positive",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract.",
+      "expected_correlation": "Dự thảo: phát hiện nếu luật >=N và event đủ điều kiện; số incident/alert theo dedup TBD. Chờ owner xác nhận.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-03-E001",
+          "label": "candidate_positive"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-03-E002",
+          "label": "candidate_positive"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:02+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:02 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-03-E003",
+          "label": "candidate_positive"
+        }
+      ]
+    },
+    {
+      "id": "KB03-04",
+      "scenario": "KB-03",
+      "title": "Ngưỡng N+1 với N tạm bằng 3",
+      "label": "candidate_positive",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract.",
+      "expected_correlation": "Dự thảo: phát hiện nếu luật >=N và event đủ điều kiện; số incident/alert theo dedup TBD. Chờ owner xác nhận.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-04-E001",
+          "label": "candidate_positive"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-04-E002",
+          "label": "candidate_positive"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:02+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:02 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-04-E003",
+          "label": "candidate_positive"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:03+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:03 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-04-E004",
+          "label": "candidate_positive"
+        }
+      ]
+    },
+    {
+      "id": "KB03-05",
+      "scenario": "KB-03",
+      "title": "UDP deny đối chứng",
+      "label": "candidate_negative",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Giữ proto=17, action=deny, raw/source time; không tự suy ra TCP SYN.",
+      "expected_correlation": "Dự thảo: không phát hiện SYN Flood; cần xác nhận điều kiện luật.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=17 action=\"deny\" policyid=1",
+          "id": "KB03-05-E001",
+          "label": "candidate_negative"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=17 action=\"deny\" policyid=1",
+          "id": "KB03-05-E002",
+          "label": "candidate_negative"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:02+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:02 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=17 action=\"deny\" policyid=1",
+          "id": "KB03-05-E003",
+          "label": "candidate_negative"
+        }
+      ]
+    },
+    {
+      "id": "KB03-06",
+      "scenario": "KB-03",
+      "title": "Khác thiết bị, tổng N nhưng từng thiết bị dưới N",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract. Event thứ 3 có device=fw-lab-02.",
+      "expected_correlation": "TBD grouping: nếu key gồm thiết bị thì không gộp thành N; không chốt số incident trước khi duyệt key.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-06-E001",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-06-E002",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:02+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:02 tz=\"+0700\" devname=\"fw-lab-02\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-06-E003",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB03-07",
+      "scenario": "KB-03",
+      "title": "Khác source, từng source dưới N",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract. Event thứ 3 có srcip=10.10.1.51.",
+      "expected_correlation": "TBD grouping: nếu key gồm source thì không gộp; expected tùy rule được duyệt.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-07-E001",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-07-E002",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:02+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:02 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.51 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-07-E003",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB03-08",
+      "scenario": "KB-03",
+      "title": "Biên cửa sổ W=10: event cuối ở giây 9",
+      "label": "boundary",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract.",
+      "expected_correlation": "TBD: đối chiếu khoảng t=0..9 theo W, kiểu đồng hồ và biên đóng/mở đã duyệt; chỉ 3 event, không phát hiện theo tổng count đơn thuần.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-08-E001",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-08-E002",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:09+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:09 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-08-E003",
+          "label": "boundary"
+        }
+      ]
+    },
+    {
+      "id": "KB03-09",
+      "scenario": "KB-03",
+      "title": "Biên cửa sổ W=10: event cuối ở giây 10",
+      "label": "boundary",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract.",
+      "expected_correlation": "TBD: đối chiếu khoảng t=0..10 theo W, kiểu đồng hồ và biên đóng/mở đã duyệt; chỉ 3 event, không phát hiện theo tổng count đơn thuần.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-09-E001",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-09-E002",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:10+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:10 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-09-E003",
+          "label": "boundary"
+        }
+      ]
+    },
+    {
+      "id": "KB03-10",
+      "scenario": "KB-03",
+      "title": "Biên cửa sổ W=10: event cuối ở giây 11",
+      "label": "boundary",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract.",
+      "expected_correlation": "TBD: đối chiếu khoảng t=0..11 theo W, kiểu đồng hồ và biên đóng/mở đã duyệt; chỉ 3 event, không phát hiện theo tổng count đơn thuần.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-10-E001",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:01 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-10-E002",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:11+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:11 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-10-E003",
+          "label": "boundary"
+        }
+      ]
+    },
+    {
+      "id": "KB03-11",
+      "scenario": "KB-03",
+      "title": "Bản ghi trùng byte, đủ N lượt phát",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-45",
+      "traceability": "FR-09/13; AC-05/06; TC-COR-008; TC-REP-001",
+      "expected_parser": "Đối chiếu raw, source time, device, srcip=10.10.1.50, dstip=10.10.2.10, proto=6, action=deny; mapping TCP SYN/tên trường TBD theo parser contract. Ba lượt có raw/timestamp giống nhau, ID QA riêng.",
+      "expected_correlation": "TBD: dedup trước/sau tương quan và cách đếm bản ghi trùng; không tự chọn tạo một hay nhiều incident.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-11-E001",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-11-E002",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>date=2026-12-03 time=09:00:00 tz=\"+0700\" devname=\"fw-lab-01\" devid=\"FGT-LAB-01\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" srcip=10.10.1.50 srcport=40000 dstip=10.10.2.10 dstport=443 proto=6 action=\"deny\" policyid=1 tcpflags=\"SYN\"",
+          "id": "KB03-11-E003",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-01",
+      "scenario": "KB-04",
+      "title": "Cảnh báo duplicate IP có đầy đủ trường",
+      "label": "candidate_positive",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD.",
+      "expected_correlation": "Dự thảo: sự kiện đủ điều kiện cho KB-04; ngưỡng/số incident và evidence theo N42-64, chưa chốt.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-01-E001",
+          "label": "candidate_positive"
+        }
+      ]
+    },
+    {
+      "id": "KB04-02",
+      "scenario": "KB-04",
+      "title": "Cùng IP trên hai VLAN",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD. Event thứ 2: VLAN=Vlan200, MAC=aabb.ccdd.5678.",
+      "expected_correlation": "Dự thảo: nếu domain key gồm VLAN, không gộp chéo VLAN. Chờ xác nhận miền và key.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-02-E001",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<132>2026-12-03T09:00:01+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan200, sourced by aabb.ccdd.5678",
+          "id": "KB04-02-E002",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-03",
+      "scenario": "KB-04",
+      "title": "Cùng IP/VLAN trên hai thiết bị",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD. Event thứ 2: device=nexus-lab-02.",
+      "expected_correlation": "TBD: xác định thiết bị là miền riêng hay cùng miền mạng; không giả định gộp/chia chỉ từ tên thiết bị.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-03-E001",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:01+07:00",
+          "raw": "<132>2026-12-03T09:00:01+07:00 nexus-lab-02 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-03-E002",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-04",
+      "scenario": "KB-04",
+      "title": "Thiếu VLAN",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Raw không có VLAN; không tự điền VLAN. Reject/fallback/field null và mapping TBD theo parser.",
+      "expected_correlation": "TBD chính sách thiếu VLAN của N42-64; không tự gộp vào VLAN mặc định.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100, sourced by aabb.ccdd.1234",
+          "id": "KB04-04-E001",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-05",
+      "scenario": "KB-04",
+      "title": "Thiếu MAC",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Raw không có MAC; không tự điền MAC. Reject/fallback/field null và mapping TBD theo parser.",
+      "expected_correlation": "TBD chính sách thiếu MAC của N42-64.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100",
+          "id": "KB04-05-E001",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-06",
+      "scenario": "KB-04",
+      "title": "Thiếu IP",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Raw không có IP; đối chiếu cách reject/fallback theo parser contract, không tự suy ra IP từ host.",
+      "expected_correlation": "TBD chính sách thiếu IP của N42-64; kiểm tra không tạo kết luận IP bằng dữ liệu tự điền.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-06-E001",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-07",
+      "scenario": "KB-04",
+      "title": "Bản ghi duplicate IP trùng byte",
+      "label": "policy_pending",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD. Hai lượt raw/timestamp giống nhau, ID QA riêng.",
+      "expected_correlation": "TBD dedup và bằng chứng truy vết; đối soát số event/incident thực tế theo policy được duyệt.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-07-E001",
+          "label": "policy_pending"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-07-E002",
+          "label": "policy_pending"
+        }
+      ]
+    },
+    {
+      "id": "KB04-08",
+      "scenario": "KB-04",
+      "title": "Biên thời gian minh họa W=10: 9 giây",
+      "label": "boundary",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD. Event cuối MAC=aabb.ccdd.5678.",
+      "expected_correlation": "TBD: KB-04 có dùng cửa sổ hay không; nếu có, dùng W và biên được duyệt. W=10 chỉ là giá trị fixture minh họa.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-08-E001",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:09+07:00",
+          "raw": "<132>2026-12-03T09:00:09+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.5678",
+          "id": "KB04-08-E002",
+          "label": "boundary"
+        }
+      ]
+    },
+    {
+      "id": "KB04-09",
+      "scenario": "KB-04",
+      "title": "Biên thời gian minh họa W=10: 10 giây",
+      "label": "boundary",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD. Event cuối MAC=aabb.ccdd.5678.",
+      "expected_correlation": "TBD: KB-04 có dùng cửa sổ hay không; nếu có, dùng W và biên được duyệt. W=10 chỉ là giá trị fixture minh họa.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-09-E001",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:10+07:00",
+          "raw": "<132>2026-12-03T09:00:10+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.5678",
+          "id": "KB04-09-E002",
+          "label": "boundary"
+        }
+      ]
+    },
+    {
+      "id": "KB04-10",
+      "scenario": "KB-04",
+      "title": "Biên thời gian minh họa W=10: 11 giây",
+      "label": "boundary",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Đối chiếu raw/source time, IP=10.10.5.100, VLAN=Vlan100, MAC=aabb.ccdd.1234; mapping/tên trường TBD. Event cuối MAC=aabb.ccdd.5678.",
+      "expected_correlation": "TBD: KB-04 có dùng cửa sổ hay không; nếu có, dùng W và biên được duyệt. W=10 chỉ là giá trị fixture minh họa.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<132>2026-12-03T09:00:00+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234",
+          "id": "KB04-10-E001",
+          "label": "boundary"
+        },
+        {
+          "timestamp": "2026-12-03T09:00:11+07:00",
+          "raw": "<132>2026-12-03T09:00:11+07:00 nexus-lab-01 %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.5678",
+          "id": "KB04-10-E002",
+          "label": "boundary"
+        }
+      ]
+    },
+    {
+      "id": "KB04-11",
+      "scenario": "KB-04",
+      "title": "Log bình thường đối chứng",
+      "label": "candidate_negative",
+      "precondition": "TBD: xác nhận parser, rule, contract và reset state trước ca.",
+      "dependencies": "N42-15; N42-64",
+      "traceability": "FR-09/13; TC-PAR-003; TC-COR-005/006; TC-REP-001",
+      "expected_parser": "Giữ raw/time; không tự sinh trường duplicate IP/VLAN/MAC từ log bình thường.",
+      "expected_correlation": "Dự thảo: không phát hiện xung đột IP; xác nhận rule matcher trước khi kết luận.",
+      "events": [
+        {
+          "timestamp": "2026-12-03T09:00:00+07:00",
+          "raw": "<134>2026-12-03T09:00:00+07:00 nexus-lab-01 %SYS-6-INFO: System operating normally",
+          "id": "KB04-11-E001",
+          "label": "candidate_negative"
+        }
+      ]
+    }
+  ]
+}
