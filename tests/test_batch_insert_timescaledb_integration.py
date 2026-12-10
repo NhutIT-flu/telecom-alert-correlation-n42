@@ -166,7 +166,7 @@ async def test_batch_insert_worker_end_to_end_timescaledb(timescaledb_dsn: str) 
                 assert projected.device_id is not None
                 assert projected.fields["interface_name"] == "TenGigE0/1/0/4"
                 assert projected.fields["interface_state"] in ("UP", "DOWN")
-                assert projected.fields["interface_layer"] == "physical"
+                assert "interface_layer" not in projected.fields
 
 
 @pytest.mark.asyncio

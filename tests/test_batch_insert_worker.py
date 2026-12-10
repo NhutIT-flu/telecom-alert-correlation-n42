@@ -429,7 +429,6 @@ async def test_app_lifespan_starts_and_stops_batch_writer(monkeypatch: pytest.Mo
 
 
 def test_correlation_contract_fields_and_project_pending_event() -> None:
-    from app.handlers.link_flap import LinkFlapHandler
     from app.receiver.consumer import normalize_raw_event
 
     db = FakeStorageV2Database()
@@ -442,7 +441,7 @@ def test_correlation_contract_fields_and_project_pending_event() -> None:
     assert item.event_row["event_type"] == "interface_state_change"
     assert item.event_row["attributes"]["interface_name"] == "TenGigE0/1/0/4"
     assert item.event_row["attributes"]["interface_state"] == "DOWN"
-    assert item.event_row["attributes"]["interface_layer"] == "physical"
+    assert "interface_layer" not in item.event_row["attributes"]
     assert item.event_row["source_metadata"]["normalization_schema_version"] == 1
     assert item.event_row["source_metadata"]["parser_revision"]
 
@@ -457,7 +456,47 @@ def test_correlation_contract_fields_and_project_pending_event() -> None:
     assert projected.device_id is not None
     assert projected.fields["interface_name"] == "TenGigE0/1/0/4"
     assert projected.fields["interface_state"] == "DOWN"
-    assert projected.fields["interface_layer"] == LinkFlapHandler().interface_layer
+
+
+def test_received_fallback_timestamp_maps_to_unknown_time_status() -> None:
+    from app.models.alert_event import CiscoAlertEvent
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    now_utc = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+    event = CiscoAlertEvent(
+        received_at=now_utc,
+        event_timestamp=now_utc,
+        timestamp_inferred=True,
+        timestamp_origin="RECEIVED_FALLBACK",
+        source_ip="10.20.30.41",
+        hostname="router1",
+        facility=16,
+        severity=3,
+        vendor="cisco",
+        program="ifmgr",
+        mnemonic="PKT_INFRA-LINK-3-UPDOWN",
+        category="link",
+        message="Interface TenGigE0/1/0/4, changed state to Down",
+        raw_payload="raw",
+        parse_status="partial",
+        interface="TenGigE0/1/0/4",
+        state="DOWN",
+    )
+
+    item = map_alert_event_to_storage_v2(event, ingest_source="udp", correlation_scope="live")
+    assert item.event_row is not None
+    assert item.event_row["time_status"] == "unknown"
+    assert item.event_row["event_time"] is None
+
+    db = FakeStorageV2Database()
+    conn = FakeConnection(db)
+    TimescaleBatchEventStore().persist_batch(conn, [item])
+    stored = dict(next(iter(db.events.values())))
+    stored["id"] = UUID(str(stored["id"]))
+    stored["device_id"] = UUID(str(stored["device_id"]))
+    projected = project_pending_event(stored)
+    assert projected.time_status == "unknown"
+    assert projected.event_time is None
 
 
 def test_app_lifespan_rejects_conflicting_udp_consumer_and_batch_writer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -604,5 +643,113 @@ async def test_queue_full_backpressure_when_db_down_with_bounded_buffer() -> Non
 
     report = await worker.stop()
     assert worker.metrics.persisted_total == 0
-    assert report.unpersisted_count == 2
+    assert report.unpersisted_in_buffer_count == 2
+    assert report.unpersisted_in_queue_count == 3
+    assert report.unpersisted_count == 5
+    assert worker.metrics.unpersisted_on_shutdown_total == 5
+    assert worker.metrics.unpersisted_queue_on_shutdown_total == 3
     assert queue.qsize() == 3
+
+
+@pytest.mark.asyncio
+async def test_permanent_error_batch_not_retried_and_does_not_block_next_batch() -> None:
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+
+    class PoisonThenHealthyStore(TimescaleBatchEventStore):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                raise ValueError("Simulated permanent constraint error")
+            return super().persist_batch(conn, items)
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=2,
+            flush_interval_seconds=0.05,
+            max_retries=3,
+            retry_backoff_seconds=0.01,
+        ),
+        store=PoisonThenHealthyStore(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+    await queue.put(_make_cisco_raw(source_ip="10.0.1.1"))
+    await queue.put(_make_cisco_raw(source_ip="10.0.1.2"))
+    await queue.put(_make_cisco_raw(source_ip="10.0.1.3"))
+    await queue.put(_make_cisco_raw(source_ip="10.0.1.4"))
+
+    await worker.start()
+    for _ in range(40):
+        if worker.metrics.persisted_total >= 2:
+            break
+        await asyncio.sleep(0.02)
+    report = await worker.stop()
+
+    assert report.unpersisted_count == 0
+    assert worker.metrics.retried_batches_total == 0
+    assert worker.metrics.batches_failed_total == 1
+    assert worker.metrics.failed_events_total == 2
+    assert worker.metrics.dead_letter_events_total == 2
+    assert worker.metrics.persisted_total == 2
+    assert len(db.events) == 2
+
+
+@pytest.mark.asyncio
+async def test_recover_pending_raw_drains_large_backlog_even_if_db_down_at_startup() -> None:
+    db = FakeStorageV2Database()
+    # Tạo 24 bản ghi raw_syslogs pending (> 10 lô với batch_size=2)
+    for idx in range(24):
+        rid = str(uuid4())
+        db.raw_syslogs[rid] = {
+            "raw_id": rid,
+            "raw_payload": (
+                "LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+                "%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+            ),
+            "received_at": datetime(2026, 12, 10, 12, 0, idx, tzinfo=timezone.utc),
+            "ingest_source": "udp",
+            "correlation_scope": "live",
+            "source_metadata": {"source_ip": f"10.2.0.{idx + 1}"},
+            "processing_metadata": {},
+            "parse_status": "pending",
+            "parse_error": None,
+            "event_id": None,
+            "event_received_at": None,
+        }
+
+    db_available = False
+
+    def flaky_factory(_dsn: str) -> Any:
+        if not db_available:
+            raise ConnectionError("DB still starting up")
+        return FakeConnection(db)
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(dsn="postgresql://fake", batch_size=2, flush_interval_seconds=0.03),
+        connection_factory=flaky_factory,
+    )
+    await worker.start()
+    await asyncio.sleep(0.08)
+    assert worker.metrics.recovered_pending_total == 0
+
+    # DB lên sau khi worker đã khởi động
+    db_available = True
+    for _ in range(80):
+        if worker.metrics.recovered_pending_total >= 24:
+            break
+        await asyncio.sleep(0.02)
+    report = await worker.stop()
+
+    assert report.unpersisted_count == 0
+    assert worker.metrics.recovered_pending_total == 24
+    assert worker.metrics.persisted_total == 24
+    assert len(db.events) == 24
