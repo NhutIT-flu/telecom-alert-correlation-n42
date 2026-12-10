@@ -489,7 +489,7 @@ class XRGenerator(SyslogGenerator):
             f"{months[timestamp.month - 1]} {timestamp.day:2d} {timestamp:%H:%M:%S}.{timestamp.microsecond // 1000:03d}"
         )
         detail = body.format(interface=self.args.interface, peer_ip=self.args.peer_ip)
-        return f"<{pri}>{self.index}: {self.args.hostname} RP/0/0/CPU0:{stamp} : {process}: %{mnemonic} : {detail}"
+        return f"<{pri}>{self.args.hostname} RP/0/0/CPU0:{stamp} : {process}: %{mnemonic} : {detail}"
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:

@@ -96,6 +96,33 @@ class SimulationTest(unittest.TestCase):
         self.assertTrue(combined.startswith(sample.encode() + b"\n"))
         self.assertEqual(len(combined.splitlines()), 3)
 
+    def test_rest_counts_only_created_and_does_not_retry_lost_response(self):
+        statuses = [201, 200, 202, 422, 503, None, 201]
+        messages = [f"<132>Nov 13 09:06:45 lab-xr simulated-power-fixture {n}" for n in range(len(statuses))]
+        received = []
+
+        class BE1(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                status = statuses[len(received)]
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["raw_message"])
+                if status is None:
+                    self.close_connection = True
+                    return
+                self.send_response(status)
+                self.end_headers()
+
+        inputs = self.root / "inputs"
+        inputs.mkdir()
+        (inputs / "kb02-ios-xr.log").write_text("\n".join(messages) + "\n", encoding="utf-8")
+        url = self.serve(BE1) + "/api/v1/events/ingest"
+        with patch.dict("os.environ", {"QA_CONTROL_REST_URL": url}):
+            run = self.finish(self.start("kb02", "rest"))
+
+        self.assertEqual(received, messages)
+        self.assertEqual(run["attempted"], len(messages))
+        self.assertEqual((run["sent"], run["accepted"], run["errors"], run["unknown_outcomes"]), (2, 2, 4, 1))
+        self.assertEqual(run["status"], "completed_with_errors")
+
     def test_load_corpus_and_stop_stays_in_generator(self):
         inputs = self.root / "inputs"
         inputs.mkdir()

@@ -241,9 +241,7 @@ def execute(config, root, stop, progress, run_id):
                 if config.channel != "file":
                     stats["attempted"] += 1
                     try:
-                        code = output.send(raw if config.channel == "udp" else raw.decode("utf-8"))
-                        if config.channel == "rest" and code != 201:
-                            raise RuntimeError(f"BE1 trả HTTP {code}, mong đợi HTTP 201")
+                        output.send(raw if config.channel == "udp" else raw.decode("utf-8"))
                         stats["sent"] += 1
                         if config.channel == "rest":
                             stats["accepted"] += 1
