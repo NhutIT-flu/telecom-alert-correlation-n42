@@ -72,7 +72,6 @@ class CorrelationPoller:
             return 0
         self.previous_cutoff = decision.source_cutoff
         self.worker_state, self.wait_reason = "running", None
-        registry = self.store.load_rule_registry()
 
         def fresh_decision():
             current_now = now_utc if now_utc is not None else datetime.now(timezone.utc)
@@ -80,6 +79,7 @@ class CorrelationPoller:
 
         try:
             for _ in range(min(16, self.batch_max_events)):
+                registry = self.store.load_rule_registry(refresh=True)
                 processed = self.batch.run(
                     registry,
                     decision,

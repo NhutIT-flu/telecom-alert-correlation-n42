@@ -1,6 +1,8 @@
 """Storage v2 adapter for one finalized LinkFlap event per transaction."""
 
 import json
+import logging
+import hashlib
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -17,11 +19,13 @@ from app.services.source_coverage import CutoffDecision
 from app.services.result_committer import AlertSnapshot, ResultCommitter
 from app.services.revision_owner import RevisionOwner
 from app.services.rule_registry import RegistryError, RegistrySnapshot, RuleRegistry, default_registrations
+from app.services.registry_acceptance import publication, restore as restore_accepted_registry
 from app.store.correlation_events import project_pending_event
 from app.store.coverage import lock_current_coverage
 
 MAX_CHECKPOINT_OBSERVATIONS = 10_000
 LINK_FLAP_QUIET_SECONDS = 60
+logger = logging.getLogger(__name__)
 
 
 class PostgresCorrelationStore:
@@ -35,6 +39,7 @@ class PostgresCorrelationStore:
         self._owns_lock = False
         self._rule_registry = RuleRegistry(default_registrations())
         self._registry_snapshot: RegistrySnapshot | None = None
+        self._registry_signature = None
         self._rule_ids = {}
 
     def acquire_owner(self) -> None:
@@ -374,56 +379,139 @@ class PostgresCorrelationStore:
             LinkFlapDefinition.model_validate(rule.definition),
         )
 
-    def load_rule_registry(self) -> RegistrySnapshot:
-        """Pin a validated DB snapshot at startup, including checkpoint/receipt owners.
+    def _save_registry_acceptance(self, cursor, saved):
+        from app.store.correlation_batch import PostgresBatchStore
 
-        No live reload or YAML fallback. A controlled configuration switch requires
-        a fresh owner process; existing work receipts must be reconciled separately.
+        PostgresBatchStore(self).assert_owner(cursor)
+        cursor.execute(
+            """INSERT INTO pipeline_runtime_status(component,correlation_scope,owner_instance_id,status,details)
+               VALUES ('correlation',%s,%s,'starting',jsonb_build_object('accepted_registry',%s::jsonb))
+               ON CONFLICT (component,correlation_scope) DO UPDATE SET
+                 details=jsonb_set(pipeline_runtime_status.details,'{accepted_registry}',%s::jsonb,true),
+                 row_version=pipeline_runtime_status.row_version+1
+               WHERE pipeline_runtime_status.details->'accepted_registry' IS DISTINCT FROM %s::jsonb""",
+            (self.scope, self.owner_instance_id, json.dumps(saved), json.dumps(saved), json.dumps(saved)),
+        )
+
+    def load_rule_registry(self, *, refresh=False) -> RegistrySnapshot:
+        """Validate, durably accept in DB, then publish the in-memory snapshot.
+
+        Receipts pin unfinished work. accepted_registry pins the last executable
+        publication even after a receipt is cleared or the process is restarted.
         """
         self._require_owner()
-        if self._registry_snapshot is not None:
+        if self._registry_snapshot is not None and not refresh:
             return self._registry_snapshot
-        with self.connection:
-            with self.connection.cursor() as cursor:
-                cursor.execute(
-                    """SELECT DISTINCT r.id FROM alerts a JOIN rules r
-                       ON r.rule_key=a.rule_key AND r.version=a.rule_version
-                       WHERE a.correlation_scope=%s AND a.workflow_status<>'closed'""",
-                    (self.scope,),
+        with self.connection, self.connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            cursor.execute(
+                """SELECT DISTINCT r.id FROM alerts a JOIN rules r
+                   ON r.rule_key=a.rule_key AND r.version=a.rule_version
+                   WHERE a.correlation_scope=%s AND a.workflow_status<>'closed'""",
+                (self.scope,),
+            )
+            unclosed = {UUID(str(row[0])) for row in cursor.fetchall()}
+            cursor.execute("SELECT DISTINCT rule_id FROM rule_group_states WHERE correlation_scope=%s", (self.scope,))
+            required = unclosed | {UUID(str(row[0])) for row in cursor.fetchall()}
+            cursor.execute(
+                "SELECT details FROM pipeline_runtime_status WHERE component='correlation' AND correlation_scope=%s",
+                (self.scope,),
+            )
+            runtime = cursor.fetchone()
+            metadata = runtime[0] if runtime else {}
+            receipt = metadata.get("inflight")
+            accepted = metadata.get("accepted_registry")
+            if receipt is not None:
+                if not isinstance(receipt, dict) or not isinstance(receipt.get("registry_rule_ids"), list):
+                    raise RegistryError("invalid durable registry receipt")
+                try:
+                    required.update(UUID(value) for value in receipt["registry_rule_ids"])
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise RegistryError("invalid durable registry revision references") from exc
+            cursor.execute("""SELECT id,rule_key,version,name,handler_key,handler_revision,
+                              enabled,activated_at,alert_severity,definition FROM rules ORDER BY rule_key,version""")
+            columns = [column[0] for column in cursor.description]
+            rows = [dict(zip(columns, values, strict=True)) for values in cursor.fetchall()]
+            for row in rows:
+                row["id"] = UUID(str(row["id"]))
+            if not required <= {row["id"] for row in rows if row["activated_at"] is not None}:
+                raise RegistryError("required published revisions are missing")
+
+            def signature(saved):
+                return hashlib.sha256(
+                    json.dumps(
+                        [
+                            rows,
+                            sorted(map(str, required)),
+                            sorted(map(str, unclosed)),
+                            receipt.get("registry_snapshot") if receipt else None,
+                            saved,
+                        ],
+                        sort_keys=True,
+                        default=str,
+                    ).encode()
+                ).hexdigest()
+
+            if signature(accepted) == self._registry_signature:
+                return self._registry_snapshot
+            self._rule_registry.stage(
+                [dict(row, enabled=False) for row in rows if row["id"] in required],
+                scope=self.scope,
+                required_rule_ids=required,
+            )
+            rejected = False
+            if receipt is not None:
+                candidate = restore_accepted_registry(
+                    self._rule_registry,
+                    rows,
+                    {"contract_version": 1, "scope": self.scope, "references": receipt.get("registry_snapshot")},
+                    scope=self.scope,
+                    required_rule_ids=required,
                 )
-                unclosed = {UUID(str(row[0])) for row in cursor.fetchall()}
-                cursor.execute(
-                    "SELECT DISTINCT rule_id FROM rule_group_states WHERE correlation_scope=%s", (self.scope,)
-                )
-                required = unclosed | {UUID(str(row[0])) for row in cursor.fetchall()}
-                cursor.execute(
-                    """SELECT details->'inflight' FROM pipeline_runtime_status
-                                WHERE component='correlation' AND correlation_scope=%s""",
-                    (self.scope,),
-                )
-                receipt_row = cursor.fetchone()
-                receipt = receipt_row[0] if receipt_row else None
-                if receipt is not None:
-                    if not isinstance(receipt, dict) or not isinstance(receipt.get("registry_rule_ids"), list):
-                        raise RegistryError("invalid durable registry receipt")
-                    try:
-                        required.update(UUID(value) for value in receipt["registry_rule_ids"])
-                    except (TypeError, ValueError, AttributeError) as exc:
-                        raise RegistryError("invalid durable registry revision references") from exc
-                cursor.execute("""SELECT id,rule_key,version,name,handler_key,handler_revision,
-                              enabled,activated_at,alert_severity,definition
-                       FROM rules ORDER BY rule_key,version""")
-                columns = [column[0] for column in cursor.description]
-                rows = []
-                for values in cursor.fetchall():
-                    row = dict(zip(columns, values, strict=True))
-                    row["id"] = UUID(str(row["id"]))
-                    if row["enabled"] or row["activated_at"] is None or row["id"] in required:
-                        rows.append(row)
-        snapshot = self._rule_registry.load(rows, scope=self.scope, required_rule_ids=required)
-        self.revision_owner.validate_grouping(snapshot, unclosed)
-        self._rule_ids = {(rule.rule_key, rule.version, rule.handler_revision): rule.rule_id for rule in snapshot.rules}
+                self.revision_owner.validate_grouping(candidate.snapshot, unclosed)
+            else:
+                try:
+                    candidate = self._rule_registry.stage(
+                        [row for row in rows if row["enabled"] or row["activated_at"] is None or row["id"] in required],
+                        scope=self.scope,
+                        required_rule_ids=required,
+                    )
+                    self.revision_owner.validate_grouping(candidate.snapshot, unclosed)
+                except RegistryError as error:
+                    if accepted is None:
+                        raise
+                    candidate = restore_accepted_registry(
+                        self._rule_registry,
+                        rows,
+                        accepted,
+                        scope=self.scope,
+                        required_rule_ids=required,
+                    )
+                    self.revision_owner.validate_grouping(candidate.snapshot, unclosed)
+                    rejected = True
+                    logger.warning(
+                        "rule reload rejected scope=%s reason=%s; DB accepted publication retained", self.scope, error
+                    )
+            snapshot = candidate.snapshot
+            saved = publication(snapshot)
+            if rejected and self._registry_snapshot is not None and saved == publication(self._registry_snapshot):
+                snapshot = self._registry_snapshot
+                candidate = self._rule_registry
+            self._save_registry_acceptance(cursor, saved)
+            source_signature = signature(saved)
+        # Never move RAM ahead of a confirmed acceptance commit.
+        before = (
+            {(r.rule_key, r.version, r.enabled) for r in self._registry_snapshot.rules}
+            if self._registry_snapshot
+            else set()
+        )
+        after = {(r.rule_key, r.version, r.enabled) for r in snapshot.rules}
+        self._rule_registry = candidate
+        self._rule_ids = {(r.rule_key, r.version, r.handler_revision): r.rule_id for r in snapshot.rules}
         self._registry_snapshot = snapshot
+        self._registry_signature = source_signature
+        if before != after:
+            logger.info("rule registry applied scope=%s before=%s after=%s", self.scope, sorted(before), sorted(after))
         return snapshot
 
     def lookup_rule_owners(self, event: NormalizedEvent, snapshot: RegistrySnapshot) -> dict[str, UUID]:

@@ -38,6 +38,22 @@ def registry():
     return RuleRegistry(default_registrations())
 
 
+def test_candidate_can_be_rejected_by_owner_without_mutating_live_registry():
+    live = registry()
+    old = live.load([rule_row()], scope="live")
+    candidate = live.stage([rule_row(), rule_row(2)], scope="live")
+    assert len(candidate.snapshot.rules) == 2
+    assert live.snapshot is old
+    assert len(live._seen) == 1
+    assert len(live._activated) == 1
+    # The owner check can reject candidate without a rollback of live internals.
+    bad = rule_row(2)
+    bad["definition"]["parameters"]["min_transitions"] = 0
+    with pytest.raises(RegistryError):
+        live.stage([rule_row(), bad], scope="live")
+    assert live.snapshot is old
+
+
 def test_two_definitions_share_algorithm_but_have_independent_configuration():
     first, second = rule_row(1), rule_row(2)
     second["definition"]["parameters"]["min_transitions"] = 2

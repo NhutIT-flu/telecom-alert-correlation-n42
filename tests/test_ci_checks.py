@@ -15,6 +15,39 @@ import sys
 
 
 class CISmokeTests(unittest.TestCase):
+    def test_metadata_preserves_empty_environment_values_for_git_children(self):
+        # Windows patch.dict can leave Python's mapping and the native inherited
+        # environment different for empty values (including GIT_CONFIG_VALUE_n).
+        run_command = subprocess.run
+
+        def git(args, **kwargs):
+            if args[0] != "git":
+                return run_command(args, **kwargs)
+            environment = kwargs.get("env")
+            self.assertIsNotNone(environment)
+            self.assertIn("N42_TEST_EMPTY_ENV", environment)
+            self.assertEqual(environment["N42_TEST_EMPTY_ENV"], "")
+            output = "a" * 40 if args[1] == "rev-parse" else ""
+            return subprocess.CompletedProcess(args, 0, output, "")
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict("os.environ", {"N42_TEST_EMPTY_ENV": ""}),
+            patch("tools.ci_checks.subprocess.run", side_effect=git),
+            # Linux platform.platform() may call uname via subprocess. Force an
+            # actual non-Git probe on every OS so cached platform data cannot
+            # conceal an overly broad Git mock again.
+            patch(
+                "tools.ci_checks.platform.platform",
+                side_effect=lambda: subprocess.check_output(
+                    [sys.executable, "-c", "print('test-platform')"], text=True
+                ).strip(),
+            ),
+        ):
+            record_metadata(Path(directory))
+            data = json.loads((Path(directory) / "environment.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["platform"], "test-platform")
+
     def test_metadata_records_revision_and_build_without_arbitrary_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             reports = Path(directory)
@@ -28,8 +61,8 @@ class CISmokeTests(unittest.TestCase):
             self.assertNotIn("not-exported", json.dumps(data))
 
     def test_aggregate_gate_requires_every_job_to_succeed(self):
-        names = ("quality", "security", "tests", "smoke")
-        for statuses in itertools.product(("success", "failure", "skipped", "cancelled", None), repeat=4):
+        names = ("quality", "security", "tests", "smoke", "rule-db")
+        for statuses in itertools.product(("success", "failure", "skipped", "cancelled", None), repeat=len(names)):
             results = {name: {"result": status} for name, status in zip(names, statuses)}
             with (
                 self.subTest(statuses=statuses),

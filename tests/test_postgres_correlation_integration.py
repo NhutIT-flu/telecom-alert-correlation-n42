@@ -197,7 +197,7 @@ def test_registry_snapshot_is_db_sourced_pinned_and_preserves_immutable_revision
             with isolated_db.cursor() as cursor:
                 cursor.execute("UPDATE rules SET definition=jsonb_set(definition,'{parameters,min_transitions}','2')")
     add_registry_rule(isolated_db)
-    # Controlled activation requires a new owner process, not live refresh.
+    # Compatibility reads remain pinned; batch boundaries explicitly refresh.
     assert store.load_rule_registry() is snapshot
     assert len(snapshot.rules) == 1
 
