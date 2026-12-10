@@ -79,14 +79,31 @@ docker exec n42-db psql -U n42 -d n42 -c "\dt" -c "\du"
 ```
 
 1. **Trường hợp volume đã dùng Storage v2 (đủ 9 bảng) nhưng thiếu role `n42_app`:**
-   Cấp bổ sung role ứng dụng quyền tối thiểu bằng script `docker/init-app-role.sh` (đọc biến từ `.env`):
+   Cấp bổ sung role ứng dụng quyền tối thiểu bằng script `docker/init-app-role.sh` (chuyển file bằng `docker cp` để chạy tương thích trên Windows PowerShell, đọc `N42_APP_USER` / `N42_APP_PASSWORD` từ môi trường container):
    ```powershell
-   docker compose exec -T db sh -c 'POSTGRES_USER=n42 POSTGRES_DB=n42 sh' < docker/init-app-role.sh
+   docker cp docker/init-app-role.sh n42-db:/tmp/init-app-role.sh
+   docker compose exec -e POSTGRES_USER=n42 -e POSTGRES_DB=n42 db sh /tmp/init-app-role.sh
+   docker exec n42-db rm -f /tmp/init-app-role.sh
    ```
 2. **Trường hợp volume còn dùng schema cũ (3 bảng `alert_events`, `incident_events`, `incidents`):**
-   Storage v2 hiện chỉ có bootstrap cho volume trống. Thực hiện lần lượt:
-   - Sao lưu dữ liệu cũ ra file nhị phân bằng `pg_dump -Fc` và `docker cp` (xem **Mục 6.1**).
-   - Dừng, xóa volume cũ và dựng lại volume mới theo **Mục 3.1**:
+   Storage v2 hiện chỉ có bootstrap cho volume trống. Thực hiện lần lượt theo đúng thứ tự an toàn (không xóa volume trước khi xác nhận backup phục hồi được):
+   - **Bước 1 — Sao lưu DB cũ ra file nhị phân:**
+     ```powershell
+     docker exec n42-db pg_dump -U n42 -Fc -f /tmp/backup_n42_old.dump n42
+     docker cp n42-db:/tmp/backup_n42_old.dump ./backup_n42_old.dump
+     docker exec n42-db rm -f /tmp/backup_n42_old.dump
+     ```
+   - **Bước 2 — Khôi phục thử vào DB tạm và đối soát trước khi xóa volume:**
+     ```powershell
+     docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS n42_old_verify_tmp;" -c "CREATE DATABASE n42_old_verify_tmp OWNER n42;"
+     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;" -c "SELECT timescaledb_pre_restore();"
+     docker cp ./backup_n42_old.dump n42-db:/tmp/backup_n42_old.dump
+     docker exec n42-db pg_restore -U n42 -d n42_old_verify_tmp --no-owner /tmp/backup_n42_old.dump
+     docker exec n42-db rm -f /tmp/backup_n42_old.dump
+     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();" -c "\dt" -c "SELECT count(*) AS old_alert_events FROM public.alert_events;"
+     docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE n42_old_verify_tmp;"
+     ```
+   - **Bước 3 — Chỉ sau khi Bước 2 restore & đối soát thành công**, giữ nguyên `./backup_n42_old.dump` trên host rồi mới xóa volume cũ và dựng lại volume mới theo **Mục 3.1**:
      ```powershell
      docker compose stop db
      docker compose rm -f db
