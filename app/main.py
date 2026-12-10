@@ -152,14 +152,26 @@ async def lifespan(application: FastAPI):
         if not batch_dsn.strip():
             raise ValueError("N42_ENABLE_BATCH_WRITER=true yêu cầu N42_DATABASE_DSN hoặc DATABASE_URL")
         batch_source = os.getenv("N42_BATCH_WRITER_SOURCE", "udp" if receiver is not None else "ingest").lower()
+        if batch_source not in ("udp", "ingest"):
+            raise ValueError(f"N42_BATCH_WRITER_SOURCE không hợp lệ: '{batch_source}' (chỉ hỗ trợ 'udp' hoặc 'ingest')")
+        if batch_source == "udp":
+            if receiver is None:
+                raise ValueError("N42_BATCH_WRITER_SOURCE=udp yêu cầu N42_ENABLE_UDP_RECEIVER=true")
+            if enable_udp_consumer:
+                raise ValueError(
+                    "Không thể bật đồng thời N42_ENABLE_UDP_CONSUMER và N42_ENABLE_BATCH_WRITER trên cùng udp_queue"
+                )
         target_queue = receiver.queue if (batch_source == "udp" and receiver is not None) else ingest_queue
+        batch_size = _parse_int_env("N42_BATCH_SIZE", 100, min_value=1)
+        default_max_buffer = max(batch_size * 10, 1000)
         batch_config = BatchWriterConfig(
             dsn=batch_dsn,
-            batch_size=_parse_int_env("N42_BATCH_SIZE", 100, min_value=1),
+            batch_size=batch_size,
             flush_interval_seconds=_parse_float_env("N42_BATCH_FLUSH_INTERVAL", 1.0, min_value=0.0, allow_equal=False),
             max_retries=_parse_int_env("N42_BATCH_MAX_RETRIES", 3, min_value=0),
             retry_backoff_seconds=_parse_float_env("N42_BATCH_RETRY_BACKOFF", 0.5, min_value=0.0, allow_equal=True),
             correlation_scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
+            max_buffer_size=_parse_int_env("N42_BATCH_MAX_BUFFER_SIZE", default_max_buffer, min_value=batch_size),
         )
         batch_writer = BatchInsertWorker(
             queue=target_queue,

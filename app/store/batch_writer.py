@@ -22,6 +22,7 @@ from app.schemas.event_contract import SEVERITY_LABELS
 
 VALID_INGEST_SOURCES = frozenset({"udp", "api", "file"})
 FINALIZED_RAW_STATUSES = frozenset({"success", "partial", "failed", "reused"})
+NORMALIZATION_SCHEMA_VERSION = 1
 
 _EXTRA_ATTRIBUTE_FIELDS: Tuple[str, ...] = (
     "interface",
@@ -48,6 +49,17 @@ class StorageV2BatchItem:
     received_at: datetime
     raw_row: Dict[str, Any]
     event_row: Optional[Dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class PendingRawRecord:
+    """Bản ghi raw_syslogs còn trạng thái pending cần phục hồi sau restart."""
+
+    raw_id: UUID
+    raw_payload: str
+    source_ip: str
+    received_at: datetime
+    ingest_source: str
 
 
 @dataclass(frozen=True)
@@ -84,8 +96,22 @@ def _resolve_normalization_status(event: AlertEvent) -> Optional[str]:
     return None
 
 
+def _is_interface_state_change(event: AlertEvent) -> bool:
+    """Xác định sự kiện có đủ cặp (interface, state UP/DOWN) cho luật LinkFlap của engine tương quan."""
+    interface = getattr(event, "interface", None)
+    state = getattr(event, "state", None)
+    return isinstance(interface, str) and bool(interface.strip()) and state in ("UP", "DOWN")
+
+
+def _resolve_event_type(event: AlertEvent) -> str:
+    """Ánh xạ event_type theo hợp đồng với correlation engine (LinkFlap -> interface_state_change)."""
+    if _is_interface_state_change(event):
+        return "interface_state_change"
+    return f"{event.vendor}.{event.category}"
+
+
 def _build_event_attributes(event: AlertEvent) -> Dict[str, Any]:
-    """Trích xuất các thuộc tính mở rộng của AlertEvent/CiscoAlertEvent/JuniperAlertEvent vào JSONB."""
+    """Trích xuất thuộc tính mở rộng và chuẩn hóa trường tương quan vào attributes JSONB."""
     severity_label = SEVERITY_LABELS.get(event.severity, "UNKNOWN") if event.severity is not None else "UNKNOWN"
     attributes: Dict[str, Any] = {
         "schema_version": event.schema_version,
@@ -96,6 +122,10 @@ def _build_event_attributes(event: AlertEvent) -> Dict[str, Any]:
             value = getattr(event, field_name)
             if value is not None or field_name == "severity_conflict":
                 attributes[field_name] = value
+    if _is_interface_state_change(event):
+        attributes["interface_name"] = getattr(event, "interface")
+        attributes["interface_state"] = getattr(event, "state")
+        attributes.setdefault("interface_layer", "physical")
     return attributes
 
 
@@ -112,7 +142,12 @@ def map_alert_event_to_storage_v2(
 
     assigned_raw_id = raw_id or uuid4()
     norm_status = _resolve_normalization_status(event)
-    source_metadata = {"source_ip": event.source_ip, "ingest_source": ingest_source}
+    source_metadata = {
+        "source_ip": event.source_ip,
+        "ingest_source": ingest_source,
+        "normalization_schema_version": NORMALIZATION_SCHEMA_VERSION,
+        "parser_revision": f"{event.vendor}-normalizer-v1",
+    }
 
     if norm_status is None:
         raw_error = (event.parse_error or "").strip() or "fallback"
@@ -152,7 +187,7 @@ def map_alert_event_to_storage_v2(
         "creator_raw_id": str(assigned_raw_id),
         "event_time": event.event_timestamp,
         "time_status": _resolve_time_status(event),
-        "event_type": f"{event.vendor}.{event.category}",
+        "event_type": _resolve_event_type(event),
         "correlation_scope": correlation_scope,
         "normalization_status": norm_status,
         "correlation_status": "pending",
@@ -296,6 +331,35 @@ class TimescaleBatchEventStore:
                         pending_fallback_items.append(item)
 
                 if pending_event_items:
+                    hostnames = sorted(
+                        {
+                            it.event_row["hostname"]
+                            for it in pending_event_items
+                            if it.event_row is not None and it.event_row.get("hostname")
+                        }
+                    )
+                    device_ids_by_hostname: Dict[str, str] = {}
+                    if hostnames:
+                        execute_values(
+                            cur,
+                            """
+                            INSERT INTO public.devices (hostname, source_metadata)
+                            VALUES %s
+                            ON CONFLICT (hostname) DO NOTHING;
+                            """,
+                            [(h, json.dumps({"managed_by": "n42-batch-writer"})) for h in hostnames],
+                            template="(%s, %s::jsonb)",
+                        )
+                        cur.execute(
+                            """
+                            SELECT hostname, id::text
+                            FROM public.devices
+                            WHERE hostname = ANY(%s);
+                            """,
+                            (hostnames,),
+                        )
+                        device_ids_by_hostname = {row[0]: row[1] for row in cur.fetchall()}
+
                     event_values = [
                         (
                             it.event_row["id"],
@@ -303,6 +367,7 @@ class TimescaleBatchEventStore:
                             it.event_row["creator_raw_id"],
                             it.event_row["event_time"],
                             it.event_row["time_status"],
+                            device_ids_by_hostname.get(it.event_row["hostname"]),
                             it.event_row["event_type"],
                             it.event_row["correlation_scope"],
                             it.event_row["normalization_status"],
@@ -328,7 +393,7 @@ class TimescaleBatchEventStore:
                         """
                         INSERT INTO public.events (
                             id, received_at, creator_raw_id, event_time, time_status,
-                            event_type, correlation_scope, normalization_status, correlation_status,
+                            device_id, event_type, correlation_scope, normalization_status, correlation_status,
                             attributes, source_metadata, correlation_details,
                             source_ip, hostname, facility, severity,
                             vendor, program, mnemonic, category, message
@@ -338,7 +403,7 @@ class TimescaleBatchEventStore:
                         event_values,
                         template=(
                             "(%s::uuid, %s, %s::uuid, %s, %s, "
-                            "%s, %s, %s, %s, "
+                            "%s::uuid, %s, %s, %s, %s, "
                             "%s::jsonb, %s::jsonb, %s::jsonb, "
                             "%s, %s, %s, %s, "
                             "%s, %s, %s, %s, %s)"
@@ -405,3 +470,39 @@ class TimescaleBatchEventStore:
             newly_committed_fallbacks=newly_committed_fallbacks,
             reconciled_duplicates=reconciled_duplicates,
         )
+
+    def fetch_pending_raw_syslogs(
+        self,
+        conn: Any,
+        *,
+        correlation_scope: str = "live",
+        limit: int = 100,
+    ) -> List[PendingRawRecord]:
+        """Đọc các biên nhận raw_syslogs còn pending để phục hồi vào events sau khi worker restart."""
+        if limit < 1:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT raw_id::text, raw_payload, COALESCE(source_metadata->>'source_ip', '0.0.0.0'),
+                       received_at, ingest_source
+                FROM public.raw_syslogs
+                WHERE correlation_scope = %s
+                  AND parse_status = 'pending'
+                ORDER BY received_at ASC, raw_id ASC
+                LIMIT %s;
+                """,
+                (correlation_scope, limit),
+            )
+            rows = cur.fetchall()
+        conn.rollback()
+        return [
+            PendingRawRecord(
+                raw_id=UUID(str(row[0])),
+                raw_payload=str(row[1]),
+                source_ip=str(row[2] or "0.0.0.0"),
+                received_at=row[3],
+                ingest_source=str(row[4]),
+            )
+            for row in rows
+        ]
