@@ -48,15 +48,19 @@ services:
     container_name: n42-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: n42
-      POSTGRES_USER: n42
-      POSTGRES_PASSWORD: n42_local_dev   # chi dung lab; du lieu 100% gia lap
+      POSTGRES_DB: ${POSTGRES_DB:-n42}
+      POSTGRES_USER: ${POSTGRES_USER:-n42}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=trust"
+      N42_APP_USER: ${N42_APP_USER:-n42_app}
+      N42_APP_PASSWORD: ${N42_APP_PASSWORD:?Set N42_APP_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "${DB_BIND_IP:-127.0.0.1}:5432:5432"
     volumes:
       - n42-db-data:/var/lib/postgresql/data
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/10-init-n42.sql:ro
       - ./docker/init-sonar-db.sql:/docker-entrypoint-initdb.d/20-init-sonar.sql:ro
+      - ./docker/init-app-role.sh:/docker-entrypoint-initdb.d/30-init-app-role.sh:ro
       - ./docker/migrations:/opt/n42/migrations:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U n42 -d n42"]
@@ -134,8 +138,8 @@ services:
         condition: service_healthy
     environment:
       SONAR_JDBC_URL: jdbc:postgresql://db:5432/sonarqube
-      SONAR_JDBC_USERNAME: n42
-      SONAR_JDBC_PASSWORD: n42_local_dev   # chi dung lab; du lieu 100% gia lap
+      SONAR_JDBC_USERNAME: ${POSTGRES_USER:-n42}
+      SONAR_JDBC_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "9000:9000"      # Giao dien SonarQube Web UI tai http://localhost:9000
     volumes:

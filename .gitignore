@@ -46,6 +46,7 @@ Thumbs.db
 *.env
 .env
 .env.*
+!.env.example
 application-local.yml
 
 # Logs & Temporary Data
