@@ -1,4 +1,6 @@
 # TÀI LIỆU THIẾT KẾ KIẾN TRÚC VÀ CÁC PHÂN HỆ THÀNH PHẦN HỆ THỐNG
+
+> Quyết định nguồn cấu hình rule ngày 2026-12-09: PostgreSQL `rules` là nguồn duy nhất theo specs 002. Catalog YAML đã được gỡ. Các mô tả YAML/hot-reload trong baseline dưới đây là tài liệu lịch sử. Công bố revision cần validation, quyền và audit; worker nạp snapshot khi khởi động có kiểm soát.
 ## (SYSTEM ARCHITECTURE DESIGN & COMPONENT SPECIFICATION — N4.2)
 
 > **Mã văn bản:** `VNPT-NET-N42-ADD-2026-V2.0`  

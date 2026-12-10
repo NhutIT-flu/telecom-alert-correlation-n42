@@ -1,7 +1,6 @@
 from contextlib import asynccontextmanager
 import logging
 import os
-from pathlib import Path
 from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
@@ -23,11 +22,8 @@ from app.receiver.server import (
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
 )
-from app.services.rule_config_loader import load_rule_configuration
 
 logger = logging.getLogger(__name__)
-
-RULES_PATH = Path(__file__).resolve().parent / "services" / "rules.yaml"
 
 
 def _parse_int_env(
@@ -68,8 +64,6 @@ def _configure_app_logging() -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     _configure_app_logging()
-    # Khởi tạo cấu hình tập luật
-    application.state.rule_configuration = load_rule_configuration(RULES_PATH)
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None

@@ -1,5 +1,7 @@
 # CỔNG THÔNG TIN & ĐIỀU LỆ DỰ ÁN N4.2 (PROJECT CHARTER)
 
+> Quyết định nguồn cấu hình rule ngày 2026-12-09: PostgreSQL `rules` là nguồn duy nhất theo specs 002. Catalog YAML đã được gỡ. Các mô tả YAML/hot-reload trong baseline dưới đây là tài liệu lịch sử. Công bố revision cần validation, quyền và audit; worker nạp snapshot khi khởi động có kiểm soát.
+
 > **Mã dự án:** `VNPT-NET-UTH-2026-N4.2`  
 > **Cơ quan bảo trợ & hướng dẫn:** Trung tâm Điều hành Khai thác Mạng — VNPT NET  
 > **Cơ sở đào tạo:** Trường ĐH Giao thông Vận tải TP.HCM (UTH) — Học kỳ Doanh nghiệp HK26  
