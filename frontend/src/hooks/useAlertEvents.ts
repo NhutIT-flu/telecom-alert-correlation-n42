@@ -88,12 +88,15 @@ export function useAlertEvents(
       return criteria;
     }
     if (!criteria.startTime || !criteria.endTime) {
-      const now = new Date();
-      const defaultStart = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+      const endDate = criteria.endTime ? new Date(criteria.endTime) : new Date();
+      const validEndMs = Number.isNaN(endDate.getTime()) ? Date.now() : endDate.getTime();
+      const resolvedEnd = criteria.endTime || new Date(validEndMs).toISOString();
+      const resolvedStart =
+        criteria.startTime || new Date(validEndMs - 24 * 60 * 60 * 1000).toISOString();
       return {
         ...criteria,
-        startTime: criteria.startTime || defaultStart,
-        endTime: criteria.endTime || now.toISOString(),
+        startTime: resolvedStart,
+        endTime: resolvedEnd,
       };
     }
     return criteria;
