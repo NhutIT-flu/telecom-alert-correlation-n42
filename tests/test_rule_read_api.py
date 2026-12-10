@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 import pytest
 
-from app.main import app
+from app.main import create_app
 from app.api.rules import rule_store
 from app.store.rule_read import RuleStoreUnavailable
 
@@ -37,7 +37,9 @@ class Store:
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setenv("N42_ENABLE_RULE_READ_API", "true")
+    app = create_app()
     app.dependency_overrides[rule_store] = lambda: Store()
     yield TestClient(app)
     app.dependency_overrides.pop(rule_store, None)
@@ -68,7 +70,7 @@ def test_missing_and_unavailable(client):
         def rules(self, limit, after):
             raise RuleStoreUnavailable()
 
-    app.dependency_overrides[rule_store] = lambda: Unavailable()
+    client.app.dependency_overrides[rule_store] = lambda: Unavailable()
     response = client.get("/api/v1/rules")
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "RULE_STORE_UNAVAILABLE"
@@ -87,7 +89,7 @@ def test_cursor_page_and_scope(client):
             rows = [{"rule_key": key, "name": key, "enabled_revision": None} for key in ("a", "b", "c")]
             return [r for r in rows if after is None or r["rule_key"] > after[0]][: limit + 1]
 
-    app.dependency_overrides[rule_store] = lambda: Pages()
+    client.app.dependency_overrides[rule_store] = lambda: Pages()
     first = client.get("/api/v1/rules?limit=1").json()
     assert first["has_more"] is True
     second = client.get("/api/v1/rules", params={"limit": 1, "cursor": first["next_cursor"]}).json()
@@ -99,6 +101,8 @@ def test_cursor_page_and_scope(client):
 
 
 def test_unconfigured_store_and_openapi_are_read_only(monkeypatch):
+    monkeypatch.setenv("N42_ENABLE_RULE_READ_API", "true")
+    app = create_app()
     monkeypatch.delenv("N42_DATABASE_DSN", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     response = TestClient(app).get("/api/v1/rules")
@@ -107,3 +111,10 @@ def test_unconfigured_store_and_openapi_are_read_only(monkeypatch):
     rule_paths = {key: operations for key, operations in paths.items() if key.startswith("/api/v1/rules")}
     assert len(rule_paths) == 3
     assert all(set(operations) == {"get"} for operations in rule_paths.values())
+
+
+def test_rule_read_api_is_not_registered_by_default(monkeypatch):
+    monkeypatch.delenv("N42_ENABLE_RULE_READ_API", raising=False)
+    application = create_app()
+    assert TestClient(application).get("/api/v1/rules").status_code == 404
+    assert not any(path.startswith("/api/v1/rules") for path in application.openapi()["paths"])
