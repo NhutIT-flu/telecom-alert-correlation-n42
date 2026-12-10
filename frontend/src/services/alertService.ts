@@ -205,10 +205,10 @@ export const alertService = {
       limit = 50,
       cursor = null,
       signal,
-      forceMock = false,
+      forceMock,
     } = options;
 
-    if (USE_MOCK || forceMock) {
+    if (forceMock ?? USE_MOCK) {
       return queryMockEvents(criteria, limit, cursor);
     }
 
@@ -221,14 +221,7 @@ export const alertService = {
       });
 
       const data = response.data;
-      let mappedItems = (data.items ?? []).map(mapEventViewToAlertEvent);
-
-      // Lọc bổ sung phía client nếu người dùng chọn nhiều hơn 1 mức severity
-      if (criteria.severity && criteria.severity.length > 1) {
-        mappedItems = mappedItems.filter((item) =>
-          criteria.severity!.includes(item.severity)
-        );
-      }
+      const mappedItems = (data.items ?? []).map(mapEventViewToAlertEvent);
 
       return {
         items: mappedItems,

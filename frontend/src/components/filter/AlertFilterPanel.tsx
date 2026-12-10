@@ -23,6 +23,8 @@ export interface AlertFilterPanelProps {
   totalFilteredCount?: number;
   totalCount?: number;
   className?: string;
+  /** Chế độ API Lab: chỉ cho chọn 1 severity hoặc Tất cả theo OpenAPI v1.0.0 */
+  singleSeverityMode?: boolean;
 }
 
 const VENDOR_OPTIONS = [
@@ -61,6 +63,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
   totalFilteredCount,
   totalCount,
   className = '',
+  singleSeverityMode = false,
 }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [activePreset, setActivePreset] = useState<TimePreset>('all');
@@ -79,9 +82,14 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
     });
   };
 
-  // Xử lý bật/tắt chọn Severity (đa chọn RFC 5424)
+  // Xử lý bật/tắt chọn Severity (đơn chọn cho API Lab, đa chọn cho Mock)
   const handleSeverityToggle = (sev: number) => {
     const current = criteria.severity || [];
+    if (singleSeverityMode) {
+      const next = current.includes(sev) ? [] : [sev];
+      onChange({ ...criteria, severity: next });
+      return;
+    }
     const next = current.includes(sev)
       ? current.filter((s) => s !== sev)
       : [...current, sev].sort((a, b) => a - b);
@@ -90,6 +98,10 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
 
   // Chọn toàn bộ hoặc bỏ chọn toàn bộ Severity
   const handleSelectAllSeverities = () => {
+    if (singleSeverityMode) {
+      onChange({ ...criteria, severity: [] });
+      return;
+    }
     const current = criteria.severity || [];
     if (current.length === ALL_SEVERITIES.length) {
       onChange({ ...criteria, severity: [] });
@@ -307,9 +319,11 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                 onClick={handleSelectAllSeverities}
                 className="text-[11px] text-cyan-400 hover:text-cyan-300 transition"
               >
-                {criteria.severity?.length === ALL_SEVERITIES.length
-                  ? 'Bỏ chọn tất cả'
-                  : 'Chọn tất cả (0-7)'}
+                {singleSeverityMode
+                  ? 'Tất cả mức độ'
+                  : criteria.severity?.length === ALL_SEVERITIES.length
+                    ? 'Bỏ chọn tất cả'
+                    : 'Chọn tất cả (0-7)'}
               </button>
             </div>
 
