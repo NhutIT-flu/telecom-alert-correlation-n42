@@ -45,7 +45,7 @@ flowchart TD
 
     subgraph CoreEngine["Queue (M3), Lưu trữ (M4), Luật (M5), Correlation (M6)"]
         queue["Async Queue Buffer / In-Memory Queue"]
-        rules["Rule Engine (rules.yaml)"]
+        rules["Rule Engine (DB rules revisions)"]
         engine["Sliding Window Correlation Engine<br/>(Deduplication & Root Cause Analysis)"]
         db[("TimescaleDB Hypertable<br/>(Time-Series Event Storage)")]
     end
@@ -134,6 +134,15 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 - **Health Check**: `GET http://127.0.0.1:8000/api/health`
 - **Tài liệu Swagger OpenAPI**: `http://127.0.0.1:8000/docs`
 - **Chạy kiểm thử Unit Test**: `python -m unittest discover -s tests -p "test_*.py"`
+
+Đo tải LinkFlap trong PostgreSQL lab theo [hướng dẫn và kết quả T062](tests/performance/README.md).
+Phép đo DB và nghiệm thu độ trễ hiển thị được ghi riêng.
+
+Worker correlation nạp revision từ bảng PostgreSQL `rules` qua registry và giữ
+snapshot trong tiến trình. Công bố revision mới cần khởi động lại worker có
+kiểm soát. DB là nguồn cấu hình rule duy nhất. Catalog YAML và loader nháp
+đã được gỡ. Công cụ công bố revision có quyền
+và audit còn là phần cần triển khai theo hợp đồng của nhóm.
 
 ---
 

@@ -1,4 +1,6 @@
 # ĐẶC TẢ CA KIỂM THỬ — N4.2
+
+> Quyết định nguồn cấu hình rule ngày 2026-12-09: PostgreSQL `rules` là nguồn duy nhất theo specs 002. Catalog YAML đã được gỡ. Các mô tả YAML/hot-reload trong baseline dưới đây là tài liệu lịch sử. Công bố revision cần validation, quyền và audit; worker nạp snapshot khi khởi động có kiểm soát.
 ## Bản làm việc: kiểm thử hộp đen, giá trị biên và truy vết yêu cầu
 
 > **Mã văn bản:** `N42-TCS-WORKING`  
@@ -116,8 +118,8 @@ Bảng phân tích 3 giá trị biên ($B-1, B, B+1$) được xây dựng cho c
 | **BVA-02** | `payload_size` (giới hạn đề xuất) | $B = 8192$ bytes (chưa được duyệt) | **8191 bytes** | **8192 bytes** | **8193 bytes** | `BLOCKED`: BE1 xác nhận giới hạn và hành vi duy nhất cho payload lớn; không giả định truncate/drop hoặc logging là acceptance. |
 | **BVA-03** | `PRI` cận dưới RFC 3164 | $B = 0$ (`<0>`) | **-1** | **0** (`<0>`) | **1** (`<1>`) | PRI 0: Facility code 0, RFC severity code 0. Normalized label chỉ assert theo mapping fixture được BE2 duyệt; -1/invalid syntax cần parser contract xác nhận. |
 | **BVA-04** | `PRI` cận trên RFC 3164 | $B = 191$ (`<191>`) | **190** (`<190>`) | **191** (`<191>`) | **192** (`<192>`) | PRI 191: Facility code 23, RFC severity code 7. Normalized label chỉ assert theo mapping fixture được BE2 duyệt; PRI 192 ngoài miền RFC cần parser contract xác nhận. |
-| **BVA-05** | Ngưỡng đếm Flap (`threshold`) | $B = 5$ lần | **4 lần** | **5 lần** | **6 lần** | 4 lần: Không tạo Incident.<br>5 lần: **Kích hoạt tạo Incident** tức thì.<br>6 lần: Gom vào Incident đã mở (Deduplicate). |
-| **BVA-06** | Cửa sổ trượt Flap (`window`) | $B = 60$ giây | **59 giây** | **60 giây** | **61 giây** | 5 sự kiện trong 59s: **Tạo Incident**.<br>5 sự kiện đúng 60s: **Tạo Incident**.<br>Sự kiện thứ 5 tại giây 61: **Hết hạn cửa sổ**, không tạo Incident. |
+| **BVA-05** | Ngưỡng chuyển trạng thái Flap (`min_transitions`) | $B = 5$ lần chuyển | **4 lần** | **5 lần** | **6 lần** | Quan sát đầu chỉ là baseline. 4 chuyển: không tạo cảnh báo.<br>5 chuyển: kích hoạt tại mốc nguồn của chuyển thứ năm sau khi đủ chốt.<br>6 chuyển: cập nhật cùng cảnh báo chưa đóng. |
+| **BVA-06** | Cửa sổ trượt Flap (`window_seconds`) | $B = 60$ giây | **59 giây** | **60 giây** | **61 giây** | Đếm 5 chuyển trong `(T-60,T]` thì kích hoạt. Chuyển đúng `T-60` bị loại; chuyển đúng `T` được tính. Khoảng cách từ chuyển đầu tới chuyển cuối đúng 60 giây chỉ còn 4 chuyển trong cửa sổ. |
 | **BVA-07** | Ngưỡng kích hoạt đơn (`threshold`) | $B = 1$ | **0** | **1** | **2** | 0: Pydantic ném `ValidationError`.<br>1: Báo động ngay khi có 1 sự kiện (Single-hit alert). |
 | **BVA-08** | Cửa sổ trượt tối thiểu (đề xuất) | $B = 1$ giây (range cần BE3 xác nhận) | **0 giây** | **1 giây** | **2 giây** | `BLOCKED` cho tới khi rule contract xác nhận range và lỗi validation; không dùng như acceptance hiện hành. |
 | **BVA-09** | Độ trễ xử lý $P_{99}$ | $B = 200$ ms | **199 ms** | **200 ms** | **201 ms** | $< 200$ ms: Đạt NFR-02.<br>$\ge 200$ ms: Không đạt ngưỡng P99 của NFR-02. |
@@ -128,69 +130,37 @@ Bảng phân tích 3 giá trị biên ($B-1, B, B+1$) được xây dựng cho c
 ## 4. BẢNG QUYẾT ĐỊNH MA TRẬN TƯƠNG QUAN SỰ CỐ (DECISION TABLES)
 
 ### 4.1 Bảng quyết định cho Luật Link Flap (BE3)
-Quy tắc: Một sự cố dao động đường truyền chỉ được công nhận khi và chỉ khi xảy ra tối thiểu 5 lần đổi trạng thái UP/DOWN trên **cùng một thiết bị** và **cùng một cổng giao diện mạng** trong khoảng thời gian **không quá 60 giây**.
+Quy tắc theo `specs/003-link-flap`: quan sát đầu chỉ đặt baseline. Kích hoạt khi có ít nhất 5 lần chuyển UP↔DOWN của cùng rule revision, scope, thiết bị, interface và lớp đã chọn trong `(T-60 giây,T]`. Mốc `T` là thời gian nguồn đã đủ chốt; cùng trạng thái không tăng số chuyển.
 
 | Điều kiện kiểm tra (Conditions) | R01 | R02 | R03 | R04 | R05 | R06 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **C1:** Mã sự kiện là `LINK_UPDOWN` | Y | Y | Y | Y | Y | N |
-| **C2:** Trùng thiết bị nguồn (`device_name`) | Y | Y | Y | N | Y | Y |
-| **C3:** Trùng cổng mạng (`interface_name`) | Y | Y | Y | N | N | Y |
-| **C4:** Số sự kiện tích lũy $N$ | $\ge 5$ | 4 | $\ge 5$ | $\ge 5$ | $\ge 5$ | $\ge 5$ |
-| **C5:** Khoảng thời gian từ event đầu $\Delta t$ | $\le 60s$ | $\le 60s$ | $> 60s$ (61s) | $\le 60s$ | $\le 60s$ | $\le 60s$ |
+| **C1:** Event chuẩn hóa `interface_state_change`, thời gian đủ tin cậy | Y | Y | Y | Y | Y | N |
+| **C2:** Cùng thiết bị, interface, scope và rule revision | Y | Y | Y | N | Y | Y |
+| **C3:** Đúng lớp interface đã chọn | Y | Y | Y | Y | N | Y |
+| **C4:** Số chuyển UP↔DOWN trong `(T-60,T]` | $\ge 5$ | 4 | 4 | $\ge 5$ khi gộp sai nhóm | $\ge 5$ khi gộp sai lớp | Không xét |
+| **C5:** Chuyển thứ năm đủ chốt ở `T`; mốc `T-60` bị loại | Y | Y | N | Y | Y | Không xét |
 | **Hành động hệ thống (System Actions)** | | | | | | |
-| **A1:** Tạo Incident mới (Mức `MAJOR`) | **X** | | | | | |
-| **A2:** Gom toàn bộ Event ID làm Evidence Link | **X** | | | | | |
-| **A3:** Bắn WebSocket cảnh báo Dashboard | **X** | | | | | |
-| **A4:** Không tạo Incident (Giữ Event độc lập) | | **X** | **X** | **X** | **X** | **X** |
-| **A5:** Reset bộ đếm trượt của Grouping Key | | | **X** | | | |
+| **A1:** Tạo/cập nhật một cảnh báo LinkFlap theo vòng đời chung | **X** | | | | | |
+| **A2:** Lưu bằng chứng chuyển và baseline cần thiết | **X** | | | | | |
+| **A3:** Không phát sinh cảnh báo cho nhóm/lớp đang xét | | **X** | **X** | **X** | **X** | **X** |
+| **A4:** Giữ quan sát/baseline cần để tiếp tục và tính bù | **X** | **X** | **X** | **X** | **X** | Khi hợp lệ |
 
 ---
 
 ## 5. KIỂM THỬ CHUYỂN ĐỔI TRẠNG THÁI (STATE TRANSITION TESTING - FSM)
 
-Mô hình dưới đây là phác thảo. Quy tắc ≥5 event/60 giây có trong SRS/AC; ngưỡng suppression >10/phút và auto-resolve 300 giây chưa có quyết định nghiệp vụ được duyệt, nên không dùng làm acceptance test cho đến khi ghi vào `DECISIONS.md`/SRS.
+### 5.1 Trạng thái điều kiện LinkFlap
 
-### 5.1 FSM Khử bão dao động cổng mạng (Link Flap Suppression FSM)
+Quy tắc dưới đây theo `specs/003-link-flap`. Trạng thái điều kiện và trạng thái workflow của cảnh báo là hai trường khác nhau; phục hồi không tự ACK/CLOSE. Các kịch bản suppression theo tần suất và timeout 300 giây cũ không thuộc rule LinkFlap hiện tại.
 
-```
-             +--------------------+
-             |     S0: NORMAL     |<-----------------------------+
-             +--------------------+                              |
-                        | Event count == 1                       |
-                        v                                        |
-             +--------------------+                              |
-             |   S1: MONITORING   |                              |
-             +--------------------+                              |
-               | (Count < 5 &         | (Window > 60s)           |
-               |  Window <= 60s)      v Timeout                  |
-               |            +--------------------+               |
-               +----------->|   S0: NORMAL       |               |
-               |            +--------------------+               |
-               | Event count >= 5                                |
-               v                                                 |
-             +--------------------+                              |
-             |   S2: FLAPPING     |                              |
-             |  (Incident Open)   |                              |
-             +--------------------+                              |
-                        | Flap count > 10 / min                  |
-                        v                                        |
-             +--------------------+                              |
-             |   S3: SUPPRESSED   |                              |
-             | (Tắt cảnh báo phụ) |                              |
-             +--------------------+                              |
-                        | Không có flap trong 300s               |
-                        +----------------------------------------+
-```
-
-| Trạng thái hiện tại | Sự kiện đầu vào | Điều kiện bảo vệ (Guard) | Trạng thái tiếp theo | Hành động thực hiện (Action) |
-| :--- | :--- | :--- | :--- | :--- |
-| **S0: NORMAL** | Nhận `LINK_UPDOWN` | Cổng đang ổn định | **S1: MONITORING** | Khởi tạo sliding window cho `(device, iface)`, đặt counter = 1 |
-| **S1: MONITORING** | Nhận `LINK_UPDOWN` | Counter < 5 và $\Delta t \le 60s$ | **S1: MONITORING** | Tăng counter thêm 1, cập nhật timestamp mới nhất |
-| **S1: MONITORING** | Hết thời gian | Không đủ 5 event sau 60s | **S0: NORMAL** | Xóa deque sliding window, giải phóng RAM |
-| **S1: MONITORING** | Nhận `LINK_UPDOWN` | Counter đạt đúng 5 và $\Delta t \le 60s$| **S2: FLAPPING** | **Khởi tạo Incident mức MAJOR**, gắn 5 event ID, gửi WebSocket |
-| **S2: FLAPPING** | Nhận thêm `LINK_UPDOWN` | Counter $\le 10$ trong cùng incident | **S2: FLAPPING** | Cập nhật `event_count` trong Incident, không bắn spam thông báo |
-| **S2: FLAPPING** | Tần suất vượt đỉnh | Counter > 10 event / phút | **S3: SUPPRESSED** | Bật cờ `suppressed=True`, gửi 1 thông báo "Giao diện bị cô lập cảnh báo" |
-| **S2 / S3** | Timeout yên lặng | Không còn flap trong 300 giây | **S0: NORMAL** | Tự động chuyển Incident sang `AUTO_RESOLVED`, ghi audit log |
+| Trạng thái điều kiện | Đầu vào và điều kiện | Kết quả |
+| :--- | :--- | :--- |
+| Chưa đủ ngưỡng | Quan sát đầu hoặc lặp trạng thái | Cập nhật baseline/quan sát; chưa tính chuyển và chưa tạo cảnh báo. |
+| Chưa đủ ngưỡng | Chuyển UP↔DOWN, trong `(T-60,T]` vẫn dưới 5 | Giữ trạng thái và bằng chứng cần để xét lần sau. |
+| Chưa đủ ngưỡng | Chuyển thứ năm trong `(T-60,T]`, dữ liệu đã đủ chốt | Kích hoạt một cảnh báo với bằng chứng đúng nhóm và mốc nguồn. |
+| Đang flap | Có thêm quan sát/chuyển cùng episode | Cập nhật cảnh báo chưa đóng; không tạo ID mới. Số chuyển dưới 5 khi cửa sổ trượt đi không tự phục hồi. |
+| Đang flap | Đủ 60 giây không chuyển mới, coverage an toàn, không backlog/guard ảnh hưởng | Chuyển tín hiệu sang recovered với outcome `flap_stopped_up` hoặc `flap_stopped_down`; giữ workflow hiện tại. |
+| Đã phục hồi | Có đủ 5 chuyển sau ranh giới hợp lệ | Tái phát theo vòng đời chung; nếu hiệu chỉnh vô hiệu ranh giới cũ thì dựng lại episode và audit. |
 
 ---
 
@@ -449,63 +419,60 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.3 Tương quan và gom nhóm — BE3 (TC-COR — Nguyễn Duy Minh)
 
-#### TC-COR-001: Kích hoạt Link Flap Incident đúng điểm biên 5 lần trong 60 giây (BVA-05, BVA-06)
+#### TC-COR-001: Kích hoạt LinkFlap tại lần chuyển thứ năm (BVA-05)
 - **Mã Jira:** `N42-44` | **Owner:** BE3 (Correlation) | **Ưu tiên:** P1 (CRITICAL)
 - **Kỹ thuật:** Phân tích giá trị biên kết hợp Bảng quyết định R01
-- **Tiền điều kiện:** Luật `RULE-NET-01-LINK-FLAP` (`window: 60s`, `threshold: 5`, `group_by: [device, interface]`) đang kích hoạt.
-- **Dữ liệu kiểm thử (Bơm chuỗi 5 sự kiện):**
+- **Tiền điều kiện:** Revision LinkFlap hợp lệ (`window_seconds: 60`, `min_transitions: 5`, `interface_layer: physical`) đã được kích hoạt; producer cung cấp event chuẩn hóa và thời gian nguồn có căn cứ.
+- **Dữ liệu kiểm thử:** Cùng thiết bị/interface/lớp; baseline UP tại $t=-1s$, sau đó bơm 5 lần chuyển:
+  - $t = -1s$: `<134>Nov 06 15:39:59 sw-01 %LINK-3-UPDOWN: Interface Gi0/1, changed state to up` (baseline)
   - $t = 0s$: `<134>Nov 06 15:40:00 sw-01 %LINK-3-UPDOWN: Interface Gi0/1, changed state to down`
   - $t = 12s$: `<134>Nov 06 15:40:12 sw-01 %LINK-3-UPDOWN: Interface Gi0/1, changed state to up`
   - $t = 25s$: `<134>Nov 06 15:40:25 sw-01 %LINK-3-UPDOWN: Interface Gi0/1, changed state to down`
   - $t = 38s$: `<134>Nov 06 15:40:38 sw-01 %LINK-3-UPDOWN: Interface Gi0/1, changed state to up`
   - $t = 52s$: `<134>Nov 06 15:40:52 sw-01 %LINK-3-UPDOWN: Interface Gi0/1, changed state to down`
 - **Kết quả mong đợi:**
-  - Đúng thời điểm $t = 52s$, hệ thống sinh **1 Incident mới**.
-  - Tiêu đề Incident: `Interface Gi0/1 on sw-01 is flapping`. Severity đối chiếu rule version được duyệt tại DEC-03.
-  - Danh sách `evidence_event_ids` chứa chính xác 5 UUID của 5 event trên.
-  - Đối soát incident và event IDs. Kênh WebSocket được kiểm riêng ở TC-UI-005 khi có hợp đồng transport và build.
+  - Mốc hiệu lực kích hoạt là $t=52s$; ghi nhận sau khi source cutoff đủ chốt. Trước mốc này chỉ có 4 chuyển, chưa có cảnh báo.
+  - Chỉ tạo **1 cảnh báo** theo nhóm; severity lấy từ rule revision đã duyệt.
+  - Bằng chứng truy được 5 event chuyển và baseline UP tại $t=-1s$; không xem baseline là chuyển thứ nhất. Đối soát qua `alert_events` và history của cảnh báo.
+  - Kênh WebSocket được kiểm riêng ở TC-UI-005 khi có hợp đồng transport và build.
 
 #### TC-COR-002: Kiểm tra biên dưới - 4 lần trong 60 giây (Không tạo Incident)
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
 - **Kỹ thuật:** BVA ($Threshold - 1 = 4$)
-- **Dữ liệu kiểm thử:** Bơm 4 sự kiện flap trên `sw-01`, `Gi0/1` tại các mốc $t = 0s, 10s, 20s, 30s$. Chờ tiếp 40 giây (tổng 70s).
+- **Dữ liệu kiểm thử:** Baseline UP ở $t=-1s$; bơm 4 lần chuyển xen kẽ trên `sw-01`, `Gi0/1` tại $t=0s,10s,20s,30s$. Chờ đến source cutoff qua $t=70s$ với coverage an toàn.
 - **Kết quả mong đợi:**
   - **Tuyệt đối không tạo cảnh báo gom nhóm nào** trong bảng `alerts` (tên cũ `incidents`).
-  - 4 event vẫn lưu bình thường trong bảng `events`.
+  - Baseline và 4 event chuyển vẫn lưu trong `events`; không sinh kết luận recovered cho nhóm chưa từng kích hoạt.
 
 #### TC-COR-003: Kiểm tra vượt quá cửa sổ thời gian - Giây thứ 61 (BVA-06 Just Above)
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
 - **Kỹ thuật:** BVA ($Window + 1 = 61s$)
-- **Dữ liệu kiểm thử:**
-  - Event 1: $t = 0s$
-  - Event 2: $t = 15s$
-  - Event 3: $t = 30s$
-  - Event 4: $t = 45s$
-  - **Event 5: $t = 61s$**
+- **Dữ liệu kiểm thử:** Baseline UP tại $t=-1s$, 5 lần chuyển xen kẽ tại $t=0s,15s,30s,45s,61s$.
 - **Kết quả mong đợi:**
   - **Không tạo Incident**.
-  - Giải thích: Tại mốc $t = 61s$, cửa sổ trượt `(1, 61]` chỉ còn 4 lần chuyển. Lần chuyển ở giây 0 đã ra khỏi cửa sổ.
+  - Tại $T=61s$, cửa sổ `(1s,61s]` chỉ chứa 4 lần chuyển; lần ở $t=0s$ đã hết hạn. Không có endpoint trước đó đạt 5 chuyển.
 
 #### TC-COR-004: Đúng biên 60 giây (BVA-06 On Boundary)
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu kiểm thử:** Fixture `KB01-W60` đặt baseline `UP` ở giây −1, sau đó chuyển trạng thái ở các giây `0, 10, 20, 30, 60`.
+- **Dữ liệu kiểm thử:** Hai chuỗi độc lập, mỗi chuỗi có baseline UP tại $t=-1s$: (A) 5 chuyển tại $t=0s,15s,30s,45s,60s$; (B) 5 chuyển tại $t=1s,15s,30s,45s,60s$.
 - **Kết quả mong đợi:**
-  - **Không tạo incident tại giây 60.** Cửa sổ `(T−60, T]` loại lần chuyển ở giây 0, chỉ còn 4 lần chuyển.
-  - Biến thể `KB01-W59` còn đủ 5 lần và kỳ vọng tạo một incident. Biến thể `KB01-W61` chỉ còn 4 lần và không đạt ngưỡng.
+  - Chuỗi A **không** kích hoạt tại $T=60s$: mốc đầu trái $t=0s$ bị loại, chỉ còn 4 chuyển.
+  - Chuỗi B kích hoạt tại $T=60s$: cả 5 chuyển nằm trong `(0s,60s]`, gồm chuyển đúng đầu phải.
+- **Fixture QA:** Xem `KB01-W59`, `KB01-W60` và `KB01-W61` trong [hồ sơ N42-12](N42-12_REPLAY.md).
 
 #### TC-COR-005: Khác cổng mạng (Interface) trên cùng một thiết bị
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
 - **Dữ liệu kiểm thử:**
-  - Bơm 3 event trên `sw-01`, cổng `Gi0/1`.
-  - Bơm 3 event trên `sw-01`, cổng `Gi0/2`.
+  - Đặt baseline riêng, rồi bơm 3 chuyển trên `sw-01`, cổng `Gi0/1`.
+  - Đặt baseline riêng, rồi bơm 3 chuyển trên `sw-01`, cổng `Gi0/2`.
 - **Kết quả mong đợi:**
-  - **Không tạo Incident nào**. Grouping key phân biệt độc lập `(sw-01, Gi0/1)` và `(sw-01, Gi0/2)`.
+  - **Không tạo cảnh báo nào**. Mỗi nhóm chỉ có 3 chuyển; grouping key phân biệt hai interface.
 
 #### TC-COR-006: Khác thiết bị (Device) trên cùng một tên cổng
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
 - **Dữ liệu kiểm thử:**
-  - Bơm 3 event trên `sw-01`, cổng `Gi0/1`.
-  - Bơm 3 event trên `sw-02`, cổng `Gi0/1`.
+  - Đặt baseline riêng, rồi bơm 3 chuyển trên `sw-01`, cổng `Gi0/1`.
+  - Đặt baseline riêng, rồi bơm 3 chuyển trên `sw-02`, cổng `Gi0/1`.
 - **Kết quả mong đợi:**
   - **Không tạo Incident nào**.
 
@@ -513,8 +480,9 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Mã Jira:** `N42-18` | **Ưu tiên:** P1 (CRITICAL)
 - **Dữ liệu kiểm thử:** Phát 100 sự kiện cùng khóa theo bộ dữ liệu dedup, sau đó gửi lại một sự kiện với cùng `event_id`.
 - **Kết quả mong đợi:**
-  - Số nhóm và các bộ đếm khớp định nghĩa đã duyệt. Lượt gửi lại cùng ID không tạo thêm bằng chứng trùng.
-  - Các fixture tiếp diễn Link Flap `KB01-N6`, `KB01-N20` và `KB01-W60-CONTINUE` theo dõi riêng tại N42-44. Xem [đặc tả hiện hành](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/3375173) và [hồ sơ N42-12](N42-12_REPLAY.md).
+  - Số nhóm và bộ đếm khớp định nghĩa đã duyệt. Lượt gửi lại cùng ID không tạo thêm bằng chứng trùng.
+
+**Ca hồi quy tiếp diễn Link Flap — `N42-44`.** Gửi baseline UP rồi 20 lần chuyển xen kẽ trên cùng cổng trong 40 giây, không có khoảng yên 60 giây. Kỳ vọng chỉ có một ID cảnh báo chưa đóng; các lần chuyển sau cập nhật cùng episode và bằng chứng. Đối soát số chuyển và `alert_events` riêng với `event_count`, vì bộ đếm này có thể gồm baseline hoặc quan sát bổ sung. Xem các fixture `KB01-N6`, `KB01-N20` và `KB01-W60-CONTINUE` trong [hồ sơ N42-12](N42-12_REPLAY.md).
 
 #### TC-COR-008: Phát hiện bão cảnh báo SYN Flood từ Firewall (KB-03)
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)
@@ -540,16 +508,17 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 #### TC-COR-011: Hai luật khác nhau cùng kích hoạt trên một thiết bị
 - **Mã Jira:** `N42-44`, `N42-66` | **Ưu tiên:** P2 (HIGH)
-- **Dữ liệu kiểm thử:** Thiết bị `sw-01` phát sinh: 5 flap trên Gi0/1 VÀ 1 cảnh báo quá nhiệt `CPU_TEMP_ALARM`.
+- **Dữ liệu kiểm thử:** Thiết bị `sw-01` có baseline và 5 lần chuyển trên Gi0/1 VÀ 1 cảnh báo quá nhiệt `CPU_TEMP_ALARM`.
 - **Kết quả mong đợi:**
   - Sinh **2 Incident độc lập**: 1 về Link Flap (MAJOR) và 1 về CPU Temperature (MAJOR). Không bị ghi đè.
 
-#### TC-COR-012: Tự động phục hồi Incident (Auto-resolve sau 300s)
+#### TC-COR-012: Kết thúc điều kiện LinkFlap sau quiet 60 giây
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P2 (HIGH)
-- **Trạng thái:** `BLOCKED` — timeout 300 giây chưa được xác nhận trong yêu cầu/AC; chỉ đưa vào nghiệm thu sau khi có quyết định.
-- **Dữ liệu kiểm thử:** Sau khi tạo Incident Link Flap, hệ thống không nhận thêm bất kỳ event nào trong 300 giây.
+- **Trạng thái:** `BLOCKED` cho kiểm thử end-to-end đến khi producer/coverage và rule revision được xác nhận.
+- **Dữ liệu kiểm thử:** Sau khi kích hoạt LinkFlap, giữ không có chuyển mới trong 60 giây kể từ chuyển cuối; kiểm tra riêng trạng thái cuối UP và DOWN, source cutoff, coverage liên tục, backlog/guard.
 - **Kết quả mong đợi:**
-  - Trạng thái Incident tự động chuyển từ `NEW` sang `AUTO_RESOLVED`.
+  - Chỉ khi mốc chốt và coverage an toàn, `signal_status` thành `recovered` với outcome `flap_stopped_up` hoặc `flap_stopped_down`; `workflow_status` giữ nguyên, không tự ACK/CLOSE.
+  - Chuyển đúng deadline được áp trước timer; gap không dựng lại được kéo `safe_since` đến đầu khoảng an toàn mới.
 
 ---
 
@@ -773,11 +742,11 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Mục tiêu:** Kiểm chứng chuỗi xử lý từ sự kiện thô → tương quan → tạo sự cố → giao diện.
 - **Các bước thực hiện:**
   1. Mở Dashboard FE trên trình duyệt, kết nối WebSocket.
-  2. Bơm 5 event Link Flap lên UDP 5514 trong khoảng 30 giây.
+  2. Bơm một baseline và 5 lần chuyển UP↔DOWN của cùng thiết bị/interface/lớp trong 30 giây; chờ source cutoff đủ chốt.
   3. Quan sát Dashboard FE.
 - **Kết quả mong đợi:**
-  - Sau event thứ 5, Dashboard tự động hiển thị 1 Incident mới nhấp nháy đỏ.
-  - Incident chứa đúng 5 event evidence.
+  - Sau lần chuyển thứ năm đã đủ chốt, Dashboard hiển thị 1 cảnh báo mới theo contract FE.
+  - Bằng chứng truy được 5 event chuyển và baseline cần thiết.
   - Không cần người dùng nhấn F5.
 
 #### TC-INT-003: Kiểm tra tính toàn vẹn khi Restart Server
@@ -1118,86 +1087,15 @@ class TestUDPIngestion:
         # Kiểm tra 500 event trong DB
 ```
 
-### 7.2 Script kiểm thử Correlation Engine (Dành cho BE3 — Nguyễn Duy Minh)
+### 7.2 Kiểm thử Correlation Engine (Dành cho BE3 — Nguyễn Duy Minh)
 
-```python
-# tests/test_correlation.py
-"""
-Test cases cho BE3 — Correlation Engine & Sliding Window.
-Tập trung BVA-05 (threshold=5), BVA-06 (window=60s).
-Chạy: pytest tests/test_correlation.py -v
-"""
-import time
-import socket
-import pytest
+Đoạn UDP minh họa cũ không có assertion và chỉ bơm 5 event, nên không kiểm tra được ngưỡng 5 chuyển. Kiểm thử hiện thực dùng dữ liệu giả lập và kiểm tra kết quả trong:
 
-UDP_HOST = "127.0.0.1"
-UDP_PORT = 5514
+- `tests/test_sliding_window.py`: baseline, quan sát lặp, 5 chuyển, biên `(T-60,T]`, nhóm và endpoint bị ảnh hưởng bởi log trễ.
+- `tests/test_worker_restart.py`: checkpoint bền vững, retry và log trễ an toàn/đổi ngưỡng.
+- `tests/test_postgres_correlation_integration.py`: lưu cảnh báo, bằng chứng, poller, coverage và recovery trên PostgreSQL giả lập.
 
-def send_flap_event(device: str, interface: str, state: str, timestamp_offset: int = 0):
-    """Gửi 1 event Link Flap qua UDP."""
-    ts = f"Nov 07 14:{timestamp_offset // 60:02d}:{timestamp_offset % 60:02d}"
-    msg = f"<134>{ts} {device} %LINK-3-UPDOWN: Interface {interface}, changed state to {state}"
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.sendto(msg.encode(), (UDP_HOST, UDP_PORT))
-    sock.close()
-
-class TestLinkFlapCorrelation:
-    """Ví dụ hồi quy Link Flap cho N42-44; ca gom trùng TC-COR-007 thuộc N42-18."""
-
-    def test_cor_001_exact_threshold_5_events(self):
-        """TC-COR-001: Đúng 5 lần flap trong 52s → Tạo Incident."""
-        states = ["down", "up", "down", "up", "down"]
-        offsets = [0, 12, 25, 38, 52]  # Tất cả trong 52s < 60s
-        for state, offset in zip(states, offsets):
-            send_flap_event("sw-test-01", "Gi0/1", state, offset)
-            time.sleep(0.1)
-        time.sleep(2)
-        # TODO: Kiểm tra bảng incidents có đúng 1 row mới
-        # response = requests.get("http://localhost:8000/api/v1/incidents?device=sw-test-01")
-        # assert len(response.json()["data"]) == 1
-        # incident = response.json()["data"][0]
-        # assert incident["severity"] == "MAJOR"
-        # assert incident["event_count"] == 5
-
-    def test_cor_002_below_threshold_4_events(self):
-        """TC-COR-002: Chỉ 4 lần flap → KHÔNG tạo Incident."""
-        states = ["down", "up", "down", "up"]
-        offsets = [0, 10, 20, 30]
-        for state, offset in zip(states, offsets):
-            send_flap_event("sw-test-02", "Gi0/2", state, offset)
-            time.sleep(0.1)
-        time.sleep(2)
-        # Không có incident cho sw-test-02
-
-    def test_cor_003_window_expired_61s(self):
-        """TC-COR-003: 5 lần nhưng event thứ 5 ở giây 61 → KHÔNG tạo Incident."""
-        offsets = [0, 15, 30, 45, 61]
-        states = ["down", "up", "down", "up", "down"]
-        for state, offset in zip(states, offsets):
-            send_flap_event("sw-test-03", "Gi0/3", state, offset)
-            time.sleep(0.1)
-        time.sleep(2)
-        # Cửa sổ trượt: tại t=61, event t=0 đã bị loại → chỉ còn 4 event
-
-    def test_cor_005_different_interfaces_no_incident(self):
-        """TC-COR-005: 3 flap trên Gi0/1 + 3 flap trên Gi0/2 → KHÔNG Incident."""
-        for i in range(3):
-            send_flap_event("sw-test-05", "Gi0/1", "down", i * 10)
-        for i in range(3):
-            send_flap_event("sw-test-05", "Gi0/2", "down", i * 10)
-        time.sleep(2)
-        # Grouping key (device, interface) phân biệt → mỗi nhóm chỉ có 3 < 5
-
-    def test_link_flap_continues_after_threshold(self):
-        """N42-44: 20 lần chuyển liên tục khi cảnh báo còn hoạt động → một incident."""
-        for i in range(20):
-            state = "down" if i % 2 == 0 else "up"
-            send_flap_event("sw-test-07", "Gi0/7", state, i * 2)
-            time.sleep(0.05)
-        time.sleep(2)
-        # Kiểm một incident còn hoạt động và các lần chuyển được liên kết theo rule.
-```
+Các ca Link Flap TC-COR-001–006 và ca tiếp diễn của N42-44 vẫn cần kiểm end-to-end qua producer/adapter khi các contract liên nhóm và rule revision được kích hoạt. Bộ replay và bằng chứng local nằm trong [hồ sơ N42-12](N42-12_REPLAY.md). Ca gom trùng TC-COR-007 theo dõi riêng tại N42-18.
 
 ### 7.3 Script kiểm thử Rule Validation (Dành cho BE3 — Nguyễn Duy Minh)
 

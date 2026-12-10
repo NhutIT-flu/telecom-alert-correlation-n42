@@ -62,7 +62,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
   totalCount,
   className = '',
 }) => {
-  const [isExpanded, setIsExpanded] = useState<boolean>(true);
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [activePreset, setActivePreset] = useState<TimePreset>('all');
 
   // Kiểm tra tính hợp lệ của bộ lọc hiện tại (bắt lỗi thời gian đảo theo AC 2)

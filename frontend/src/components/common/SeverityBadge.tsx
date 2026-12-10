@@ -9,23 +9,28 @@ import {
 import { SEVERITY_LABEL, SEVERITY_COLOR_GROUP } from '../../types';
 
 interface SeverityBadgeProps {
-  severity: number;
+  severity: number | null;
+  severityLabel?: string;
   className?: string;
   showIcon?: boolean;
 }
 
 /**
- * Hiển thị huy hiệu mức độ cảnh báo theo RFC 5424 (D-01 & Baseline 03/11/2026)
- * Tuân thủ mục 5 ARCHITECTURE_DESIGN:
- * "Severity must have text/icon in addition to color" (kết hợp màu sắc + icon + text)
+ * Hiển thị huy hiệu mức độ cảnh báo theo RFC 5424 (D-01 & N42-62)
+ * - Khi severity là null hoặc < 0 (thiếu PRI): hiển thị UNKNOWN, không tự gán mức mặc định.
+ * - Kết hợp màu sắc + icon + text theo chuẩn trợ năng A11y.
  */
 export const SeverityBadge: React.FC<SeverityBadgeProps> = ({
   severity,
+  severityLabel,
   className = '',
   showIcon = true,
 }) => {
-  const group = SEVERITY_COLOR_GROUP(severity);
-  const label = SEVERITY_LABEL[severity] ?? `SEV-${severity}`;
+  const isUnknown = severity === null || severity < 0 || severity > 7;
+  const group = isUnknown ? 'debug' : SEVERITY_COLOR_GROUP(severity);
+  const label = isUnknown
+    ? severityLabel || 'UNKNOWN'
+    : SEVERITY_LABEL[severity] ?? severityLabel ?? `SEV-${severity}`;
 
   const renderIcon = () => {
     switch (group) {
@@ -54,11 +59,13 @@ export const SeverityBadge: React.FC<SeverityBadgeProps> = ({
   return (
     <span
       className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold tracking-wide border ${colorClass} ${className}`}
-      title={`Severity ${severity}: ${label}`}
+      title={isUnknown ? 'Chưa xác định mức độ nghiêm trọng' : `Severity ${severity}: ${label}`}
     >
       {showIcon && renderIcon()}
       <span>{label}</span>
-      <span className="ml-1 text-[10px] opacity-60 font-mono">({severity})</span>
+      {!isUnknown && (
+        <span className="ml-1 text-[10px] opacity-60 font-mono">({severity})</span>
+      )}
     </span>
   );
 };
