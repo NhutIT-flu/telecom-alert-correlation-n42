@@ -1,0 +1,122 @@
+{
+  "environment": {
+    "python": "3.12.16",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "logical_cpu_count": 12,
+    "postgresql": "16.15"
+  },
+  "workload": {
+    "groups": 1000,
+    "rate": 250,
+    "seconds": 24,
+    "pattern": "burst",
+    "rules": 1,
+    "batch_size": 100,
+    "drain_seconds": 28,
+    "transitions": 6000
+  },
+  "elapsed_seconds": 52.404802,
+  "input_rate_observed": 246.95793104572363,
+  "processed_at_offer_end": 1000,
+  "observed_peak_backlog": 5900,
+  "errors": [],
+  "metrics": {
+    "scope": "live",
+    "elapsed_seconds": 54.375,
+    "worker": {
+      "coverage_blocked_polls": 107,
+      "events_evaluated_attempts": 2400,
+      "rule_candidates_attempted": 2400,
+      "handler_calls": 2400,
+      "events_committed": 2400,
+      "rule_dispositions_committed": 2400,
+      "batches_committed": 24
+    },
+    "rates_since_worker_start": {
+      "evaluated_attempts_per_second": 44.13793103448276,
+      "committed_per_second": 44.13793103448276
+    },
+    "revision_errors": {},
+    "committed_batch_seconds": {
+      "upper_bounds": [
+        0.01,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        5.0,
+        10.0
+      ],
+      "counts_including_overflow": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        16,
+        0,
+        0
+      ],
+      "max": 2.2660000000000764
+    },
+    "durable": {
+      "input": 7000,
+      "failed": 0,
+      "pending": 4600,
+      "processed": 2400,
+      "oldest_pending_seconds": 44.598377
+    },
+    "runtime": {
+      "status": "running",
+      "inflight": false,
+      "failure_code": null
+    },
+    "cache": {
+      "groups": 1000,
+      "observations": 2400,
+      "evictions": 0
+    },
+    "checkpoint": {
+      "groups": 1000,
+      "observations": 2400,
+      "payload_bytes": 666400
+    },
+    "database_bytes": 21994519,
+    "process_cpu_seconds": 11.890625,
+    "poll_thread_cpu_seconds": 11.4375,
+    "rss_bytes": 41684992,
+    "peak_rss_bytes": 42242048
+  },
+  "reconciliation": {
+    "expected_inputs": 7000,
+    "offered": 7000,
+    "raw": 7000,
+    "durable": 7000,
+    "processed": 2400,
+    "unprocessed": 4600,
+    "bad_inputs": 0,
+    "bad_dispositions": 0,
+    "alerts": 0,
+    "bad_alerts": 0,
+    "expected_alerts": 1000,
+    "wrong_group_evidence": 0,
+    "complete": false,
+    "received_to_first_sampled_cutoff": {
+      "samples": 7000,
+      "p50_ms": 3815.73,
+      "p95_ms": 4439.99,
+      "p99_ms": 4439.99
+    },
+    "sampled_cutoff_to_db_commit_observed": {
+      "samples": 2400,
+      "p50_ms": 20994.81,
+      "p95_ms": 38752.48,
+      "p99_ms": 40751.9
+    },
+    "cutoff_to_ui_visibility": "NOT RUN"
+  }
+}

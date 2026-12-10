@@ -80,6 +80,34 @@ services:
     networks:
       - n42-network
 
+  rule-worker:
+    profiles: ["rule"]
+    build: .
+    command: ["python", "-m", "app.workers.correlation_poller"]
+    init: true
+    restart: on-failure
+    stop_grace_period: 45s
+    environment:
+      N42_DATABASE_DSN: ${N42_RULE_DATABASE_DSN:-}
+      N42_CORRELATION_SCOPE: ${N42_CORRELATION_SCOPE:-live}
+      N42_COVERAGE_COMPONENT: ${N42_COVERAGE_COMPONENT:-normalizer}
+      N42_CORRELATION_POLL_SECONDS: ${N42_CORRELATION_POLL_SECONDS:-0.2}
+      N42_CORRELATION_CACHE_GROUPS: ${N42_CORRELATION_CACHE_GROUPS:-1024}
+      N42_CORRELATION_METRICS_SECONDS: ${N42_CORRELATION_METRICS_SECONDS:-30}
+      N42_RULE_HEARTBEAT_SECONDS: ${N42_RULE_HEARTBEAT_SECONDS:-5}
+      N42_RULE_HEALTH_MAX_AGE: ${N42_RULE_HEALTH_MAX_AGE:-120}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.rule_health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    networks:
+      - n42-network
+
   # Ha tang CI/CD Local: Jenkins LTS + Python 3
   jenkins:
     build:
