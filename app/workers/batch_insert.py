@@ -15,13 +15,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 import logging
 import time
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, cast
 from uuid import UUID
 
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import normalize_raw_event
 from app.store.batch_writer import (
     BatchPersistResult,
+    PendingRawRecord,
     StorageV2BatchItem,
     TimescaleBatchEventStore,
     close_db_connection_quietly,
@@ -46,6 +47,7 @@ class BatchWriterConfig:
     correlation_scope: str = "live"
     shutdown_timeout_seconds: float = 10.0
     max_tracked_locators: int = 10_000
+    max_buffer_size: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not self.dsn or not self.dsn.strip():
@@ -62,6 +64,14 @@ class BatchWriterConfig:
             raise ValueError(f"shutdown_timeout_seconds phải >= 0, nhận được: {self.shutdown_timeout_seconds}")
         if self.max_tracked_locators < 0:
             raise ValueError(f"max_tracked_locators phải >= 0, nhận được: {self.max_tracked_locators}")
+        if self.max_buffer_size is not None and self.max_buffer_size < self.batch_size:
+            raise ValueError(f"max_buffer_size ({self.max_buffer_size}) phải >= batch_size ({self.batch_size})")
+
+    @property
+    def effective_max_buffer_size(self) -> int:
+        if self.max_buffer_size is not None:
+            return self.max_buffer_size
+        return max(self.batch_size * 10, 1000)
 
 
 @dataclass
@@ -77,6 +87,7 @@ class BatchWriterMetrics:
     batches_failed_total: int = 0
     retried_batches_total: int = 0
     reconciled_duplicates_total: int = 0
+    recovered_pending_total: int = 0
     in_memory_pending: int = 0
     unpersisted_on_shutdown_total: int = 0
     unpersisted_on_shutdown_ids: Tuple[Tuple[Optional[str], str], ...] = field(default_factory=tuple)
@@ -93,6 +104,7 @@ class BatchWriterMetrics:
             "batches_failed_total": self.batches_failed_total,
             "retried_batches_total": self.retried_batches_total,
             "reconciled_duplicates_total": self.reconciled_duplicates_total,
+            "recovered_pending_total": self.recovered_pending_total,
             "in_memory_pending": self.in_memory_pending,
             "unpersisted_on_shutdown_total": self.unpersisted_on_shutdown_total,
             "unpersisted_on_shutdown_ids": list(self.unpersisted_on_shutdown_ids),
@@ -224,7 +236,7 @@ class BatchInsertWorker:
             metrics=self.metrics.snapshot(),
         )
 
-    def _prepare_item(self, raw: RawEvent) -> StorageV2BatchItem:
+    def _prepare_item(self, raw: RawEvent, *, raw_id: Optional[UUID] = None) -> StorageV2BatchItem:
         """Chuẩn hóa RawEvent (dùng source_ip động từ BE1) và ánh xạ sang Storage v2."""
         self.metrics.received_total += 1
         event = normalize_raw_event(raw, source_timezone=self.source_timezone)
@@ -233,18 +245,77 @@ class BatchInsertWorker:
             event,
             ingest_source=ingest_source,
             correlation_scope=self.config.correlation_scope,
+            raw_id=raw_id,
         )
         if item.event_row is not None:
             self.metrics.normalized_total += 1
         return item
 
+    def _fetch_pending_raw_sync(self, limit: int) -> List[PendingRawRecord]:
+        if self._conn is None or getattr(self._conn, "closed", 0):
+            self._conn = self._connection_factory(self.config.dsn)
+        return self.store.fetch_pending_raw_syslogs(
+            self._conn,
+            correlation_scope=self.config.correlation_scope,
+            limit=limit,
+        )
+
+    async def recover_pending_raw(self, *, max_batches: int = 10) -> int:
+        """Phục hồi các bản ghi raw_syslogs còn pending (chưa ghi events) sau khi worker restart."""
+        recovered = 0
+        for _ in range(max_batches):
+            if self._stop_event.is_set():
+                break
+            try:
+                async with self._db_lock:
+                    pending_rows = await asyncio.to_thread(self._fetch_pending_raw_sync, self.config.batch_size)
+            except Exception as exc:
+                self.last_error = str(exc)
+                close_db_connection_quietly(self._conn)
+                self._conn = None
+                logger.warning("Không thể đọc raw_syslogs pending khi khởi động lại: %s", exc)
+                break
+
+            if not pending_rows:
+                break
+
+            batch_items: List[StorageV2BatchItem] = []
+            for rec in pending_rows:
+                channel = cast(Any, rec.ingest_source if rec.ingest_source in ("udp", "api", "file") else "udp")
+                raw = RawEvent(
+                    payload=rec.raw_payload.encode("utf-8"),
+                    source_ip=rec.source_ip,
+                    received_at=rec.received_at,
+                    channel=channel,
+                )
+                batch_items.append(self._prepare_item(raw, raw_id=rec.raw_id))
+
+            ok = await self._persist_with_retry(batch_items)
+            if not ok:
+                break
+            recovered += len(batch_items)
+            self.metrics.recovered_pending_total += len(batch_items)
+            if len(pending_rows) < self.config.batch_size:
+                break
+        return recovered
+
     async def _run_loop(self) -> None:
-        """Vòng lặp chính: gom lô theo kích thước hoặc timeout và xả xuống DB."""
+        """Vòng lặp chính: phục hồi raw pending khi khởi động, gom lô và xả xuống DB."""
         try:
+            await self.recover_pending_raw()
             while not self._stop_event.is_set():
                 await self._collect_batch()
                 if self._buffer:
-                    await self._flush_buffer_batches()
+                    flushed = await self._flush_buffer_batches()
+                    if flushed == 0 and self._buffer and not self._stop_event.is_set():
+                        # Tránh vòng lặp CPU khi DB lỗi; chờ một nhịp trước khi thử lại
+                        try:
+                            await asyncio.wait_for(
+                                self._stop_event.wait(),
+                                timeout=self.config.flush_interval_seconds,
+                            )
+                        except asyncio.TimeoutError:
+                            pass
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -254,9 +325,13 @@ class BatchInsertWorker:
             self._running = False
 
     async def _collect_batch(self) -> None:
-        """Gom tối đa batch_size phần tử hoặc cho tới khi hết flush_interval_seconds."""
+        """Gom tối đa batch_size phần tử hoặc cho tới khi hết flush_interval_seconds, tôn trọng max_buffer_size."""
+        max_buf = self.config.effective_max_buffer_size
+        if len(self._buffer) >= max_buf:
+            return
         deadline = time.monotonic() + self.config.flush_interval_seconds
-        while len(self._buffer) < self.config.batch_size and not self._stop_event.is_set():
+        target_len = min(self.config.batch_size, max_buf)
+        while len(self._buffer) < target_len and not self._stop_event.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -272,8 +347,9 @@ class BatchInsertWorker:
                 self.queue.task_done()
 
     async def _drain_and_flush_on_shutdown(self) -> int:
-        """Rút hết phần tử còn nằm trong queue lúc shutdown và cố gắng ghi lô cuối."""
-        while True:
+        """Rút phần tử còn nằm trong queue lúc shutdown (trong giới hạn RAM) và cố gắng ghi lô cuối."""
+        max_buf = self.config.effective_max_buffer_size
+        while len(self._buffer) < max_buf:
             try:
                 raw = self.queue.get_nowait()
             except asyncio.QueueEmpty:

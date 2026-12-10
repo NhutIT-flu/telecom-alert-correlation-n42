@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
+import socket
+import time
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.models.raw_event import RawEvent
 from app.store.batch_writer import map_alert_event_to_storage_v2
+from app.store.correlation_events import project_pending_event
 from app.workers.batch_insert import BatchInsertWorker, BatchWriterConfig
 
 
@@ -17,9 +22,11 @@ class FakeStorageV2Database:
     """Mô phỏng trạng thái DB Storage v2 trong bộ nhớ để kiểm tra giao dịch, mất kết nối và commit không rõ."""
 
     def __init__(self) -> None:
+        self.devices: Dict[str, str] = {}
         self.raw_syslogs: Dict[str, Dict[str, Any]] = {}
         self.events: Dict[Tuple[str, datetime], Dict[str, Any]] = {}
         self.fail_on_commit_call: Optional[int] = None
+        self.fail_after_commit_call: Optional[int] = None
         self.ambiguous_commit_on_call: Optional[int] = None
         self.commit_calls = 0
         self.rollback_calls = 0
@@ -56,10 +63,46 @@ class FakeCursor:
                         )
                     )
             return
+        if normalized.startswith("SELECT raw_id::text, raw_payload,"):
+            scope, limit = params[0], params[1]
+            pending = [
+                row
+                for row in self.db.raw_syslogs.values()
+                if row["correlation_scope"] == scope and row["parse_status"] == "pending"
+            ]
+            pending.sort(key=lambda r: (r["received_at"], r["raw_id"]))
+            self._rows = []
+            for row in pending[:limit]:
+                meta = row["source_metadata"]
+                if isinstance(meta, str):
+                    meta = json.loads(meta)
+                self._rows.append(
+                    (
+                        row["raw_id"],
+                        row["raw_payload"],
+                        meta.get("source_ip", "0.0.0.0"),
+                        row["received_at"],
+                        row["ingest_source"],
+                    )
+                )
+            return
+        if normalized.startswith("SELECT hostname, id::text FROM public.devices"):
+            hostnames = params[0]
+            self._rows = []
+            for h in hostnames:
+                did = self.conn.staged_devices.get(h) or self.db.devices.get(h)
+                if did is not None:
+                    self._rows.append((h, did))
+            return
         raise AssertionError(f"Unexpected SQL in FakeCursor.execute: {normalized}")
 
     def execute_values_hook(self, sql: str, argslist: List[Tuple[Any, ...]]) -> None:
         normalized = " ".join(sql.split())
+        if normalized.startswith("INSERT INTO public.devices"):
+            for hostname, _meta in argslist:
+                if hostname not in self.db.devices and hostname not in self.conn.staged_devices:
+                    self.conn.staged_devices[hostname] = str(uuid4())
+            return
         if normalized.startswith("INSERT INTO public.raw_syslogs"):
             for row in argslist:
                 rid = row[0]
@@ -88,10 +131,19 @@ class FakeCursor:
                     "id": row[0],
                     "received_at": row[1],
                     "creator_raw_id": row[2],
+                    "event_time": row[3],
+                    "time_status": row[4],
+                    "device_id": row[5],
+                    "event_type": row[6],
+                    "correlation_scope": row[7],
+                    "normalization_status": row[8],
+                    "correlation_status": row[9],
+                    "attributes": json.loads(row[10]),
+                    "source_metadata": json.loads(row[11]),
                     "source_ip": row[13],
                     "hostname": row[14],
                     "vendor": row[17],
-                    "message": row[20],
+                    "message": row[21],
                 }
             return
 
@@ -125,6 +177,7 @@ class FakeConnection:
         self.db = db
         self.autocommit = False
         self.closed = 0
+        self.staged_devices: Dict[str, str] = {}
         self.staged_raw: Dict[str, Dict[str, Any]] = {}
         self.staged_events: Dict[Tuple[str, datetime], Dict[str, Any]] = {}
 
@@ -134,10 +187,14 @@ class FakeConnection:
     def commit(self) -> None:
         self.db.commit_calls += 1
         call_no = self.db.commit_calls
-        if self.db.fail_on_commit_call == call_no:
+        if self.db.fail_on_commit_call == call_no or (
+            self.db.fail_after_commit_call is not None and call_no > self.db.fail_after_commit_call
+        ):
             raise ConnectionError("Simulated DB connection lost before commit")
+        self.db.devices.update(self.staged_devices)
         self.db.raw_syslogs.update(self.staged_raw)
         self.db.events.update(self.staged_events)
+        self.staged_devices.clear()
         self.staged_raw.clear()
         self.staged_events.clear()
         if self.db.ambiguous_commit_on_call == call_no:
@@ -145,6 +202,7 @@ class FakeConnection:
 
     def rollback(self) -> None:
         self.db.rollback_calls += 1
+        self.staged_devices.clear()
         self.staged_raw.clear()
         self.staged_events.clear()
 
@@ -368,3 +426,183 @@ async def test_app_lifespan_starts_and_stops_batch_writer(monkeypatch: pytest.Mo
         assert hasattr(main_mod.app.state, "batch_writer")
         assert main_mod.app.state.batch_writer.is_running is True
     assert main_mod.app.state.batch_writer.is_running is False
+
+
+def test_correlation_contract_fields_and_project_pending_event() -> None:
+    from app.handlers.link_flap import LinkFlapHandler
+    from app.receiver.consumer import normalize_raw_event
+
+    db = FakeStorageV2Database()
+    conn = FakeConnection(db)
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    event = normalize_raw_event(_make_cisco_raw(source_ip="10.20.30.40", state="Down"))
+    item = map_alert_event_to_storage_v2(event, ingest_source="udp", correlation_scope="live")
+    assert item.event_row is not None
+    assert item.event_row["event_type"] == "interface_state_change"
+    assert item.event_row["attributes"]["interface_name"] == "TenGigE0/1/0/4"
+    assert item.event_row["attributes"]["interface_state"] == "DOWN"
+    assert item.event_row["attributes"]["interface_layer"] == "physical"
+    assert item.event_row["source_metadata"]["normalization_schema_version"] == 1
+    assert item.event_row["source_metadata"]["parser_revision"]
+
+    store = TimescaleBatchEventStore()
+    store.persist_batch(conn, [item])
+    stored = dict(next(iter(db.events.values())))
+    assert stored["device_id"] is not None
+    stored["id"] = UUID(str(stored["id"]))
+    stored["device_id"] = UUID(str(stored["device_id"]))
+    projected = project_pending_event(stored)
+    assert projected.event_type == "interface_state_change"
+    assert projected.device_id is not None
+    assert projected.fields["interface_name"] == "TenGigE0/1/0/4"
+    assert projected.fields["interface_state"] == "DOWN"
+    assert projected.fields["interface_layer"] == LinkFlapHandler().interface_layer
+
+
+def test_app_lifespan_rejects_conflicting_udp_consumer_and_batch_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
+    monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+    monkeypatch.setenv("N42_UDP_PORT", "0")
+    monkeypatch.setenv("N42_ENABLE_UDP_CONSUMER", "true")
+    monkeypatch.setenv("N42_ENABLE_BATCH_WRITER", "true")
+    monkeypatch.setenv("N42_BATCH_WRITER_SOURCE", "udp")
+    monkeypatch.setenv("N42_DATABASE_DSN", "postgresql://fake:fake@127.0.0.1:5432/n42")
+
+    with pytest.raises(ValueError, match="N42_ENABLE_UDP_CONSUMER"):
+        with TestClient(main_mod.app):
+            pass
+
+
+def test_app_lifespan_udp_receiver_to_batch_writer_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+    import app.workers.batch_insert as bi
+
+    db = FakeStorageV2Database()
+    monkeypatch.setattr(bi, "open_db_connection", lambda _dsn: FakeConnection(db))
+
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
+    monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+    monkeypatch.setenv("N42_UDP_PORT", "0")
+    monkeypatch.setenv("N42_ENABLE_UDP_CONSUMER", "false")
+    monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "false")
+    monkeypatch.setenv("N42_ENABLE_BATCH_WRITER", "true")
+    monkeypatch.setenv("N42_BATCH_WRITER_SOURCE", "udp")
+    monkeypatch.setenv("N42_DATABASE_DSN", "postgresql://fake:fake@127.0.0.1:5432/n42")
+    monkeypatch.setenv("N42_BATCH_SIZE", "2")
+    monkeypatch.setenv("N42_BATCH_FLUSH_INTERVAL", "0.05")
+
+    msg1 = (
+        b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+        b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+    )
+    msg2 = (
+        b"LC/0/1/CPU0:Nov 13 09:06:45.832 +07: ifmgr[193]: "
+        b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Up"
+    )
+
+    with TestClient(main_mod.app) as client:
+        port = main_mod.app.state.syslog_receiver.bound_port
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(msg1, ("127.0.0.1", port))
+            sock.sendto(msg2, ("127.0.0.1", port))
+
+        deadline = time.monotonic() + 3.0
+        writer = main_mod.app.state.batch_writer
+        while time.monotonic() < deadline and writer.metrics.persisted_total < 2:
+            time.sleep(0.02)
+        assert client.get("/api/health").status_code == 200
+
+    assert len(db.raw_syslogs) == 2
+    assert len(db.events) == 2
+    assert main_mod.app.state.batch_writer.metrics.persisted_total == 2
+
+
+@pytest.mark.asyncio
+async def test_worker_restart_recovers_pending_raw_after_tx1_only_commit() -> None:
+    db = FakeStorageV2Database()
+    # Mô phỏng sự cố: Tx1 đã commit raw_syslogs (pending), Tx2 và các lần thử trước khi restart đều thất bại
+    db.fail_after_commit_call = 1
+
+    queue1: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker1 = BatchInsertWorker(
+        queue=queue1,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=2,
+            flush_interval_seconds=0.05,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        ),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+    await queue1.put(_make_cisco_raw(source_ip="10.1.1.1", state="Down"))
+    await queue1.put(_make_cisco_raw(source_ip="10.1.1.2", state="Up"))
+    await worker1.start()
+    await asyncio.sleep(0.15)
+    await worker1.stop()
+
+    assert len(db.raw_syslogs) == 2
+    assert len(db.events) == 0
+    assert all(r["parse_status"] == "pending" for r in db.raw_syslogs.values())
+
+    # Khởi động worker mới (restart) với DB đã phục hồi
+    db.fail_after_commit_call = None
+    queue2: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker2 = BatchInsertWorker(
+        queue=queue2,
+        config=BatchWriterConfig(dsn="postgresql://fake", batch_size=2, flush_interval_seconds=0.05),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+    await worker2.start()
+    for _ in range(40):
+        if worker2.metrics.recovered_pending_total >= 2:
+            break
+        await asyncio.sleep(0.02)
+    report = await worker2.stop()
+
+    assert report.unpersisted_count == 0
+    assert worker2.metrics.recovered_pending_total == 2
+    assert worker2.metrics.persisted_total == 2
+    assert len(db.events) == 2
+    assert all(r["parse_status"] in ("success", "partial") for r in db.raw_syslogs.values())
+
+
+@pytest.mark.asyncio
+async def test_queue_full_backpressure_when_db_down_with_bounded_buffer() -> None:
+    def failing_factory(_dsn: str) -> Any:
+        raise ConnectionError("DB is down")
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=3)
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://down",
+            batch_size=2,
+            flush_interval_seconds=0.05,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+            max_buffer_size=2,
+        ),
+        connection_factory=failing_factory,
+    )
+    await queue.put(_make_cisco_raw(source_ip="192.0.2.1"))
+    await queue.put(_make_cisco_raw(source_ip="192.0.2.2"))
+    await worker.start()
+    await asyncio.sleep(0.12)
+
+    # Bộ đệm RAM đã chạm ngưỡng max_buffer_size=2, worker ngừng rút queue nên queue đầy ở 3
+    for idx in range(3):
+        queue.put_nowait(_make_cisco_raw(source_ip=f"192.0.2.{10 + idx}"))
+    assert queue.full() is True
+    with pytest.raises(asyncio.QueueFull):
+        queue.put_nowait(_make_cisco_raw(source_ip="192.0.2.99"))
+
+    report = await worker.stop()
+    assert worker.metrics.persisted_total == 0
+    assert report.unpersisted_count == 2
+    assert queue.qsize() == 3
