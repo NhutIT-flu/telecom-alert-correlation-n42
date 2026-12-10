@@ -23,6 +23,7 @@ from app.receiver.server import (
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
 )
+from app.workers.batch_insert import BatchInsertWorker, BatchWriterConfig
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,22 @@ def _parse_int_env(
         raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
     if max_value is not None and value > max_value:
         raise ValueError(f"{name} phải <= {max_value}, nhận được: {value}")
+    return value
+
+
+def _parse_float_env(name: str, default: float, *, min_value: float, allow_equal: bool = True) -> float:
+    """Đọc cấu hình số thực từ biến môi trường và kiểm tra miền hợp lệ."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if allow_equal and value < min_value:
+        raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
+    if not allow_equal and value <= min_value:
+        raise ValueError(f"{name} phải > {min_value}, nhận được: {value}")
     return value
 
 
@@ -127,6 +144,31 @@ async def lifespan(application: FastAPI):
         await file_tailer.start()
         application.state.file_tailer = file_tailer
 
+    # Tích hợp BatchInsertWorker vào vòng đời ứng dụng (N42-31)
+    batch_writer: Optional[BatchInsertWorker] = None
+    enable_batch_writer = os.getenv("N42_ENABLE_BATCH_WRITER", "false").lower() in ("true", "1", "yes")
+    if enable_batch_writer:
+        batch_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL") or ""
+        if not batch_dsn.strip():
+            raise ValueError("N42_ENABLE_BATCH_WRITER=true yêu cầu N42_DATABASE_DSN hoặc DATABASE_URL")
+        batch_source = os.getenv("N42_BATCH_WRITER_SOURCE", "udp" if receiver is not None else "ingest").lower()
+        target_queue = receiver.queue if (batch_source == "udp" and receiver is not None) else ingest_queue
+        batch_config = BatchWriterConfig(
+            dsn=batch_dsn,
+            batch_size=_parse_int_env("N42_BATCH_SIZE", 100, min_value=1),
+            flush_interval_seconds=_parse_float_env("N42_BATCH_FLUSH_INTERVAL", 1.0, min_value=0.0, allow_equal=False),
+            max_retries=_parse_int_env("N42_BATCH_MAX_RETRIES", 3, min_value=0),
+            retry_backoff_seconds=_parse_float_env("N42_BATCH_RETRY_BACKOFF", 0.5, min_value=0.0, allow_equal=True),
+            correlation_scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
+        )
+        batch_writer = BatchInsertWorker(
+            queue=target_queue,
+            config=batch_config,
+            source_timezone=parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE")),
+        )
+        await batch_writer.start()
+        application.state.batch_writer = batch_writer
+
     try:
         yield
     finally:
@@ -136,6 +178,8 @@ async def lifespan(application: FastAPI):
             await udp_consumer.stop()
         if receiver and receiver.is_running:
             await receiver.stop()
+        if batch_writer is not None:
+            await batch_writer.stop()
 
 
 def create_app() -> FastAPI:
