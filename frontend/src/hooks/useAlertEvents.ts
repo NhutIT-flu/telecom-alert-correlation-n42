@@ -82,6 +82,7 @@ export function useAlertEvents(
 
   const requestIdRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lockedCriteriaRef = useRef<FilterCriteria>(appliedCriteria);
 
   useEffect(() => {
     abortControllerRef.current?.abort();
@@ -89,6 +90,21 @@ export function useAlertEvents(
     abortControllerRef.current = controller;
 
     const currentId = ++requestIdRef.current;
+
+    // Chốt khoảng thời gian (startTime/endTime) ở trang đầu để các trang sau dùng cursor không bị lệch thời gian
+    if (currentCursor === null) {
+      if (!appliedCriteria.startTime || !appliedCriteria.endTime) {
+        const now = new Date();
+        const defaultStart = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+        lockedCriteriaRef.current = {
+          ...appliedCriteria,
+          startTime: appliedCriteria.startTime || defaultStart,
+          endTime: appliedCriteria.endTime || now.toISOString(),
+        };
+      } else {
+        lockedCriteriaRef.current = appliedCriteria;
+      }
+    }
 
     const runQuery = async () => {
       try {
@@ -109,7 +125,7 @@ export function useAlertEvents(
         }
 
         const result = await alertService.queryEvents({
-          criteria: appliedCriteria,
+          criteria: lockedCriteriaRef.current,
           limit: pageSize,
           cursor: currentCursor,
           signal: controller.signal,
@@ -150,6 +166,7 @@ export function useAlertEvents(
     setAppliedCriteria(filterCriteria);
     setCurrentCursor(null);
     setCursorStack([]);
+    setReloadNonce((n) => n + 1);
   }, [filterCriteria]);
 
   const resetFilters = useCallback(() => {
@@ -159,6 +176,7 @@ export function useAlertEvents(
     setAppliedCriteria(DEFAULT_FILTER_CRITERIA);
     setCurrentCursor(null);
     setCursorStack([]);
+    setReloadNonce((n) => n + 1);
   }, []);
 
   const setPageSize = useCallback((size: number) => {
@@ -168,6 +186,7 @@ export function useAlertEvents(
     setPageSizeState(size);
     setCurrentCursor(null);
     setCursorStack([]);
+    setReloadNonce((n) => n + 1);
   }, [loading]);
 
   const goToNextPage = useCallback(() => {
@@ -193,6 +212,7 @@ export function useAlertEvents(
     setSourceModeState(mode);
     setCurrentCursor(null);
     setCursorStack([]);
+    setReloadNonce((n) => n + 1);
   }, []);
 
   const retry = useCallback(() => {
