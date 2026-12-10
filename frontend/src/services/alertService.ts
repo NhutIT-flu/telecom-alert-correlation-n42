@@ -264,7 +264,7 @@ export const alertService = {
       }
 
       return {
-        items: collected.slice(0, limit),
+        items: collected,
         nextCursor: hasMore ? pageCursor : null,
         hasMore,
         totalMatched: null,
