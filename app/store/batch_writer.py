@@ -1,0 +1,407 @@
+"""Ghi cảnh báo theo lô vào TimescaleDB Storage v2 (raw-first) cho ticket N42-31.
+
+Căn cứ:
+- docker/migrations/20261201_n42_storage_v2_fresh.sql
+- docs/N42_STORAGE_V2.md
+- app/models/alert_event.py
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from uuid import UUID, uuid4
+
+import psycopg2
+from psycopg2.extras import execute_values
+
+from app.models.alert_event import AlertEvent
+from app.schemas.event_contract import SEVERITY_LABELS
+
+VALID_INGEST_SOURCES = frozenset({"udp", "api", "file"})
+FINALIZED_RAW_STATUSES = frozenset({"success", "partial", "failed", "reused"})
+
+_EXTRA_ATTRIBUTE_FIELDS: Tuple[str, ...] = (
+    "interface",
+    "state",
+    "card_location",
+    "vendor_severity",
+    "normalized_severity",
+    "severity_source",
+    "severity_conflict",
+    "timestamp_origin",
+    "if_admin_status",
+    "if_index",
+    "duplicate_ip",
+    "mac_address",
+)
+
+
+@dataclass(frozen=True)
+class StorageV2BatchItem:
+    """Một bản ghi chuẩn bị ghi theo lô vào Storage v2 (raw_syslogs + events)."""
+
+    raw_id: UUID
+    event_id: Optional[UUID]
+    received_at: datetime
+    raw_row: Dict[str, Any]
+    event_row: Optional[Dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class BatchPersistResult:
+    """Kết quả ghi lô và đối soát ID sau khi transaction đã commit."""
+
+    persisted_locators: Tuple[Tuple[UUID, datetime, UUID], ...]
+    failed_raw_ids: Tuple[UUID, ...]
+    newly_committed_events: int
+    newly_committed_fallbacks: int
+    reconciled_duplicates: int
+
+    @property
+    def total_accounted(self) -> int:
+        return self.newly_committed_events + self.newly_committed_fallbacks + self.reconciled_duplicates
+
+
+def _resolve_time_status(event: AlertEvent) -> str:
+    """Ánh xạ trạng thái thời gian sang miền giá trị Storage v2 (parsed/inferred/unknown)."""
+    timestamp_origin = getattr(event, "timestamp_origin", None)
+    if timestamp_origin == "PARSED" and not event.timestamp_inferred:
+        return "parsed"
+    if event.event_timestamp is not None:
+        return "inferred"
+    return "unknown"
+
+
+def _resolve_normalization_status(event: AlertEvent) -> Optional[str]:
+    """Ánh xạ parse_status sang normalization_status Storage v2 hoặc None nếu fallback."""
+    if event.parse_status == "parsed":
+        return "success"
+    if event.parse_status == "partial":
+        return "partial"
+    return None
+
+
+def _build_event_attributes(event: AlertEvent) -> Dict[str, Any]:
+    """Trích xuất các thuộc tính mở rộng của AlertEvent/CiscoAlertEvent/JuniperAlertEvent vào JSONB."""
+    severity_label = SEVERITY_LABELS.get(event.severity, "UNKNOWN") if event.severity is not None else "UNKNOWN"
+    attributes: Dict[str, Any] = {
+        "schema_version": event.schema_version,
+        "severity_label": severity_label,
+    }
+    for field_name in _EXTRA_ATTRIBUTE_FIELDS:
+        if hasattr(event, field_name):
+            value = getattr(event, field_name)
+            if value is not None or field_name == "severity_conflict":
+                attributes[field_name] = value
+    return attributes
+
+
+def map_alert_event_to_storage_v2(
+    event: AlertEvent,
+    *,
+    ingest_source: str = "udp",
+    correlation_scope: str = "live",
+    raw_id: Optional[UUID] = None,
+) -> StorageV2BatchItem:
+    """Ánh xạ AlertEvent (và các lớp con) sang cặp bản ghi Storage v2 với raw_id cố định để đối soát retry."""
+    if ingest_source not in VALID_INGEST_SOURCES:
+        raise ValueError(f"ingest_source không hợp lệ cho Storage v2: '{ingest_source}'")
+
+    assigned_raw_id = raw_id or uuid4()
+    norm_status = _resolve_normalization_status(event)
+    source_metadata = {"source_ip": event.source_ip, "ingest_source": ingest_source}
+
+    if norm_status is None:
+        raw_error = (event.parse_error or "").strip() or "fallback"
+        raw_row: Dict[str, Any] = {
+            "raw_id": str(assigned_raw_id),
+            "raw_payload": event.raw_payload,
+            "received_at": event.received_at,
+            "ingest_source": ingest_source,
+            "correlation_scope": correlation_scope,
+            "source_metadata": source_metadata,
+            "processing_metadata": {},
+            "parse_status": "failed",
+            "parse_error": raw_error,
+        }
+        return StorageV2BatchItem(
+            raw_id=assigned_raw_id,
+            event_id=None,
+            received_at=event.received_at,
+            raw_row=raw_row,
+            event_row=None,
+        )
+
+    raw_row = {
+        "raw_id": str(assigned_raw_id),
+        "raw_payload": event.raw_payload,
+        "received_at": event.received_at,
+        "ingest_source": ingest_source,
+        "correlation_scope": correlation_scope,
+        "source_metadata": source_metadata,
+        "processing_metadata": {},
+        "parse_status": norm_status,
+        "parse_error": event.parse_error,
+    }
+    event_row: Dict[str, Any] = {
+        "id": str(event.id),
+        "received_at": event.received_at,
+        "creator_raw_id": str(assigned_raw_id),
+        "event_time": event.event_timestamp,
+        "time_status": _resolve_time_status(event),
+        "event_type": f"{event.vendor}.{event.category}",
+        "correlation_scope": correlation_scope,
+        "normalization_status": norm_status,
+        "correlation_status": "pending",
+        "attributes": _build_event_attributes(event),
+        "source_metadata": source_metadata,
+        "correlation_details": {},
+        "source_ip": event.source_ip,
+        "hostname": event.hostname,
+        "facility": event.facility,
+        "severity": event.severity,
+        "vendor": event.vendor,
+        "program": event.program,
+        "mnemonic": event.mnemonic,
+        "category": event.category,
+        "message": event.message,
+    }
+    return StorageV2BatchItem(
+        raw_id=assigned_raw_id,
+        event_id=event.id,
+        received_at=event.received_at,
+        raw_row=raw_row,
+        event_row=event_row,
+    )
+
+
+def open_db_connection(dsn: str) -> Any:
+    """Mở kết nối PostgreSQL/TimescaleDB đồng bộ với autocommit=False."""
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = False
+    return conn
+
+
+def close_db_connection_quietly(conn: Optional[Any]) -> None:
+    """Đóng kết nối DB an toàn khi dọn dẹp hoặc reset sau lỗi."""
+    if conn is None:
+        return
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+class TimescaleBatchEventStore:
+    """Ghi theo lô raw-first xuống Storage v2 với đối soát ID chống trùng khi retry."""
+
+    def persist_batch(self, conn: Any, items: Sequence[StorageV2BatchItem]) -> BatchPersistResult:
+        """Ghi một lô StorageV2BatchItem theo 2 giao dịch raw-first và đối soát trạng thái khi retry.
+
+        - Giao dịch 1: Ghi biên nhận `raw_syslogs` (ON CONFLICT (raw_id) DO NOTHING) rồi commit.
+        - Giao dịch 2: Khóa các hàng `raw_syslogs` theo `raw_id`, chỉ chèn `events` và cập nhật
+          những hàng còn `parse_status='pending'`, bỏ qua hàng đã hoàn tất từ lần commit trước
+          (xử lý trường hợp commit không rõ kết quả).
+        """
+        if not items:
+            return BatchPersistResult(
+                persisted_locators=(),
+                failed_raw_ids=(),
+                newly_committed_events=0,
+                newly_committed_fallbacks=0,
+                reconciled_duplicates=0,
+            )
+
+        if getattr(conn, "autocommit", False):
+            conn.autocommit = False
+
+        # Giao dịch 1: Đảm bảo toàn bộ raw_syslogs trong lô được lưu trước (idempotent theo raw_id)
+        raw_values = [
+            (
+                item.raw_row["raw_id"],
+                item.raw_row["raw_payload"],
+                item.raw_row["received_at"],
+                item.raw_row["ingest_source"],
+                item.raw_row["correlation_scope"],
+                json.dumps(item.raw_row["source_metadata"]),
+                json.dumps(item.raw_row["processing_metadata"]),
+                "pending",
+            )
+            for item in items
+        ]
+        try:
+            with conn.cursor() as cur:
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO public.raw_syslogs (
+                        raw_id, raw_payload, received_at, ingest_source,
+                        correlation_scope, source_metadata, processing_metadata, parse_status
+                    )
+                    VALUES %s
+                    ON CONFLICT (raw_id) DO NOTHING;
+                    """,
+                    raw_values,
+                    template="(%s::uuid, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)",
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+        # Giao dịch 2: Đối soát trạng thái hiện tại, ghi events cho bản ghi còn pending và cập nhật raw_syslogs
+        raw_ids_str = [str(item.raw_id) for item in items]
+        persisted_locators: List[Tuple[UUID, datetime, UUID]] = []
+        failed_raw_ids: List[UUID] = []
+        newly_committed_events = 0
+        newly_committed_fallbacks = 0
+        reconciled_duplicates = 0
+
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT raw_id::text, parse_status, event_id::text, event_received_at
+                    FROM public.raw_syslogs
+                    WHERE raw_id = ANY(%s::uuid[])
+                    FOR UPDATE;
+                    """,
+                    (raw_ids_str,),
+                )
+                existing_rows = {row[0]: (row[1], row[2], row[3]) for row in cur.fetchall()}
+
+                pending_event_items: List[StorageV2BatchItem] = []
+                pending_fallback_items: List[StorageV2BatchItem] = []
+
+                for item in items:
+                    key = str(item.raw_id)
+                    state = existing_rows.get(key)
+                    if state is None:
+                        raise RuntimeError(f"Thiếu biên nhận raw_syslogs cho raw_id={key} sau giao dịch 1")
+                    status, existing_event_id, existing_received_at = state
+                    if status in FINALIZED_RAW_STATUSES:
+                        reconciled_duplicates += 1
+                        if existing_event_id is not None and existing_received_at is not None:
+                            persisted_locators.append((UUID(str(existing_event_id)), existing_received_at, item.raw_id))
+                        elif status == "failed":
+                            failed_raw_ids.append(item.raw_id)
+                        continue
+
+                    if item.event_row is not None:
+                        pending_event_items.append(item)
+                    else:
+                        pending_fallback_items.append(item)
+
+                if pending_event_items:
+                    event_values = [
+                        (
+                            it.event_row["id"],
+                            it.event_row["received_at"],
+                            it.event_row["creator_raw_id"],
+                            it.event_row["event_time"],
+                            it.event_row["time_status"],
+                            it.event_row["event_type"],
+                            it.event_row["correlation_scope"],
+                            it.event_row["normalization_status"],
+                            it.event_row["correlation_status"],
+                            json.dumps(it.event_row["attributes"]),
+                            json.dumps(it.event_row["source_metadata"]),
+                            json.dumps(it.event_row["correlation_details"]),
+                            it.event_row["source_ip"],
+                            it.event_row["hostname"],
+                            it.event_row["facility"],
+                            it.event_row["severity"],
+                            it.event_row["vendor"],
+                            it.event_row["program"],
+                            it.event_row["mnemonic"],
+                            it.event_row["category"],
+                            it.event_row["message"],
+                        )
+                        for it in pending_event_items
+                        if it.event_row is not None
+                    ]
+                    execute_values(
+                        cur,
+                        """
+                        INSERT INTO public.events (
+                            id, received_at, creator_raw_id, event_time, time_status,
+                            event_type, correlation_scope, normalization_status, correlation_status,
+                            attributes, source_metadata, correlation_details,
+                            source_ip, hostname, facility, severity,
+                            vendor, program, mnemonic, category, message
+                        )
+                        VALUES %s;
+                        """,
+                        event_values,
+                        template=(
+                            "(%s::uuid, %s, %s::uuid, %s, %s, "
+                            "%s, %s, %s, %s, "
+                            "%s::jsonb, %s::jsonb, %s::jsonb, "
+                            "%s, %s, %s, %s, "
+                            "%s, %s, %s, %s, %s)"
+                        ),
+                    )
+
+                    raw_link_values = [
+                        (
+                            str(it.raw_id),
+                            it.raw_row["parse_status"],
+                            it.event_row["id"],
+                            it.event_row["received_at"],
+                        )
+                        for it in pending_event_items
+                        if it.event_row is not None
+                    ]
+                    execute_values(
+                        cur,
+                        """
+                        UPDATE public.raw_syslogs AS r
+                        SET parse_status = v.parse_status,
+                            event_id = v.event_id,
+                            event_received_at = v.event_received_at
+                        FROM (VALUES %s) AS v(raw_id, parse_status, event_id, event_received_at)
+                        WHERE r.raw_id = v.raw_id
+                          AND r.parse_status = 'pending';
+                        """,
+                        raw_link_values,
+                        template="(%s::uuid, %s, %s::uuid, %s)",
+                    )
+                    newly_committed_events = len(pending_event_items)
+                    for it in pending_event_items:
+                        if it.event_id is not None:
+                            persisted_locators.append((it.event_id, it.received_at, it.raw_id))
+
+                if pending_fallback_items:
+                    fallback_values = [(str(it.raw_id), it.raw_row["parse_error"]) for it in pending_fallback_items]
+                    execute_values(
+                        cur,
+                        """
+                        UPDATE public.raw_syslogs AS r
+                        SET parse_status = 'failed',
+                            parse_error = v.parse_error
+                        FROM (VALUES %s) AS v(raw_id, parse_error)
+                        WHERE r.raw_id = v.raw_id
+                          AND r.parse_status = 'pending';
+                        """,
+                        fallback_values,
+                        template="(%s::uuid, %s)",
+                    )
+                    newly_committed_fallbacks = len(pending_fallback_items)
+                    for it in pending_fallback_items:
+                        failed_raw_ids.append(it.raw_id)
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+        return BatchPersistResult(
+            persisted_locators=tuple(persisted_locators),
+            failed_raw_ids=tuple(failed_raw_ids),
+            newly_committed_events=newly_committed_events,
+            newly_committed_fallbacks=newly_committed_fallbacks,
+            reconciled_duplicates=reconciled_duplicates,
+        )
