@@ -522,53 +522,19 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 
 ### 6.4 Cấu hình luật — BE3 (TC-RUL)
 
-#### TC-RUL-001: Thẩm định cú pháp YAML 1.2 hợp lệ qua Pydantic (FR-15)
-- **Mã Jira:** `N42-17` (design), `N42-38` (implementation) | **Ưu tiên:** P1 (CRITICAL)
-- **Trạng thái:** `BLOCKED` — schema, số rule baseline và lệnh CLI chưa được implementation/contract xác nhận.
-- **Dữ liệu đầu vào:** File `rules.yaml` hợp lệ theo schema được phê duyệt (fixture hiện là ví dụ thiết kế).
-- **Lệnh thực thi:** Chốt sau khi CLI/API validator được triển khai.
-- **Kết quả mong đợi:**
-  - Validation thành công; số rule và response theo schema/hợp đồng đã duyệt.
+Phạm vi N42-38 chốt ngày 10/12/2026: DB là nguồn cấu hình duy nhất; SQL chỉ seed khi khởi tạo DB mới. API chỉ đọc. Các ca bên dưới thay đặc tả YAML/reload API lịch sử, không kế thừa kết quả PASS từ ca cũ. Đây là expected; actual xem bằng chứng N42-38.
 
-**TC-RUL-002–007:** Đặc tả target, hiện `BLOCKED` cho tới khi validator, rule schema và reload API được xác nhận. Không phụ thuộc vào nội dung/chuỗi exception cụ thể của Pydantic phiên bản chưa chốt.
+| Ca | Input và thao tác | Expected | Test nguồn |
+|---|---|---|---|
+| TC-RUL-001 | Bootstrap DB mới bằng SQL; chạy lại seed cùng revision; restart DB | Một revision LinkFlap 5 chuyển/60s, physical, quiet 60s; không ghi đè id/activation hoặc bật lại revision đã tắt | tests/test_n42_38_reload.py |
+| TC-RUL-002 | Seed cùng key/version khác nội dung hoặc handler không được đăng ký | Từ chối rõ, rollback toàn bộ; không đổi registry/history/mapping cũ | tests/test_n42_38_reload.py; tests/test_rule_registry.py |
+| TC-RUL-003 | definition.parameters.min_transitions bằng 0, bool hoặc vượt giới hạn | Validation lỗi, không áp dụng candidate | tests/test_rule_registry.py |
+| TC-RUL-004 | window_seconds/quiet_seconds bằng 0 hoặc vượt giới hạn | Validation lỗi, giữ snapshot hợp lệ | tests/test_rule_registry.py |
+| TC-RUL-005 | Sai kiểu, field lạ, grouping/subscription/recovery không hỗ trợ | Từ chối definition; không áp dụng một phần; không phụ thuộc chuỗi exception Pydantic | tests/test_rule_registry.py |
+| TC-RUL-006 | Commit revision mới khi worker đang chạy và khi có receipt cũ; restart trước/sau commit | Batch cũ giữ snapshot; batch mới nhận revision mới; alert chưa closed giữ owner; không nhân đôi kết quả | tests/test_n42_38_reload.py; tests/test_worker_retry.py; tests/test_revision_owner.py |
+| TC-RUL-007 | Candidate sai schema/layer; mất DB hoặc thiếu revision bắt buộc; sửa activation đã công bố | Candidate lỗi giữ trạng thái cũ; thiếu nguồn/revision bắt buộc dừng an toàn; DB cấm thay activation; không báo reload thành công | tests/test_n42_38_reload.py; tests/test_rule_registry.py |
 
-#### TC-RUL-002: Bắt lỗi khi trộn ký tự Tab (`\t`) trong YAML (IEC-RUL-01)
-- **Mã Jira:** `N42-17` (design), `N42-38` (implementation) | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu đầu vào:** File `rules_bad_tab.yaml` dùng ký tự Tab để thụt dòng.
-- **Kết quả mong đợi:**
-  - Trình nạp ném `yaml.scanner.ScannerError: found character '\t' that cannot start any token`.
-
-#### TC-RUL-003: Bắt lỗi Threshold = 0 (BVA-07 Just Below)
-- **Mã Jira:** `N42-17` (design), `N42-38` (implementation) | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu đầu vào:** Luật có cấu hình `threshold: 0`.
-- **Kết quả mong đợi:**
-  - Pydantic ném lỗi: `ValidationError: threshold must be >= 1`.
-
-#### TC-RUL-004: Bắt lỗi Window Seconds = 0 (BVA-08 Just Below)
-- **Mã Jira:** `N42-17` (design), `N42-38` (implementation) | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu đầu vào:** `window_seconds: 0`.
-- **Kết quả mong đợi:**
-  - Pydantic ném lỗi: `ValidationError: window_seconds must be >= 1`.
-
-#### TC-RUL-005: Bắt lỗi Threshold có kiểu dữ liệu là chuỗi
-- **Mã Jira:** `N42-17` (design), `N42-38` (implementation) | **Ưu tiên:** P2 (HIGH)
-- **Dữ liệu đầu vào:** `threshold: "five"`.
-- **Kết quả mong đợi:**
-  - Pydantic ném lỗi kiểu dữ liệu: `value is not a valid integer`.
-
-#### TC-RUL-006: Hot-reload bộ luật thành công không gián đoạn
-- **Mã Jira:** `N42-38` | **Ưu tiên:** P2 (HIGH)
-- **Các bước thực hiện:**
-  1. Thêm luật mới vào `rules.yaml`.
-  2. Gửi request: `POST /api/v1/rules/reload`.
-- **Kết quả mong đợi:**
-  - HTTP `200 OK`. Bộ luật mới áp dụng tức thì mà không cần restart server.
-
-#### TC-RUL-007: Rollback tự động khi Hot-reload gặp file YAML lỗi
-- **Mã Jira:** `N42-38` | **Ưu tiên:** P1 (CRITICAL)
-- **Các bước thực hiện:** Chỉnh sửa file `rules.yaml` cố tình gây lỗi cú pháp, sau đó bấm Reload.
-- **Kết quả mong đợi:**
-  - Reload thất bại, giữ nguyên bộ luật cũ đang hoạt động. Zero downtime.
+API đọc: `GET /api/v1/rules`, `GET /api/v1/rules/{rule_key}/revisions`, `GET /api/v1/rules/{rule_key}/revisions/{version}`. Kiểm empty, cursor, pagination, 404/422/503 và không có API ghi bằng `tests/test_rule_read_api.py`. enabled phản ánh DB, không xác nhận worker đã áp dụng.
 
 ---
 

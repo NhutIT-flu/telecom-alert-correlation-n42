@@ -1,6 +1,8 @@
 """Storage v2 adapter for one finalized LinkFlap event per transaction."""
 
 import json
+import logging
+import hashlib
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -22,6 +24,7 @@ from app.store.coverage import lock_current_coverage
 
 MAX_CHECKPOINT_OBSERVATIONS = 10_000
 LINK_FLAP_QUIET_SECONDS = 60
+logger = logging.getLogger(__name__)
 
 
 class PostgresCorrelationStore:
@@ -35,6 +38,7 @@ class PostgresCorrelationStore:
         self._owns_lock = False
         self._rule_registry = RuleRegistry(default_registrations())
         self._registry_snapshot: RegistrySnapshot | None = None
+        self._registry_signature = None
         self._rule_ids = {}
 
     def acquire_owner(self) -> None:
@@ -374,17 +378,18 @@ class PostgresCorrelationStore:
             LinkFlapDefinition.model_validate(rule.definition),
         )
 
-    def load_rule_registry(self) -> RegistrySnapshot:
-        """Pin a validated DB snapshot at startup, including checkpoint/receipt owners.
+    def load_rule_registry(self, *, refresh=False) -> RegistrySnapshot:
+        """Stage a consistent DB catalog; only swap after all owner checks pass.
 
-        No live reload or YAML fallback. A controlled configuration switch requires
-        a fresh owner process; existing work receipts must be reconciled separately.
+        Call with refresh at batch boundaries. Durable receipts take precedence
+        over newly enabled revisions, including after process restart.
         """
         self._require_owner()
-        if self._registry_snapshot is not None:
+        if self._registry_snapshot is not None and not refresh:
             return self._registry_snapshot
         with self.connection:
             with self.connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 cursor.execute(
                     """SELECT DISTINCT r.id FROM alerts a JOIN rules r
                        ON r.rule_key=a.rule_key AND r.version=a.rule_version
@@ -418,12 +423,56 @@ class PostgresCorrelationStore:
                 for values in cursor.fetchall():
                     row = dict(zip(columns, values, strict=True))
                     row["id"] = UUID(str(row["id"]))
+                    if receipt is not None:
+                        # Never validate/adopt unrelated newly published configuration
+                        # while replaying an older durable workset.
+                        if row["id"] not in required:
+                            continue
+                        references = receipt.get("registry_snapshot", [])
+                        saved = next((ref for ref in references if ref.get("rule_id") == str(row["id"])), None)
+                        row["enabled"] = saved["enabled"] if saved else False
                     if row["enabled"] or row["activated_at"] is None or row["id"] in required:
                         rows.append(row)
-        snapshot = self._rule_registry.load(rows, scope=self.scope, required_rule_ids=required)
-        self.revision_owner.validate_grouping(snapshot, unclosed)
+        if not required <= {row["id"] for row in rows if row["activated_at"] is not None}:
+            raise RegistryError("required published revisions are missing")
+        signature = hashlib.sha256(
+            json.dumps(
+                [rows, sorted(map(str, required)), sorted(map(str, unclosed))], sort_keys=True, default=str
+            ).encode()
+        ).hexdigest()
+        if signature == self._registry_signature:
+            return self._registry_snapshot
+        # A corrupt mandatory historical revision is a recovery failure, not a
+        # rejectable optional publication. Do not silently substitute RAM for it.
+        self._rule_registry.stage(
+            [dict(row, enabled=False) for row in rows if row["id"] in required],
+            scope=self.scope,
+            required_rule_ids=required,
+        )
+        try:
+            candidate = self._rule_registry.stage(rows, scope=self.scope, required_rule_ids=required)
+            snapshot = candidate.snapshot
+            self.revision_owner.validate_grouping(snapshot, unclosed)
+        except RegistryError as error:
+            if receipt is not None or self._registry_snapshot is None:
+                raise
+            # Required state/owners must still have a usable historical revision.
+            for rule_id in required:
+                self._registry_snapshot.by_id(rule_id)
+            logger.warning("rule reload rejected scope=%s reason=%s; previous snapshot retained", self.scope, error)
+            return self._registry_snapshot
+        before = (
+            {(r.rule_key, r.version, r.enabled) for r in self._registry_snapshot.rules}
+            if self._registry_snapshot
+            else set()
+        )
+        after = {(r.rule_key, r.version, r.enabled) for r in snapshot.rules}
+        self._rule_registry = candidate
         self._rule_ids = {(rule.rule_key, rule.version, rule.handler_revision): rule.rule_id for rule in snapshot.rules}
         self._registry_snapshot = snapshot
+        self._registry_signature = signature
+        if before != after:
+            logger.info("rule registry applied scope=%s before=%s after=%s", self.scope, sorted(before), sorted(after))
         return snapshot
 
     def lookup_rule_owners(self, event: NormalizedEvent, snapshot: RegistrySnapshot) -> dict[str, UUID]:

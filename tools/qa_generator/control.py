@@ -363,7 +363,10 @@ class ControlJobs:
                         record["status"] = "restore_required" if record["touched"] else "failed"
                         record["phase"] = "Backend bị gián đoạn; cần kiểm tra thiết bị"
                 records.append(record)
-        return sorted(records, key=lambda r: r["started_at"], reverse=True)[:limit]
+        # The latest run in this process is known independently of wall-clock
+        # adjustments or equal timestamp precision. Callers (including cancel)
+        # must not mistake an older completed run for the current one.
+        return sorted(records, key=lambda r: (r["run_id"] == self.active_run_id, r["started_at"]), reverse=True)[:limit]
 
     def catalog(self, connection_id=None):
         syslog_tag = None

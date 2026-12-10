@@ -6,6 +6,7 @@ from typing import Literal, Optional, cast
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
+from app.api.rules import router as rules_router
 from app.api.ingest import ingest_queue, router as ingest_router
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
@@ -146,3 +147,4 @@ app = FastAPI(
 
 app.include_router(health_router, prefix="/api", tags=["Health"])
 app.include_router(ingest_router, prefix="/api")
+app.include_router(rules_router, prefix="/api")

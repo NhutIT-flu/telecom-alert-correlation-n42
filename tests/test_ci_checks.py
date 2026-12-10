@@ -15,6 +15,24 @@ import sys
 
 
 class CISmokeTests(unittest.TestCase):
+    def test_metadata_preserves_empty_environment_values_for_git_children(self):
+        # Windows patch.dict can leave Python's mapping and the native inherited
+        # environment different for empty values (including GIT_CONFIG_VALUE_n).
+        def git(args, **kwargs):
+            environment = kwargs.get("env")
+            self.assertIsNotNone(environment)
+            self.assertIn("N42_TEST_EMPTY_ENV", environment)
+            self.assertEqual(environment["N42_TEST_EMPTY_ENV"], "")
+            output = "a" * 40 if args[1] == "rev-parse" else ""
+            return subprocess.CompletedProcess(args, 0, output, "")
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict("os.environ", {"N42_TEST_EMPTY_ENV": ""}),
+            patch("tools.ci_checks.subprocess.run", side_effect=git),
+        ):
+            record_metadata(Path(directory))
+
     def test_metadata_records_revision_and_build_without_arbitrary_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             reports = Path(directory)
