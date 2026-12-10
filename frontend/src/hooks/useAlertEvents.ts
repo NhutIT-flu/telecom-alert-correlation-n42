@@ -219,12 +219,24 @@ export function useAlertEvents(
   const setSourceMode = useCallback((mode: DataSourceMode) => {
     setLoading(true);
     setError(null);
-    lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, mode);
+
+    let nextApplied = appliedCriteria;
+    if (mode === 'api') {
+      if (filterCriteria.severity && filterCriteria.severity.length > 1) {
+        setFilterCriteria((prev) => ({ ...prev, severity: [] }));
+      }
+      if (appliedCriteria.severity && appliedCriteria.severity.length > 1) {
+        nextApplied = { ...appliedCriteria, severity: [] };
+        setAppliedCriteria(nextApplied);
+      }
+    }
+
+    lockedCriteriaRef.current = lockTimeWindow(nextApplied, mode);
     setSourceModeState(mode);
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [appliedCriteria, lockTimeWindow]);
+  }, [appliedCriteria, filterCriteria.severity, lockTimeWindow]);
 
   const retry = useCallback(() => {
     // Giữ nguyên bộ lọc và con trỏ hiện hành khi thử lại
