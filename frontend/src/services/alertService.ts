@@ -205,10 +205,10 @@ export const alertService = {
       limit = 50,
       cursor = null,
       signal,
-      forceMock = false,
+      forceMock,
     } = options;
 
-    if (USE_MOCK || forceMock) {
+    if (forceMock ?? USE_MOCK) {
       return queryMockEvents(criteria, limit, cursor);
     }
 

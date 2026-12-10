@@ -82,7 +82,26 @@ export function useAlertEvents(
 
   const requestIdRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const lockedCriteriaRef = useRef<FilterCriteria>(appliedCriteria);
+
+  const lockTimeWindow = useCallback((criteria: FilterCriteria, mode: DataSourceMode): FilterCriteria => {
+    if (mode !== 'api') {
+      return criteria;
+    }
+    if (!criteria.startTime || !criteria.endTime) {
+      const now = new Date();
+      const defaultStart = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+      return {
+        ...criteria,
+        startTime: criteria.startTime || defaultStart,
+        endTime: criteria.endTime || now.toISOString(),
+      };
+    }
+    return criteria;
+  }, []);
+
+  const lockedCriteriaRef = useRef<FilterCriteria>(
+    lockTimeWindow(DEFAULT_FILTER_CRITERIA, initialMode)
+  );
 
   useEffect(() => {
     abortControllerRef.current?.abort();
@@ -90,21 +109,6 @@ export function useAlertEvents(
     abortControllerRef.current = controller;
 
     const currentId = ++requestIdRef.current;
-
-    // Chốt khoảng thời gian (startTime/endTime) ở trang đầu để các trang sau dùng cursor không bị lệch thời gian
-    if (currentCursor === null) {
-      if (!appliedCriteria.startTime || !appliedCriteria.endTime) {
-        const now = new Date();
-        const defaultStart = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-        lockedCriteriaRef.current = {
-          ...appliedCriteria,
-          startTime: appliedCriteria.startTime || defaultStart,
-          endTime: appliedCriteria.endTime || now.toISOString(),
-        };
-      } else {
-        lockedCriteriaRef.current = appliedCriteria;
-      }
-    }
 
     const runQuery = async () => {
       try {
@@ -163,31 +167,34 @@ export function useAlertEvents(
   const applyFilters = useCallback(() => {
     setLoading(true);
     setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(filterCriteria, sourceMode);
     setAppliedCriteria(filterCriteria);
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [filterCriteria]);
+  }, [filterCriteria, lockTimeWindow, sourceMode]);
 
   const resetFilters = useCallback(() => {
     setLoading(true);
     setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(DEFAULT_FILTER_CRITERIA, sourceMode);
     setFilterCriteria(DEFAULT_FILTER_CRITERIA);
     setAppliedCriteria(DEFAULT_FILTER_CRITERIA);
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, []);
+  }, [lockTimeWindow, sourceMode]);
 
   const setPageSize = useCallback((size: number) => {
     if (loading) return;
     setLoading(true);
     setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, sourceMode);
     setPageSizeState(size);
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [loading]);
+  }, [appliedCriteria, loading, lockTimeWindow, sourceMode]);
 
   const goToNextPage = useCallback(() => {
     if (loading || !hasNextPage || !nextCursor) return;
@@ -209,11 +216,12 @@ export function useAlertEvents(
   const setSourceMode = useCallback((mode: DataSourceMode) => {
     setLoading(true);
     setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, mode);
     setSourceModeState(mode);
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, []);
+  }, [appliedCriteria, lockTimeWindow]);
 
   const retry = useCallback(() => {
     // Giữ nguyên bộ lọc và con trỏ hiện hành khi thử lại
