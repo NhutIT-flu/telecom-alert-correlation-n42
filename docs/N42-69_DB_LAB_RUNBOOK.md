@@ -79,28 +79,32 @@ docker exec n42-db psql -U n42 -d n42 -c "\dt" -c "\du"
 ```
 
 1. **Trường hợp volume đã dùng Storage v2 (đủ 9 bảng) nhưng thiếu role `n42_app`:**
-   Cấp bổ sung role ứng dụng quyền tối thiểu bằng script `docker/init-app-role.sh` (chuyển file bằng `docker cp` để chạy tương thích trên Windows PowerShell, đọc `N42_APP_USER` / `N42_APP_PASSWORD` từ môi trường container):
+   Script khởi tạo đã được mount sẵn trong container tại `/docker-entrypoint-initdb.d/30-init-app-role.sh`, nên có thể gọi trực tiếp từ PowerShell:
    ```powershell
-   docker cp docker/init-app-role.sh n42-db:/tmp/init-app-role.sh
-   docker compose exec -e POSTGRES_USER=n42 -e POSTGRES_DB=n42 db sh /tmp/init-app-role.sh
-   docker exec n42-db rm -f /tmp/init-app-role.sh
+   docker compose exec -T db sh /docker-entrypoint-initdb.d/30-init-app-role.sh
+   ```
+   Sau đó kiểm tra đăng nhập bằng `n42_app` và đối chiếu một bản ghi sẵn có trên volume:
+   ```powershell
+   docker compose exec -T db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "SELECT current_user, current_database();" -c "SELECT count(*) AS device_rows FROM public.devices;"
    ```
 2. **Trường hợp volume còn dùng schema cũ (3 bảng `alert_events`, `incident_events`, `incidents`):**
-   Storage v2 hiện chỉ có bootstrap cho volume trống. Thực hiện lần lượt theo đúng thứ tự an toàn (không xóa volume trước khi xác nhận backup phục hồi được):
+   Storage v2 hiện chỉ có bootstrap cho volume trống. Thực hiện lần lượt theo đúng thứ tự an toàn (dừng ngay nếu restore lỗi, không xóa volume trước khi xác nhận backup phục hồi được):
    - **Bước 1 — Sao lưu DB cũ ra file nhị phân:**
      ```powershell
      docker exec n42-db pg_dump -U n42 -Fc -f /tmp/backup_n42_old.dump n42
+     if ($LASTEXITCODE -ne 0) { throw "pg_dump failed" }
      docker cp n42-db:/tmp/backup_n42_old.dump ./backup_n42_old.dump
      docker exec n42-db rm -f /tmp/backup_n42_old.dump
      ```
-   - **Bước 2 — Khôi phục thử vào DB tạm và đối soát trước khi xóa volume:**
+   - **Bước 2 — Khôi phục thử vào DB tạm và đối soát theo schema gốc trước khi xóa volume:**
      ```powershell
      docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS n42_old_verify_tmp;" -c "CREATE DATABASE n42_old_verify_tmp OWNER n42;"
      docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;" -c "SELECT timescaledb_pre_restore();"
      docker cp ./backup_n42_old.dump n42-db:/tmp/backup_n42_old.dump
-     docker exec n42-db pg_restore -U n42 -d n42_old_verify_tmp --no-owner /tmp/backup_n42_old.dump
+     docker exec n42-db pg_restore --exit-on-error -U n42 -d n42_old_verify_tmp --no-owner /tmp/backup_n42_old.dump
+     if ($LASTEXITCODE -ne 0) { throw "pg_restore failed with exit code $LASTEXITCODE" }
      docker exec n42-db rm -f /tmp/backup_n42_old.dump
-     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();" -c "\dt" -c "SELECT count(*) AS old_alert_events FROM public.alert_events;"
+     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();" -c "\dt" -c "SELECT count(*) AS old_alert_events FROM public.alert_events;" -c "SELECT id, hostname FROM public.alert_events LIMIT 1;"
      docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE n42_old_verify_tmp;"
      ```
    - **Bước 3 — Chỉ sau khi Bước 2 restore & đối soát thành công**, giữ nguyên `./backup_n42_old.dump` trên host rồi mới xóa volume cũ và dựng lại volume mới theo **Mục 3.1**:
@@ -200,19 +204,21 @@ python -c "import os, psycopg2; conn = psycopg2.connect(os.environ['DATABASE_URL
 ```powershell
 # 1. Sao lưu DB n42 ra file nhị phân và copy ra host
 docker exec n42-db pg_dump -U n42 -Fc -f /tmp/backup_n42.dump n42
+if ($LASTEXITCODE -ne 0) { throw "pg_dump failed" }
 docker cp n42-db:/tmp/backup_n42.dump ./backup_n42.dump
 docker exec n42-db rm -f /tmp/backup_n42.dump
 
-# 2. Khôi phục vào DB tạm/mới (TimescaleDB pre/post restore)
+# 2. Khôi phục vào DB tạm/mới (TimescaleDB pre/post restore, dừng ngay nếu lỗi)
 docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS n42_restore_tmp;" -c "CREATE DATABASE n42_restore_tmp OWNER n42;"
 docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;" -c "SELECT timescaledb_pre_restore();"
 docker cp ./backup_n42.dump n42-db:/tmp/backup_n42.dump
-docker exec n42-db pg_restore -U n42 -d n42_restore_tmp --no-owner /tmp/backup_n42.dump
+docker exec n42-db pg_restore --exit-on-error -U n42 -d n42_restore_tmp --no-owner /tmp/backup_n42.dump
+if ($LASTEXITCODE -ne 0) { throw "pg_restore failed with exit code $LASTEXITCODE" }
 docker exec n42-db rm -f /tmp/backup_n42.dump
 docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
 
-# 3. Đối soát hypertable, số dòng và bản ghi mẫu sau restore
-docker exec n42-db psql -U n42 -d n42_restore_tmp -c "SELECT hypertable_name, num_dimensions FROM timescaledb_information.hypertables;" -c "SELECT count(*) AS device_rows FROM public.devices;"
+# 3. Đối soát hypertable, số dòng và bản ghi mẫu sau restore (Storage v2)
+docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "SELECT hypertable_name, num_dimensions FROM timescaledb_information.hypertables;" -c "SELECT count(*) AS device_rows FROM public.devices;" -c "SELECT id, hostname FROM public.devices LIMIT 1;"
 ```
 
 ### 6.2 Đầu mối & Phụ thuộc còn mở
