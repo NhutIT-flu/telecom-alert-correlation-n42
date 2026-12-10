@@ -33,6 +33,17 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
 }) => {
   const [copied, setCopied] = React.useState<boolean>(false);
 
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !event) {
     return null;
   }
@@ -46,11 +57,17 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   };
 
   return (
-    <aside
-      role="region"
-      aria-label={`Bảng chi tiết sự kiện từ ${event.hostname}`}
-      className="w-full lg:w-[480px] xl:w-[540px] shrink-0 rounded-xl border border-slate-800 bg-slate-900/95 backdrop-blur-md shadow-2xl flex flex-col justify-between self-start sticky top-4 max-h-[calc(100vh-6rem)] overflow-hidden transition-all animate-fadeIn"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 animate-fadeIn"
+      onClick={onClose}
     >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Chi tiết sự kiện từ ${event.hostname}`}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl max-h-[90vh] rounded-xl border border-slate-800 bg-slate-900/95 shadow-2xl flex flex-col overflow-hidden"
+      >
       {/* Header panel */}
       <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
         <div className="space-y-1 overflow-hidden pr-2">
@@ -184,7 +201,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
 
       {/* Footer */}
       <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-500">
-        <span>Nhấn vào sự kiện khác để chuyển nhanh</span>
+        <span>Nhấn Esc hoặc click bên ngoài để đóng</span>
         <button
           type="button"
           onClick={onClose}
@@ -193,6 +210,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
           Đóng
         </button>
       </div>
-    </aside>
+      </div>
+    </div>
   );
 };
