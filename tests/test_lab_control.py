@@ -87,6 +87,20 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(self.finish()["status"], "completed")
         self.assertEqual(self.device.commands, [])
 
+    def test_history_keeps_current_run_first_when_wall_clock_stalls_or_moves_back(self):
+        for latest in ("2026-12-10T08:00:00+00:00", "2026-12-10T07:59:59+00:00"):
+            with self.subTest(latest=latest):
+                with patch("tools.qa_generator.control.now", return_value="2026-12-10T08:00:00+00:00"):
+                    previous = self.start("check")
+                    self.finish()
+                with patch("tools.qa_generator.control.now", return_value=latest):
+                    current = self.start("check")
+                    self.jobs.worker.join(10)
+                    self.assertFalse(self.jobs.worker.is_alive())
+                paths = [self.jobs.root / (run["run_id"] + ".json") for run in (previous, current)]
+                with patch("pathlib.Path.glob", return_value=paths):
+                    self.assertEqual(self.jobs.history()[0]["run_id"], current["run_id"])
+
     def test_connection_timeout_reports_network_failure_without_secrets(self):
         self.jobs.factory = lambda _: (_ for _ in ()).throw(TimeoutError("secret-device-data"))
         self.start("check")

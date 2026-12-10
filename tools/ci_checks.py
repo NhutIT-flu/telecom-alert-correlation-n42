@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_results(results):
     """Fail closed for missing, skipped, cancelled or failed prerequisite jobs."""
-    expected = {"quality", "security", "tests", "smoke"}
+    expected = {"quality", "security", "tests", "smoke", "rule-db"}
     if not isinstance(results, dict) or set(results) != expected:
         raise RuntimeError("Missing or unexpected CI job results")
     lines = []
@@ -36,7 +36,7 @@ def check_results(results):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
             output.write(summary)
     if failed:
-        raise RuntimeError("All four prerequisite jobs must succeed")
+        raise RuntimeError("All prerequisite jobs must succeed")
 
 
 def write_json(path, data):
@@ -45,8 +45,16 @@ def write_json(path, data):
 
 def record_metadata(reports):
     reports.mkdir(parents=True, exist_ok=True)
-    revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=10)
-    worktree = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, timeout=10)
+    # Preserve empty values, such as GIT_CONFIG_VALUE_n, even when Windows'
+    # inherited native environment differs after a temporary environment patch.
+    # This is passed to Git only; arbitrary environment values are never exported.
+    git_environment = os.environ.copy()
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, env=git_environment, capture_output=True, text=True, timeout=10
+    )
+    worktree = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=ROOT, env=git_environment, capture_output=True, text=True, timeout=10
+    )
     write_json(
         reports / "environment.json",
         {

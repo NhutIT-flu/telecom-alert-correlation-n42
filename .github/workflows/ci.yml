@@ -130,10 +130,50 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  rule-db:
+    name: Rule revision DB integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      N42_TEST_DB_DSN: host=127.0.0.1 port=5432 user=postgres dbname=postgres connect_timeout=5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-ci
+      - name: Run rule reload, receipt, restart and owner tests against PostgreSQL
+        run: |
+          python -m pytest tests/test_n42_38_reload.py tests/test_revision_owner.py tests/test_postgres_correlation_integration.py tests/test_worker_retry.py tests/test_worker_restart.py -q --junitxml=reports/rule-db.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("reports/rule-db.xml").getroot()
+          assert not root.findall(".//skipped"), "DB integration tests must run, not skip"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: rule-db-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reports/
+          retention-days: 14
+          if-no-files-found: error
+
   quality-and-security:
     # Preserve existing check name for later branch-protection verification.
     name: Code Quality & Automated Tests
-    needs: [quality, security, tests, smoke]
+    needs: [quality, security, tests, smoke, rule-db]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

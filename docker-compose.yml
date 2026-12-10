@@ -76,6 +76,9 @@ services:
     build: .
     container_name: n42-app
     restart: unless-stopped
+    environment:
+      N42_DATABASE_DSN: ${N42_API_DATABASE_DSN:-}
+      N42_ENABLE_RULE_READ_API: ${N42_ENABLE_RULE_READ_API:-false}
     ports:
       - "8080:8080"      # HTTP REST API & Swagger UI
     depends_on:
