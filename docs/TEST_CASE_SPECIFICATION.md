@@ -376,14 +376,14 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
   - `duplicate_ip`: `"10.10.5.100"`, `interface_name`: `"Vlan100"`, `mac_address`: `"aabb.ccdd.1234"`.
 
 #### TC-PAR-004: Bóc tách mẫu Huawei NE40E POWER_SUPPLY_FAILED
-- **Mã Jira:** `N42-24` | **Ưu tiên:** P1 (CRITICAL)
+- **Truy vết:** KB-02, N42-12 | **Phạm vi:** Tham chiếu lịch sử, hoãn trong đợt Cisco/Juniper.
 - **Dữ liệu đầu vào:**
   ```text
   <131>Nov 06 15:22:00 ne40e-bras-01 %%01DEVM/2/POWER_SUPPLY_FAILED: Power supply module 2 failed
   ```
 - **Kết quả mong đợi:**
-  - `vendor`: `"Huawei"`, `severity`: `"CRITICAL"`, `event_type`: `"POWER_SUPPLY_FAILED"`.
-  - `component`: `"Power supply module 2"`.
+  - Mẫu RFC 3164 giữ nguyên raw, nhận diện vendor Huawei và mnemonic `POWER_SUPPLY_FAILED`. PRI 131 cho facility 16 và severity syslog 3. Mã hãng `/2/` là nguồn mức độ riêng.
+  - Mức nghiệp vụ và trường module có cấu trúc chờ mapping và hợp đồng được duyệt. Xem [hai mẫu tham chiếu KB-02](N42-12_REPLAY.md#kb-02-mất-nguồn).
 
 #### TC-PAR-005: Bóc tách mẫu Huawei S5700 CPU_TEMP_ALARM
 - **Mã Jira:** `N42-24` | **Ưu tiên:** P2 (HIGH)
@@ -484,14 +484,14 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
   - **Event 5: $t = 61s$**
 - **Kết quả mong đợi:**
   - **Không tạo Incident**.
-  - Giải thích: Tại mốc $t = 61s$, cửa sổ trượt $[1s \to 61s]$ chỉ còn chứa 4 sự kiện (Event 1 tại $t=0s$ đã bị loại bỏ vì quá hạn 60s).
+  - Giải thích: Tại mốc $t = 61s$, cửa sổ trượt `(1, 61]` chỉ còn 4 lần chuyển. Lần chuyển ở giây 0 đã ra khỏi cửa sổ.
 
 #### TC-COR-004: Đúng biên 60 giây (BVA-06 On Boundary)
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu kiểm thử:** Bơm 5 event tại các mốc $t = 0s, 15s, 30s, 45s, 60s$ (Event 5 đúng mốc 60.000s).
+- **Dữ liệu kiểm thử:** Fixture `KB01-W60` đặt baseline `UP` ở giây −1, sau đó chuyển trạng thái ở các giây `0, 10, 20, 30, 60`.
 - **Kết quả mong đợi:**
-  - **Tạo Incident thành công** (Quy ước biên thời gian inclusive $\le 60s$).
-  - Fixture `KB01-W60` có một quan sát `UP` làm baseline trước giây 0. `UP → DOWN` tại giây 0 là lần chuyển đầu. Tạo đúng một incident khi lần chuyển thứ 5 đến ở giây 60.
+  - **Không tạo incident tại giây 60.** Cửa sổ `(T−60, T]` loại lần chuyển ở giây 0, chỉ còn 4 lần chuyển.
+  - Biến thể `KB01-W59` còn đủ 5 lần và kỳ vọng tạo một incident. Biến thể `KB01-W61` chỉ còn 4 lần và không đạt ngưỡng.
 
 #### TC-COR-005: Khác cổng mạng (Interface) trên cùng một thiết bị
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
@@ -510,12 +510,11 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
   - **Không tạo Incident nào**.
 
 #### TC-COR-007: Khử trùng lặp (Deduplication) khi bão sự kiện tiếp diễn
-- **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu kiểm thử:** Bơm liên tục 20 event flap trên `sw-01`, `Gi0/1` trong vòng 40 giây.
+- **Mã Jira:** `N42-18` | **Ưu tiên:** P1 (CRITICAL)
+- **Dữ liệu kiểm thử:** Phát 100 sự kiện cùng khóa theo bộ dữ liệu dedup, sau đó gửi lại một sự kiện với cùng `event_id`.
 - **Kết quả mong đợi:**
-  - Chỉ duy nhất **1 bản ghi Incident** được tạo ra (không sinh 4 incident trùng).
-  - Trường `event_count` trong Incident cập nhật tăng dần từ 5 lên 20.
-  - Biến thể `KB01-W60-CONTINUE`: khi incident còn hoạt động, nối các lần chuyển sau giây 60 vào cùng ID. Kiểm tổng số incident vẫn là một ngay cả khi số chuyển trong cửa sổ giảm dưới 5 rồi đạt lại ngưỡng.
+  - Số nhóm và các bộ đếm khớp định nghĩa đã duyệt. Lượt gửi lại cùng ID không tạo thêm bằng chứng trùng.
+  - Các fixture tiếp diễn Link Flap `KB01-N6`, `KB01-N20` và `KB01-W60-CONTINUE` theo dõi riêng tại N42-44. Xem [đặc tả hiện hành](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/3375173) và [hồ sơ N42-12](N42-12_REPLAY.md).
 
 #### TC-COR-008: Phát hiện bão cảnh báo SYN Flood từ Firewall (KB-03)
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)
@@ -532,12 +531,12 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Kết quả mong đợi:**
   - Sinh Incident mức `CRITICAL`: `BGP Neighbor 10.10.0.2 Down (Retries: 3)`.
 
-#### TC-COR-010: Cảnh báo nguồn nguồn hỏng lập tức (Single-hit threshold = 1)
+#### TC-COR-010: Cảnh báo lỗi module nguồn theo luật single-hit
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)
 - **Trạng thái:** `BLOCKED` — chỉ áp dụng khi rule single-hit được xác nhận trong baseline; severity/incident mapping cần owner xác nhận.
 - **Dữ liệu kiểm thử:** 1 bản tin duy nhất `POWER_SUPPLY_FAILED` từ `ne40e-bras-01`.
 - **Kết quả mong đợi:**
-  - Sinh ngay 1 Incident `CRITICAL` mà không cần đợi cửa sổ hay tích lũy số lượng.
+  - Khi luật single-hit được duyệt và bật, tạo sự cố theo phiên bản luật, liên kết event nguồn và kiểm lượt gửi lại cùng ID không nhân đôi sự cố. Mức nghiệp vụ theo mapping đã duyệt; một module lỗi chưa chứng minh cả thiết bị mất điện.
 
 #### TC-COR-011: Hai luật khác nhau cùng kích hoạt trên một thiết bị
 - **Mã Jira:** `N42-44`, `N42-66` | **Ưu tiên:** P2 (HIGH)
@@ -1144,7 +1143,7 @@ def send_flap_event(device: str, interface: str, state: str, timestamp_offset: i
     sock.close()
 
 class TestLinkFlapCorrelation:
-    """TC-COR-001 → TC-COR-007: Kiểm thử Sliding Window & Link Flap Detection."""
+    """Ví dụ hồi quy Link Flap cho N42-44; ca gom trùng TC-COR-007 thuộc N42-18."""
 
     def test_cor_001_exact_threshold_5_events(self):
         """TC-COR-001: Đúng 5 lần flap trong 52s → Tạo Incident."""
@@ -1190,14 +1189,14 @@ class TestLinkFlapCorrelation:
         time.sleep(2)
         # Grouping key (device, interface) phân biệt → mỗi nhóm chỉ có 3 < 5
 
-    def test_cor_007_deduplication_20_events(self):
-        """TC-COR-007: 20 flap liên tục → chỉ 1 Incident duy nhất."""
+    def test_link_flap_continues_after_threshold(self):
+        """N42-44: 20 lần chuyển liên tục khi cảnh báo còn hoạt động → một incident."""
         for i in range(20):
             state = "down" if i % 2 == 0 else "up"
             send_flap_event("sw-test-07", "Gi0/7", state, i * 2)
             time.sleep(0.05)
         time.sleep(2)
-        # Chỉ có 1 incident, event_count = 20
+        # Kiểm một incident còn hoạt động và các lần chuyển được liên kết theo rule.
 ```
 
 ### 7.3 Script kiểm thử Rule Validation (Dành cho BE3 — Nguyễn Duy Minh)

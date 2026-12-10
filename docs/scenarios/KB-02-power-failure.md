@@ -29,7 +29,7 @@ Seed `KB-02-v1`; một bản tin: `<131>2026-11-06T15:01:00+07:00 ne40e-bras-01 
 | --- | --- | --- |
 | `KB02-SCENARIO` | Receiver giữ raw ISO. Parser hiện trả `fallback / unsupported_format` và giữ nguyên raw. | UDP PASS. Kiểm được fallback. Parse nghiệp vụ chờ hỗ trợ ISO hoặc xác nhận định dạng nghiệm thu. |
 | `KB02-RFC3164` | Giữ raw của biến thể, nhận đúng vendor Huawei, mnemonic `POWER_SUPPLY_FAILED`, nội dung lỗi, giờ nguồn và severity syslog `3` từ PRI `131`. | Parser PASS cho mốc hồi quy tạm thời. |
-| Mapping nghiệp vụ | Dự kiến đối chiếu nhãn `CRITICAL` khi có bảng mapping đã duyệt. Severity syslog `3` là một trường riêng. | BLOCKED: chờ mapping Huawei. |
+| Mapping nghiệp vụ | Chưa gán mức nghiệp vụ. PRI cho severity syslog `3`; mã hãng `/2/` là nguồn mức độ riêng. | Hoãn trong đợt Cisco/Juniper; chờ mapping được duyệt khi chạy lại. |
 | Incident single-hit | Nếu rule được duyệt và bật, một bản tin tạo một incident có ID và liên kết đến source event ID. | BLOCKED: chờ quyết định, phiên bản rule và build lab. |
 
 ## Thực hiện và evidence

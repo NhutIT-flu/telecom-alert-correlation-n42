@@ -23,7 +23,8 @@ def test_kb01_xr_fixture_has_expected_per_group_transitions(case_id):
         )
 
     assert len(groups) == (2 if case_id in {"KB01-PORT", "KB01-DEVICE"} else 1)
-    exclusive_counts, inclusive_counts = [], []
+    exclusive_counts = []
+    activation_seconds = []
     for observations in groups.values():
         assert observations == sorted(observations)
         assert observations[0][1] == "UP"
@@ -31,10 +32,22 @@ def test_kb01_xr_fixture_has_expected_per_group_transitions(case_id):
         cutoff = endpoint - timedelta(seconds=60)
         transitions = [at for (_, previous), (at, state) in zip(observations, observations[1:]) if state != previous]
         exclusive_counts.append(sum(at > cutoff for at in transitions))
-        inclusive_counts.append(sum(at >= cutoff for at in transitions))
+        if "incident_expected" in case:
+            first_qualifying = next(
+                (
+                    at
+                    for at in transitions
+                    if sum(at - timedelta(seconds=60) < event <= at for event in transitions) >= 5
+                ),
+                None,
+            )
+            if first_qualifying is not None:
+                activation_seconds.append(int((first_qualifying - transitions[0]).total_seconds()))
     expected = case["expected_transitions_at_last_event"]
     assert max(exclusive_counts) == expected["exclusive_start"]
-    assert max(inclusive_counts) == expected["inclusive_start"]
+    if "incident_expected" in case:
+        activation = case["incident_expected"]["create_at_second"]
+        assert activation_seconds == ([] if activation is None else [activation])
 
 
 def test_kb02_scenario_input_is_preserved_when_rfc3164_parser_cannot_parse_it():
@@ -53,13 +66,13 @@ def test_link_flap_continuation_fixture_reaches_threshold_again_after_it_drops_b
     first_transition = transition_times[0]
     counts = {
         int((at - first_transition).total_seconds()): sum(
-            timedelta(0) <= at - previous <= timedelta(seconds=60) for previous in transition_times
+            timedelta(0) <= at - previous < timedelta(seconds=60) for previous in transition_times
         )
         for at in transition_times
     }
     expected = case["incident_expected"]
-    assert min(t for t, count in counts.items() if count >= 5) == expected["create_at_second"] == 60
-    assert [t for t in counts if t > 60] == expected["append_transition_seconds"]
+    assert min(t for t, count in counts.items() if count >= 5) == expected["create_at_second"] == 59
+    assert [t for t in counts if t > expected["create_at_second"]] == expected["append_transition_seconds"]
     assert counts[85] == 3
     assert counts[100] == 5
 

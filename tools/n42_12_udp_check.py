@@ -75,6 +75,7 @@ async def check_case(case_id, case):
             raise RuntimeError(f"{case_id}: receiver count, queue state or drop counters did not match")
         return {
             "case": case_id,
+            "scope": case.get("scope", "current"),
             "endpoint": f"{endpoint[0]}:{endpoint[1]}",
             "receiver": {
                 "status": "PASS",

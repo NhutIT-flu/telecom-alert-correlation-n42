@@ -24,9 +24,11 @@ Dùng rule version đã được duyệt, có `threshold_count=5`, `window_secon
 Xem [fixture và đối soát N42-12](../N42-12_REPLAY.md). Ca cơ bản dùng một quan sát `UP` ở T−1 giây làm trạng thái ban đầu, rồi gửi 5 quan sát đổi trạng thái tại T+0, 10, 20, 30, 40 giây. Bộ fixture có biến thể 4/5/6 lần chuyển và lần chuyển thứ 5 tại T+59/60/61 giây.
 
 ## Kết quả mong đợi
-Kỳ vọng QA cho N42-12: lần `UP → DOWN` đầu tiên sau baseline là lần chuyển số 1. Đủ 5 lần trong `[T−60, T]` tạo đúng một incident, kể cả ở mốc đúng 60 giây. Đối soát 5 event gây chuyển trạng thái và ghi riêng ID của quan sát làm baseline. Bốn lần chuyển chưa đạt ngưỡng. Nếu chưa mở cảnh báo và lần thứ 5 đến ở giây 61, lần chuyển tại giây 0 đã ra khỏi cửa sổ.
+Kỳ vọng QA cho N42-12 theo review PR #31: lần `UP → DOWN` đầu tiên sau baseline là lần chuyển số 1. Đủ 5 lần trong `(T−60, T]` tạo đúng một incident. Ở ca giây 60, lần chuyển tại giây 0 bị loại và chỉ còn 4 lần, nên không tạo incident. Đối soát 5 event gây chuyển trạng thái khi đạt ngưỡng và ghi riêng ID của quan sát làm baseline.
 
-Nếu cảnh báo còn hoạt động, các lần chuyển tiếp diễn sau 60 giây được nối vào cùng incident ID. Ca `KB01-W60-CONTINUE` đối soát cả thời điểm số lần chuyển giảm dưới 5 rồi đạt lại ngưỡng.
+Ca `KB01-W60-CONTINUE` kích hoạt ở giây 59. Nếu cảnh báo còn hoạt động, các lần chuyển sau giây 60 được nối vào cùng incident ID. Ca này đối soát cả thời điểm số lần chuyển giảm dưới 5 rồi đạt lại ngưỡng.
+
+Hai ca thao tác độc lập trên web router lab được theo dõi riêng ở [N42-70](https://nhutp2945-1793259952237.atlassian.net/browse/N42-70) và [N42-72](https://nhutp2945-1793259952237.atlassian.net/browse/N42-72). Ca Down bắt đầu khi cổng Up và kỳ vọng cổng chuyển Down; ca Up bắt đầu khi cổng Down và kỳ vọng cổng chuyển Up. Với từng ca, lưu router/cổng, thời điểm thao tác, trạng thái trước/sau, raw router phát, raw BE1 nhận và trường đã chuẩn hóa. Với Juniper, đối chiếu trạng thái vận hành qua `ifOperStatus`. Hồ sơ replay UDP local của N42-12 chưa có bằng chứng cho hai ca trên. [KB-01 trên Confluence](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/3440805)
 
 ## Thực hiện và evidence
 Replay theo seed; lưu rule/config hash, sent/accepted/persisted IDs, incident ID, matched event IDs, timestamps và log. Ghi PASS chỉ khi có run record gắn commit/môi trường.

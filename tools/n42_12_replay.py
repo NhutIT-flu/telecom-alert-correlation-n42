@@ -108,6 +108,7 @@ def main():
     ).stdout.strip()
     report = {
         "case": args.case,
+        "scope": case.get("scope", "current"),
         "fixture_version": fixture["version"],
         "fixture_seed": fixture["seed"],
         "fixture_sha256": sha256(FIXTURE.read_bytes()).hexdigest(),
