@@ -346,14 +346,14 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
   - `duplicate_ip`: `"10.10.5.100"`, `interface_name`: `"Vlan100"`, `mac_address`: `"aabb.ccdd.1234"`.
 
 #### TC-PAR-004: Bóc tách mẫu Huawei NE40E POWER_SUPPLY_FAILED
-- **Mã Jira:** `N42-24` | **Ưu tiên:** P1 (CRITICAL)
+- **Truy vết:** KB-02, N42-12 | **Phạm vi:** Tham chiếu lịch sử, hoãn trong đợt Cisco/Juniper.
 - **Dữ liệu đầu vào:**
   ```text
   <131>Nov 06 15:22:00 ne40e-bras-01 %%01DEVM/2/POWER_SUPPLY_FAILED: Power supply module 2 failed
   ```
 - **Kết quả mong đợi:**
-  - `vendor`: `"Huawei"`, `severity`: `"CRITICAL"`, `event_type`: `"POWER_SUPPLY_FAILED"`.
-  - `component`: `"Power supply module 2"`.
+  - Mẫu RFC 3164 giữ nguyên raw, nhận diện vendor Huawei và mnemonic `POWER_SUPPLY_FAILED`. PRI 131 cho facility 16 và severity syslog 3. Mã hãng `/2/` là nguồn mức độ riêng.
+  - Mức nghiệp vụ và trường module có cấu trúc chờ mapping và hợp đồng được duyệt. Xem [hai mẫu tham chiếu KB-02](N42-12_REPLAY.md#kb-02-mất-nguồn).
 
 #### TC-PAR-005: Bóc tách mẫu Huawei S5700 CPU_TEMP_ALARM
 - **Mã Jira:** `N42-24` | **Ưu tiên:** P2 (HIGH)
@@ -458,6 +458,7 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Kết quả mong đợi:**
   - Chuỗi A **không** kích hoạt tại $T=60s$: mốc đầu trái $t=0s$ bị loại, chỉ còn 4 chuyển.
   - Chuỗi B kích hoạt tại $T=60s$: cả 5 chuyển nằm trong `(0s,60s]`, gồm chuyển đúng đầu phải.
+- **Fixture QA:** Xem `KB01-W59`, `KB01-W60` và `KB01-W61` trong [hồ sơ N42-12](N42-12_REPLAY.md).
 
 #### TC-COR-005: Khác cổng mạng (Interface) trên cùng một thiết bị
 - **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
@@ -476,11 +477,12 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
   - **Không tạo Incident nào**.
 
 #### TC-COR-007: Khử trùng lặp (Deduplication) khi bão sự kiện tiếp diễn
-- **Mã Jira:** `N42-44` | **Ưu tiên:** P1 (CRITICAL)
-- **Dữ liệu kiểm thử:** Baseline UP rồi bơm 20 lần chuyển xen kẽ trên `sw-01`, `Gi0/1` trong 40 giây; không có quiet gap 60 giây.
+- **Mã Jira:** `N42-18` | **Ưu tiên:** P1 (CRITICAL)
+- **Dữ liệu kiểm thử:** Phát 100 sự kiện cùng khóa theo bộ dữ liệu dedup, sau đó gửi lại một sự kiện với cùng `event_id`.
 - **Kết quả mong đợi:**
-  - Chỉ duy nhất **1 ID cảnh báo chưa đóng** được tạo ra; các lần chuyển sau cập nhật cùng episode và bằng chứng.
-  - Đối soát số chuyển và `alert_events` riêng với `event_count`, vì `event_count` có thể gồm baseline/quan sát bổ sung theo storage contract.
+  - Số nhóm và bộ đếm khớp định nghĩa đã duyệt. Lượt gửi lại cùng ID không tạo thêm bằng chứng trùng.
+
+**Ca hồi quy tiếp diễn Link Flap — `N42-44`.** Gửi baseline UP rồi 20 lần chuyển xen kẽ trên cùng cổng trong 40 giây, không có khoảng yên 60 giây. Kỳ vọng chỉ có một ID cảnh báo chưa đóng; các lần chuyển sau cập nhật cùng episode và bằng chứng. Đối soát số chuyển và `alert_events` riêng với `event_count`, vì bộ đếm này có thể gồm baseline hoặc quan sát bổ sung. Xem các fixture `KB01-N6`, `KB01-N20` và `KB01-W60-CONTINUE` trong [hồ sơ N42-12](N42-12_REPLAY.md).
 
 #### TC-COR-008: Phát hiện bão cảnh báo SYN Flood từ Firewall (KB-03)
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)
@@ -497,12 +499,12 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Kết quả mong đợi:**
   - Sinh Incident mức `CRITICAL`: `BGP Neighbor 10.10.0.2 Down (Retries: 3)`.
 
-#### TC-COR-010: Cảnh báo nguồn nguồn hỏng lập tức (Single-hit threshold = 1)
+#### TC-COR-010: Cảnh báo lỗi module nguồn theo luật single-hit
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)
 - **Trạng thái:** `BLOCKED` — chỉ áp dụng khi rule single-hit được xác nhận trong baseline; severity/incident mapping cần owner xác nhận.
 - **Dữ liệu kiểm thử:** 1 bản tin duy nhất `POWER_SUPPLY_FAILED` từ `ne40e-bras-01`.
 - **Kết quả mong đợi:**
-  - Sinh ngay 1 Incident `CRITICAL` mà không cần đợi cửa sổ hay tích lũy số lượng.
+  - Khi luật single-hit được duyệt và bật, tạo sự cố theo phiên bản luật, liên kết event nguồn và kiểm lượt gửi lại cùng ID không nhân đôi sự cố. Mức nghiệp vụ theo mapping đã duyệt; một module lỗi chưa chứng minh cả thiết bị mất điện.
 
 #### TC-COR-011: Hai luật khác nhau cùng kích hoạt trên một thiết bị
 - **Mã Jira:** `N42-44`, `N42-66` | **Ưu tiên:** P2 (HIGH)
@@ -974,7 +976,8 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 #### TC-REP-001: Replay cùng scenario/seed cho kết quả tái lập
 - **Mã Jira:** `N42-11`, `N42-54`
 - **Requirement:** FR-13.
-- **Trạng thái:** `BLOCKED` — replay harness, ID strategy và schema report chưa được triển khai/chốt.
+- **Trạng thái:** KB-01/02 đã đối chiếu payload, thứ tự và kết quả parser qua hai lượt local. Tích hợp tương quan vẫn `NOT RUN`.
+- **Bằng chứng chuẩn bị QA:** [N42-12, bảng theo ca và báo cáo local](N42-12_REPLAY.md#kết-quả-local-và-truy-vết-từng-ca).
 - **Tiền điều kiện:** scenario version, seed, fixture hash, rule version và expected labels đã đóng băng.
 - **Các bước:** chạy cùng scenario/seed hai lần trên cùng commit/config; lưu input/output IDs, thứ tự phát, expected labels và correlation result.
 - **Kết quả mong đợi:** payload/order và outcome theo deterministic contract giống nhau; mọi sai khác được ghi nhận. Không so sánh timestamp wall-clock hoặc UUID random trừ khi contract quy định chúng deterministic.
@@ -1092,7 +1095,7 @@ class TestUDPIngestion:
 - `tests/test_worker_restart.py`: checkpoint bền vững, retry và log trễ an toàn/đổi ngưỡng.
 - `tests/test_postgres_correlation_integration.py`: lưu cảnh báo, bằng chứng, poller, coverage và recovery trên PostgreSQL giả lập.
 
-TC-COR-001–007 ở mục 6.3 vẫn cần ca end-to-end qua producer/adapter thật khi các contract liên nhóm và rule revision được kích hoạt; unit/integration test ở trên không thay thế ca đó.
+Các ca Link Flap TC-COR-001–006 và ca tiếp diễn của N42-44 vẫn cần kiểm end-to-end qua producer/adapter khi các contract liên nhóm và rule revision được kích hoạt. Bộ replay và bằng chứng local nằm trong [hồ sơ N42-12](N42-12_REPLAY.md). Ca gom trùng TC-COR-007 theo dõi riêng tại N42-18.
 
 ### 7.3 Script kiểm thử Rule Validation (Dành cho BE3 — Nguyễn Duy Minh)
 
