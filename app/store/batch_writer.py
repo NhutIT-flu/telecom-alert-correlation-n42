@@ -78,8 +78,14 @@ class BatchPersistResult:
 
 
 def _resolve_time_status(event: AlertEvent) -> str:
-    """Ánh xạ trạng thái thời gian sang miền giá trị Storage v2 (parsed/inferred/unknown)."""
+    """Ánh xạ trạng thái thời gian sang miền giá trị Storage v2 (parsed/inferred/unknown).
+
+    Khi parser dùng giờ nhận thay thế (RECEIVED_FALLBACK) hoặc bản tin fallback,
+    không suy diễn thành giờ nguồn mà phải đặt time_status='unknown' (và event_time=NULL).
+    """
     timestamp_origin = getattr(event, "timestamp_origin", None)
+    if timestamp_origin == "RECEIVED_FALLBACK" or event.parse_status == "fallback":
+        return "unknown"
     if timestamp_origin == "PARSED" and not event.timestamp_inferred:
         return "parsed"
     if event.event_timestamp is not None:
@@ -125,7 +131,9 @@ def _build_event_attributes(event: AlertEvent) -> Dict[str, Any]:
     if _is_interface_state_change(event):
         attributes["interface_name"] = getattr(event, "interface")
         attributes["interface_state"] = getattr(event, "state")
-        attributes.setdefault("interface_layer", "physical")
+        interface_layer = getattr(event, "interface_layer", None)
+        if interface_layer is not None:
+            attributes["interface_layer"] = interface_layer
     return attributes
 
 
@@ -170,6 +178,9 @@ def map_alert_event_to_storage_v2(
             event_row=None,
         )
 
+    time_status = _resolve_time_status(event)
+    event_time = None if time_status == "unknown" else event.event_timestamp
+
     raw_row = {
         "raw_id": str(assigned_raw_id),
         "raw_payload": event.raw_payload,
@@ -185,8 +196,8 @@ def map_alert_event_to_storage_v2(
         "id": str(event.id),
         "received_at": event.received_at,
         "creator_raw_id": str(assigned_raw_id),
-        "event_time": event.event_timestamp,
-        "time_status": _resolve_time_status(event),
+        "event_time": event_time,
+        "time_status": time_status,
         "event_type": _resolve_event_type(event),
         "correlation_scope": correlation_scope,
         "normalization_status": norm_status,

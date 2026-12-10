@@ -18,6 +18,8 @@ import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, cast
 from uuid import UUID
 
+import psycopg2
+
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import normalize_raw_event
 from app.store.batch_writer import (
@@ -88,8 +90,10 @@ class BatchWriterMetrics:
     retried_batches_total: int = 0
     reconciled_duplicates_total: int = 0
     recovered_pending_total: int = 0
+    dead_letter_events_total: int = 0
     in_memory_pending: int = 0
     unpersisted_on_shutdown_total: int = 0
+    unpersisted_queue_on_shutdown_total: int = 0
     unpersisted_on_shutdown_ids: Tuple[Tuple[Optional[str], str], ...] = field(default_factory=tuple)
 
     def snapshot(self) -> Dict[str, Any]:
@@ -105,8 +109,10 @@ class BatchWriterMetrics:
             "retried_batches_total": self.retried_batches_total,
             "reconciled_duplicates_total": self.reconciled_duplicates_total,
             "recovered_pending_total": self.recovered_pending_total,
+            "dead_letter_events_total": self.dead_letter_events_total,
             "in_memory_pending": self.in_memory_pending,
             "unpersisted_on_shutdown_total": self.unpersisted_on_shutdown_total,
+            "unpersisted_queue_on_shutdown_total": self.unpersisted_queue_on_shutdown_total,
             "unpersisted_on_shutdown_ids": list(self.unpersisted_on_shutdown_ids),
         }
 
@@ -119,6 +125,20 @@ class ShutdownReport:
     unpersisted_count: int
     unpersisted_ids: Tuple[Tuple[Optional[str], str], ...]
     metrics: Dict[str, Any]
+    unpersisted_in_buffer_count: int = 0
+    unpersisted_in_queue_count: int = 0
+
+
+def _is_permanent_db_error(exc: Exception) -> bool:
+    """Phân biệt lỗi dữ liệu/ràng buộc cố định (không nên retry) với lỗi kết nối tạm thời."""
+    permanent_types: Tuple[type[BaseException], ...] = (
+        ValueError,
+        TypeError,
+        psycopg2.DataError,
+        psycopg2.IntegrityError,
+        psycopg2.ProgrammingError,
+    )
+    return isinstance(exc, permanent_types)
 
 
 class BatchInsertWorker:
@@ -143,6 +163,11 @@ class BatchInsertWorker:
         self._persisted_locators: Deque[Tuple[UUID, datetime, UUID]] = deque(
             maxlen=config.max_tracked_locators if config.max_tracked_locators > 0 else 0
         )
+        self._dead_letter_ids: Deque[Tuple[Optional[str], str]] = deque(
+            maxlen=config.max_tracked_locators if config.max_tracked_locators > 0 else 0
+        )
+        self._counted_failed_raw_ids: set[UUID] = set()
+        self._has_pending_raw_backlog: bool = True
         self._buffer: List[StorageV2BatchItem] = []
         self._conn: Optional[Any] = None
         self._db_lock = asyncio.Lock()
@@ -210,15 +235,21 @@ class BatchInsertWorker:
         unpersisted_ids = tuple(
             (str(item.event_id) if item.event_id is not None else None, str(item.raw_id)) for item in self._buffer
         )
-        unpersisted_count = len(unpersisted_ids)
-        self.metrics.in_memory_pending = unpersisted_count
+        unpersisted_in_buffer_count = len(unpersisted_ids)
+        unpersisted_in_queue_count = self.queue.qsize()
+        unpersisted_count = unpersisted_in_buffer_count + unpersisted_in_queue_count
+        self.metrics.in_memory_pending = unpersisted_in_buffer_count
         self.metrics.unpersisted_on_shutdown_total = unpersisted_count
+        self.metrics.unpersisted_queue_on_shutdown_total = unpersisted_in_queue_count
         self.metrics.unpersisted_on_shutdown_ids = unpersisted_ids
 
         if unpersisted_count > 0:
             logger.warning(
-                "BatchInsertWorker dừng khi vẫn còn %d bản ghi trong RAM chưa ghi được xuống DB: %s",
+                "BatchInsertWorker dừng khi vẫn còn %d bản ghi trong RAM chưa ghi được xuống DB "
+                "(buffer=%d, queue=%d): %s",
                 unpersisted_count,
+                unpersisted_in_buffer_count,
+                unpersisted_in_queue_count,
                 unpersisted_ids[:20],
             )
         else:
@@ -234,6 +265,8 @@ class BatchInsertWorker:
             unpersisted_count=unpersisted_count,
             unpersisted_ids=unpersisted_ids,
             metrics=self.metrics.snapshot(),
+            unpersisted_in_buffer_count=unpersisted_in_buffer_count,
+            unpersisted_in_queue_count=unpersisted_in_queue_count,
         )
 
     def _prepare_item(self, raw: RawEvent, *, raw_id: Optional[UUID] = None) -> StorageV2BatchItem:
@@ -260,10 +293,11 @@ class BatchInsertWorker:
             limit=limit,
         )
 
-    async def recover_pending_raw(self, *, max_batches: int = 10) -> int:
+    async def recover_pending_raw(self, *, max_batches: Optional[int] = None) -> int:
         """Phục hồi các bản ghi raw_syslogs còn pending (chưa ghi events) sau khi worker restart."""
         recovered = 0
-        for _ in range(max_batches):
+        batches_done = 0
+        while max_batches is None or batches_done < max_batches:
             if self._stop_event.is_set():
                 break
             try:
@@ -273,10 +307,12 @@ class BatchInsertWorker:
                 self.last_error = str(exc)
                 close_db_connection_quietly(self._conn)
                 self._conn = None
-                logger.warning("Không thể đọc raw_syslogs pending khi khởi động lại: %s", exc)
+                self._has_pending_raw_backlog = True
+                logger.warning("Không thể đọc raw_syslogs pending khi phục hồi: %s", exc)
                 break
 
             if not pending_rows:
+                self._has_pending_raw_backlog = False
                 break
 
             batch_items: List[StorageV2BatchItem] = []
@@ -290,25 +326,33 @@ class BatchInsertWorker:
                 )
                 batch_items.append(self._prepare_item(raw, raw_id=rec.raw_id))
 
-            ok = await self._persist_with_retry(batch_items)
+            ok, permanent_err = await self._persist_with_retry(batch_items)
             if not ok:
-                break
-            recovered += len(batch_items)
-            self.metrics.recovered_pending_total += len(batch_items)
+                if permanent_err:
+                    self._record_dead_letter(batch_items)
+                else:
+                    self._has_pending_raw_backlog = True
+                    break
+            else:
+                recovered += len(batch_items)
+                self.metrics.recovered_pending_total += len(batch_items)
+            batches_done += 1
             if len(pending_rows) < self.config.batch_size:
+                self._has_pending_raw_backlog = False
                 break
         return recovered
 
     async def _run_loop(self) -> None:
-        """Vòng lặp chính: phục hồi raw pending khi khởi động, gom lô và xả xuống DB."""
+        """Vòng lặp chính: phục hồi raw pending liên tục khi còn backlog, gom lô và xả xuống DB."""
         try:
-            await self.recover_pending_raw()
             while not self._stop_event.is_set():
+                if self._has_pending_raw_backlog:
+                    await self.recover_pending_raw(max_batches=1)
                 await self._collect_batch()
                 if self._buffer:
                     flushed = await self._flush_buffer_batches()
                     if flushed == 0 and self._buffer and not self._stop_event.is_set():
-                        # Tránh vòng lặp CPU khi DB lỗi; chờ một nhịp trước khi thử lại
+                        # Tránh vòng lặp CPU khi DB lỗi tạm thời; chờ một nhịp trước khi thử lại
                         try:
                             await asyncio.wait_for(
                                 self._stop_event.wait(),
@@ -365,17 +409,35 @@ class BatchInsertWorker:
             return 0
         return await self._flush_buffer_batches()
 
+    def _record_dead_letter(self, batch: List[StorageV2BatchItem]) -> None:
+        """Cách ly lô lỗi cố định (không retry lại) và giải phóng bộ đệm."""
+        self.metrics.dead_letter_events_total += len(batch)
+        if self.config.max_tracked_locators > 0:
+            for item in batch:
+                self._dead_letter_ids.append(
+                    (str(item.event_id) if item.event_id is not None else None, str(item.raw_id))
+                )
+
     async def _flush_buffer_batches(self) -> int:
         """Xả toàn bộ buffer hiện tại theo từng lô kích thước tối đa batch_size."""
         flushed_batches = 0
         while self._buffer:
             batch = self._buffer[: self.config.batch_size]
-            success = await self._persist_with_retry(batch)
-            if not success:
+            committed, permanent_err = await self._persist_with_retry(batch)
+            if committed:
+                for item in batch:
+                    self._counted_failed_raw_ids.discard(item.raw_id)
+                del self._buffer[: len(batch)]
+                self.metrics.in_memory_pending = len(self._buffer)
+                flushed_batches += 1
+            elif permanent_err:
+                self._record_dead_letter(batch)
+                for item in batch:
+                    self._counted_failed_raw_ids.discard(item.raw_id)
+                del self._buffer[: len(batch)]
+                self.metrics.in_memory_pending = len(self._buffer)
+            else:
                 break
-            del self._buffer[: len(batch)]
-            self.metrics.in_memory_pending = len(self._buffer)
-            flushed_batches += 1
         return flushed_batches
 
     def _persist_batch_sync(self, batch: List[StorageV2BatchItem]) -> BatchPersistResult:
@@ -384,8 +446,14 @@ class BatchInsertWorker:
             self._conn = self._connection_factory(self.config.dsn)
         return self.store.persist_batch(self._conn, batch)
 
-    async def _persist_with_retry(self, batch: List[StorageV2BatchItem]) -> bool:
-        """Ghi một lô với cơ chế retry và đối soát ID; chỉ cập nhật persisted_total sau commit."""
+    async def _persist_with_retry(self, batch: List[StorageV2BatchItem]) -> Tuple[bool, bool]:
+        """Ghi một lô với cơ chế retry và đối soát ID.
+
+        Trả về (committed, permanent_error):
+        - (True, False): commit thành công.
+        - (False, True): lỗi dữ liệu/ràng buộc cố định, không thử lại.
+        - (False, False): lỗi kết nối/tạm thời sau khi đã hết max_retries.
+        """
         async with self._db_lock:
             attempts = self.config.max_retries + 1
             for attempt in range(attempts):
@@ -393,11 +461,20 @@ class BatchInsertWorker:
                     result = await asyncio.to_thread(self._persist_batch_sync, batch)
                     self._apply_committed_result(result)
                     self.last_error = None
-                    return True
+                    return True, False
                 except Exception as exc:
                     self.last_error = str(exc)
                     close_db_connection_quietly(self._conn)
                     self._conn = None
+                    if _is_permanent_db_error(exc):
+                        self.metrics.batches_failed_total += 1
+                        self.metrics.failed_events_total += len(batch)
+                        logger.error(
+                            "Ghi lô gặp lỗi cố định (không retry, size=%d): %s",
+                            len(batch),
+                            exc,
+                        )
+                        return False, True
                     if attempt < self.config.max_retries:
                         self.metrics.retried_batches_total += 1
                         backoff = self.config.retry_backoff_seconds * (2**attempt)
@@ -412,15 +489,18 @@ class BatchInsertWorker:
                         if backoff > 0:
                             await asyncio.sleep(backoff)
                     else:
-                        self.metrics.batches_failed_total += 1
-                        self.metrics.failed_events_total += len(batch)
+                        new_failed = [it.raw_id for it in batch if it.raw_id not in self._counted_failed_raw_ids]
+                        if new_failed:
+                            self._counted_failed_raw_ids.update(new_failed)
+                            self.metrics.batches_failed_total += 1
+                            self.metrics.failed_events_total += len(new_failed)
                         logger.error(
                             "Ghi lô thất bại sau %d lần thử (size=%d): %s",
                             attempts,
                             len(batch),
                             exc,
                         )
-            return False
+            return False, False
 
     def _apply_committed_result(self, result: BatchPersistResult) -> None:
         """Chỉ cập nhật bộ đếm và danh sách locator sau khi giao dịch DB đã commit."""
