@@ -1,16 +1,92 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+from typing import Callable, Coroutine, Dict, Any
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
+from fastapi.routing import APIRoute
 
+from app.api.rate_limiter import (
+    InMemoryRateLimiter,
+    attach_rate_limit_headers,
+    build_rate_limit_exceeded_response,
+    resolve_request_rate_limiter,
+)
 from app.models.ingest import BatchImportResponse, IngestRequest, IngestResponse
 from app.models.raw_event import RawEvent
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1/events", tags=["Ingestion"])
+
+@dataclass
+class IngestMetrics:
+    """Bộ đếm đối soát cho cổng tiếp nhận HTTP (Module M1 - BE1 - N42-14/N42-40)."""
+
+    ingest_requests_total: int = 0
+    ingest_accepted_total: int = 0
+    ingest_queue_full_total: int = 0
+    import_requests_total: int = 0
+    import_lines_total: int = 0
+    import_lines_accepted_total: int = 0
+    import_lines_failed_total: int = 0
+
+    def snapshot(self) -> Dict[str, int]:
+        """Trả về bản sao bộ đếm hiện tại phục vụ đối soát."""
+        return {
+            "ingest_requests_total": self.ingest_requests_total,
+            "ingest_accepted_total": self.ingest_accepted_total,
+            "ingest_queue_full_total": self.ingest_queue_full_total,
+            "import_requests_total": self.import_requests_total,
+            "import_lines_total": self.import_lines_total,
+            "import_lines_accepted_total": self.import_lines_accepted_total,
+            "import_lines_failed_total": self.import_lines_failed_total,
+        }
+
+    def reset(self) -> None:
+        """Đặt lại toàn bộ bộ đếm về 0."""
+        self.ingest_requests_total = 0
+        self.ingest_accepted_total = 0
+        self.ingest_queue_full_total = 0
+        self.import_requests_total = 0
+        self.import_lines_total = 0
+        self.import_lines_accepted_total = 0
+        self.import_lines_failed_total = 0
+
+
+# Limiter dự phòng khi router được dùng trực tiếp không qua create_app()
+default_ingest_rate_limiter = InMemoryRateLimiter()
+ingest_metrics = IngestMetrics()
+
+
+class RateLimitedIngestRoute(APIRoute):
+    """Route tùy chỉnh áp dụng giới hạn tốc độ trước khi đọc/validate payload (N42-40)."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original_route_handler = super().get_route_handler()
+
+        async def custom_route_handler(request: Request) -> Response:
+            limiter = resolve_request_rate_limiter(request, default_ingest_rate_limiter)
+            decision = limiter.check_request(request)
+            if not decision.allowed:
+                logger.warning(
+                    "Rate limit exceeded on %s for %s (limit=%d, window=%.2fs)",
+                    request.url.path,
+                    decision.key,
+                    decision.limit,
+                    limiter.config.window_seconds,
+                )
+                return build_rate_limit_exceeded_response(decision)
+
+            response = await original_route_handler(request)
+            attach_rate_limit_headers(response, decision)
+            return response
+
+        return custom_route_handler
+
+
+router = APIRouter(prefix="/v1/events", tags=["Ingestion"], route_class=RateLimitedIngestRoute)
 
 # Hàng đợi trung chuyển trong bộ nhớ (M1 -> BE2 Pipeline)
 ingest_queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=10_000)
@@ -41,15 +117,18 @@ async def ingest_event(
         channel="api",
     )
 
+    ingest_metrics.ingest_requests_total += 1
     try:
         ingest_queue.put_nowait(raw_event)
     except asyncio.QueueFull:
+        ingest_metrics.ingest_queue_full_total += 1
         logger.warning("Ingest queue is full; dropping REST event %s", event_id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Ingest queue is full",
         )
 
+    ingest_metrics.ingest_accepted_total += 1
     return IngestResponse(
         status="SUCCESS",
         event_id=event_id,
@@ -82,6 +161,7 @@ async def import_log_file(
             detail="Tên tệp không hợp lệ: phát hiện dấu hiệu Path Traversal",
         )
 
+    ingest_metrics.import_requests_total += 1
     content = await file.read()
 
     # Bước 3.4 (TC-ING-013): File kích thước 0 byte
@@ -128,6 +208,10 @@ async def import_log_file(
         except UnicodeDecodeError:
             failed += 1
             error_lines.append(line_idx)
+
+    ingest_metrics.import_lines_total += total
+    ingest_metrics.import_lines_accepted_total += success
+    ingest_metrics.import_lines_failed_total += failed
 
     return BatchImportResponse(
         total=total,

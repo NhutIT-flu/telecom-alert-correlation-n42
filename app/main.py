@@ -1,13 +1,24 @@
 from contextlib import asynccontextmanager
 import logging
+import math
 import os
 from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
+from app.api.ingest import ingest_metrics, ingest_queue, router as ingest_router
+from app.api.rate_limiter import (
+    DEFAULT_RATE_LIMIT_ENABLED,
+    DEFAULT_RATE_LIMIT_MAX_KEYS,
+    DEFAULT_RATE_LIMIT_PER_ROUTE,
+    DEFAULT_RATE_LIMIT_REQUESTS,
+    DEFAULT_RATE_LIMIT_TRUST_PROXY,
+    DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
+    InMemoryRateLimiter,
+    RateLimitConfig,
+)
 from app.api.rules import router as rules_router
-from app.api.ingest import ingest_queue, router as ingest_router
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
     DEFAULT_ROTATION_MODE,
@@ -47,6 +58,48 @@ def _parse_int_env(
     if max_value is not None and value > max_value:
         raise ValueError(f"{name} phải <= {max_value}, nhận được: {value}")
     return value
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    """Đọc cấu hình boolean từ biến môi trường và từ chối giá trị không hợp lệ."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    normalized = raw.strip().lower()
+    if normalized in ("true", "1", "yes"):
+        return True
+    if normalized in ("false", "0", "no"):
+        return False
+    raise ValueError(f"{name} không hợp lệ: '{raw}'")
+
+
+def _parse_positive_float_env(name: str, default: float) -> float:
+    """Đọc cấu hình số thực dương hữu hạn từ biến môi trường."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} phải là số hữu hạn > 0, nhận được: {value}")
+    return value
+
+
+def build_rate_limit_config_from_env() -> RateLimitConfig:
+    """Đọc chính sách giới hạn tốc độ tiếp nhận API từ biến môi trường N42_RATE_LIMIT_*."""
+    return RateLimitConfig(
+        enabled=_parse_bool_env("N42_RATE_LIMIT_ENABLED", DEFAULT_RATE_LIMIT_ENABLED),
+        max_requests=_parse_int_env("N42_RATE_LIMIT_REQUESTS", DEFAULT_RATE_LIMIT_REQUESTS, min_value=1),
+        window_seconds=_parse_positive_float_env(
+            "N42_RATE_LIMIT_WINDOW_SECONDS",
+            DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
+        ),
+        max_keys=_parse_int_env("N42_RATE_LIMIT_MAX_KEYS", DEFAULT_RATE_LIMIT_MAX_KEYS, min_value=1),
+        per_route=_parse_bool_env("N42_RATE_LIMIT_PER_ROUTE", DEFAULT_RATE_LIMIT_PER_ROUTE),
+        trust_proxy_headers=_parse_bool_env("N42_RATE_LIMIT_TRUST_PROXY", DEFAULT_RATE_LIMIT_TRUST_PROXY),
+    )
 
 
 def _configure_app_logging() -> None:
@@ -145,6 +198,8 @@ def create_app() -> FastAPI:
         description="Khung ứng dụng khởi đầu cho dự án N4.2.",
         lifespan=lifespan,
     )
+    application.state.ingest_rate_limiter = InMemoryRateLimiter(build_rate_limit_config_from_env())
+    application.state.ingest_metrics = ingest_metrics
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
