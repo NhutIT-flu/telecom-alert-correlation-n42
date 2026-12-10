@@ -212,29 +212,62 @@ export const alertService = {
       return queryMockEvents(criteria, limit, cursor);
     }
 
-    const params = buildEventQueryParams(criteria, limit, cursor);
+    const isMultiSeverity = Boolean(criteria.severity && criteria.severity.length > 1);
+    const MAX_MULTI_SEVERITY_PAGES = 10;
 
     try {
-      const response = await apiClient.get<EventListResponse>('/v1/events', {
-        params,
-        signal,
-      });
+      if (!isMultiSeverity) {
+        const params = buildEventQueryParams(criteria, limit, cursor);
+        const response = await apiClient.get<EventListResponse>('/v1/events', {
+          params,
+          signal,
+        });
 
-      const data = response.data;
-      let mappedItems = (data.items ?? []).map(mapEventViewToAlertEvent);
+        const data = response.data;
+        const mappedItems = (data.items ?? []).map(mapEventViewToAlertEvent);
 
-      // Lọc bổ sung phía client nếu người dùng chọn nhiều hơn 1 mức severity
-      if (criteria.severity && criteria.severity.length > 1) {
-        mappedItems = mappedItems.filter((item) =>
-          criteria.severity!.includes(item.severity)
-        );
+        return {
+          items: mappedItems,
+          nextCursor: data.next_cursor ?? null,
+          hasMore: Boolean(data.has_more),
+          totalMatched: data.total_matched ?? null,
+          source: 'api',
+        };
+      }
+
+      // OpenAPI v1.0.0 chỉ hỗ trợ 1 severity trên server; khi chọn nhiều severity,
+      // gom các trang liên tiếp cho tới khi đủ limit bản ghi khớp hoặc hết dữ liệu
+      const collected: AlertEvent[] = [];
+      let pageCursor: string | null = cursor;
+      let hasMore = false;
+      let pagesFetched = 0;
+
+      while (collected.length < limit && pagesFetched < MAX_MULTI_SEVERITY_PAGES) {
+        const params = buildEventQueryParams(criteria, limit, pageCursor);
+        const response = await apiClient.get<EventListResponse>('/v1/events', {
+          params,
+          signal,
+        });
+
+        const data = response.data;
+        const mapped = (data.items ?? []).map(mapEventViewToAlertEvent);
+        const filtered = mapped.filter((item) => criteria.severity!.includes(item.severity));
+        collected.push(...filtered);
+
+        pageCursor = data.next_cursor ?? null;
+        hasMore = Boolean(data.has_more) && Boolean(pageCursor);
+        pagesFetched += 1;
+
+        if (!hasMore) {
+          break;
+        }
       }
 
       return {
-        items: mappedItems,
-        nextCursor: data.next_cursor ?? null,
-        hasMore: Boolean(data.has_more),
-        totalMatched: data.total_matched ?? null,
+        items: collected.slice(0, limit),
+        nextCursor: hasMore ? pageCursor : null,
+        hasMore,
+        totalMatched: null,
         source: 'api',
       };
     } catch (err) {
