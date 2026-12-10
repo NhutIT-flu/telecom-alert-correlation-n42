@@ -658,12 +658,8 @@ async def test_permanent_error_batch_not_retried_and_does_not_block_next_batch()
     db = FakeStorageV2Database()
 
     class PoisonThenHealthyStore(TimescaleBatchEventStore):
-        def __init__(self) -> None:
-            self.calls = 0
-
         def persist_batch(self, conn: Any, items: Any) -> Any:
-            self.calls += 1
-            if self.calls == 1:
+            if any(it.event_row and it.event_row["source_ip"] == "10.0.1.1" for it in items):
                 raise ValueError("Simulated permanent constraint error")
             return super().persist_batch(conn, items)
 
@@ -695,10 +691,10 @@ async def test_permanent_error_batch_not_retried_and_does_not_block_next_batch()
     assert report.unpersisted_count == 0
     assert worker.metrics.retried_batches_total == 0
     assert worker.metrics.batches_failed_total == 1
-    assert worker.metrics.failed_events_total == 2
-    assert worker.metrics.dead_letter_events_total == 2
-    assert worker.metrics.persisted_total == 2
-    assert len(db.events) == 2
+    assert worker.metrics.failed_events_total == 1
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.persisted_total == 3
+    assert len(db.events) == 3
 
 
 @pytest.mark.asyncio
@@ -753,3 +749,88 @@ async def test_recover_pending_raw_drains_large_backlog_even_if_db_down_at_start
     assert worker.metrics.recovered_pending_total == 24
     assert worker.metrics.persisted_total == 24
     assert len(db.events) == 24
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_pending_commit_respects_deadline_and_avoids_duplicate_write() -> None:
+    import threading
+
+    db = FakeStorageV2Database()
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class BlockingCommitConnection(FakeConnection):
+        def commit(self) -> None:
+            if self.db.commit_calls + 1 == 2:
+                # Giữ COMMIT giao dịch 2 ở trạng thái đang chờ
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=2,
+            flush_interval_seconds=0.05,
+            shutdown_timeout_seconds=0.12,
+        ),
+        connection_factory=lambda _dsn: BlockingCommitConnection(db),
+    )
+    await queue.put(_make_cisco_raw(source_ip="10.3.0.1", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.3.0.2", state="Up"))
+
+    await worker.start()
+    assert await asyncio.to_thread(commit_started.wait, 2.0)
+    # Thêm 1 bản tin nữa vào queue sau khi lô đầu đã đi vào COMMIT
+    await queue.put(_make_cisco_raw(source_ip="10.3.0.3", state="Down"))
+
+    started_stop = time.monotonic()
+    report = await worker.stop()
+    elapsed = time.monotonic() - started_stop
+
+    try:
+        assert elapsed < 0.5
+        # Tx1 đã commit (1), Tx2 đang kẹt trong commit(), không phát sinh lượt ghi thứ hai
+        assert db.commit_calls == 1
+        assert worker.metrics.persisted_total == 0
+        assert report.commit_unknown_count == 2
+        assert len(report.commit_unknown_ids) == 2
+        assert report.unpersisted_in_queue_count == 1
+        assert report.unpersisted_in_buffer_count == 0
+        assert report.unpersisted_count == 1
+    finally:
+        release_commit.set()
+        await asyncio.sleep(0.05)
+    assert db.commit_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_operational_programming_error_keeps_data_pending() -> None:
+    import psycopg2
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+
+    class OperationalErrorStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            raise psycopg2.ProgrammingError("permission denied for table events")
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(dsn="postgresql://fake", batch_size=2, flush_interval_seconds=0.05),
+        store=OperationalErrorStore(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+    await queue.put(_make_cisco_raw(source_ip="10.4.0.1"))
+    await queue.put(_make_cisco_raw(source_ip="10.4.0.2"))
+
+    await worker.start()
+    await asyncio.sleep(0.12)
+    report = await worker.stop()
+
+    assert worker.metrics.persisted_total == 0
+    assert worker.metrics.dead_letter_events_total == 0
+    assert report.unpersisted_in_buffer_count == 2

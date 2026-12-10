@@ -220,3 +220,117 @@ async def test_batch_insert_worker_restart_recovers_pending_raw_timescaledb(time
             raw_row = cur.fetchone()
             assert raw_row["parse_status"] == "success"
             assert raw_row["event_id"] is not None
+
+
+@pytest.mark.asyncio
+async def test_batch_insert_worker_isolates_permanent_tx2_error_in_backlog_timescaledb(
+    timescaledb_dsn: str,
+) -> None:
+    """Blocker 2: Tx1 commit raw, Tx2 gặp DataError ở đầu backlog, raw hợp lệ phía sau vẫn tạo 1 event."""
+    import json
+    import psycopg2
+
+    bad_raw_id = uuid.uuid4()
+    good_raw_id = uuid.uuid4()
+    t1 = datetime(2026, 12, 10, 12, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 10, 12, 10, 1, tzinfo=timezone.utc)
+
+    # program > 100 ký tự: qua Tx1 (TEXT), qua parser, nhưng vi phạm VARCHAR(100) ở Tx2 public.events
+    long_program = "ifmgr_" + ("x" * 130)
+    bad_msg = (
+        f"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: {long_program}[193]: "
+        "%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+    )
+    good_msg = (
+        "LC/0/1/CPU0:Nov 13 09:06:46.100 +07: ifmgr[193]: "
+        "%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Up"
+    )
+
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.raw_syslogs (
+                    raw_id, raw_payload, received_at, ingest_source,
+                    correlation_scope, source_metadata, processing_metadata, parse_status
+                )
+                VALUES
+                    (%s::uuid, %s, %s, 'udp', 'live', %s::jsonb, '{}'::jsonb, 'pending'),
+                    (%s::uuid, %s, %s, 'udp', 'live', %s::jsonb, '{}'::jsonb, 'pending');
+                """,
+                (
+                    str(bad_raw_id),
+                    bad_msg,
+                    t1,
+                    json.dumps({"source_ip": "192.0.2.81"}),
+                    str(good_raw_id),
+                    good_msg,
+                    t2,
+                    json.dumps({"source_ip": "192.0.2.82"}),
+                ),
+            )
+        conn.commit()
+
+    # Lần chạy 1 (restart sau Tx1): batch_size=2 lấy cả raw lỗi và raw hợp lệ
+    queue1: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker1 = BatchInsertWorker(
+        queue=queue1,
+        config=BatchWriterConfig(dsn=timescaledb_dsn, batch_size=2, flush_interval_seconds=0.1),
+    )
+    await worker1.start()
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and (
+        worker1.metrics.recovered_pending_total < 1 or worker1.metrics.dead_letter_events_total < 1
+    ):
+        await asyncio.sleep(0.05)
+    report1 = await worker1.stop()
+
+    assert report1.unpersisted_count == 0
+    assert worker1.metrics.recovered_pending_total == 1
+    assert worker1.metrics.dead_letter_events_total == 1
+    assert worker1.metrics.persisted_total == 1
+
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                (
+                    "SELECT raw_id::text, parse_status, parse_error, event_id::text "
+                    "FROM public.raw_syslogs WHERE raw_id = %s::uuid;"
+                ),
+                (str(bad_raw_id),),
+            )
+            bad_row = cur.fetchone()
+            assert bad_row["parse_status"] == "failed"
+            assert bad_row["parse_error"]
+            assert bad_row["event_id"] is None
+
+            cur.execute(
+                "SELECT raw_id::text, parse_status, event_id::text FROM public.raw_syslogs WHERE raw_id = %s::uuid;",
+                (str(good_raw_id),),
+            )
+            good_row = cur.fetchone()
+            assert good_row["parse_status"] == "success"
+            assert good_row["event_id"] is not None
+
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.events;")
+            assert cur.fetchone()["cnt"] == 1
+
+    # Lần chạy 2 (restart lại): không chọn lại raw lỗi, không nhân đôi raw hoặc event
+    queue2: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker2 = BatchInsertWorker(
+        queue=queue2,
+        config=BatchWriterConfig(dsn=timescaledb_dsn, batch_size=2, flush_interval_seconds=0.1),
+    )
+    await worker2.start()
+    await asyncio.sleep(0.25)
+    report2 = await worker2.stop()
+
+    assert report2.unpersisted_count == 0
+    assert worker2.metrics.recovered_pending_total == 0
+    assert worker2.metrics.persisted_total == 0
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.raw_syslogs;")
+            assert cur.fetchone()["cnt"] == 2
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.events;")
+            assert cur.fetchone()["cnt"] == 1

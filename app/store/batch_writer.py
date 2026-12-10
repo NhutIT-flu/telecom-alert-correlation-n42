@@ -517,3 +517,38 @@ class TimescaleBatchEventStore:
             )
             for row in rows
         ]
+
+    def mark_raw_syslogs_failed(self, conn: Any, failed_items: Sequence[Tuple[UUID, str]]) -> int:
+        """Cập nhật các raw_syslogs lỗi dữ liệu cố định sang parse_status='failed' kèm lý do để không chặn backlog."""
+        if not failed_items:
+            return 0
+        if getattr(conn, "autocommit", False):
+            conn.autocommit = False
+
+        values = []
+        for raw_id, reason in failed_items:
+            clean_reason = (reason or "").strip() or "permanent_data_error"
+            # Rút gọn lý do để an toàn khi lưu vào parse_error
+            values.append((str(raw_id), clean_reason[:500]))
+
+        try:
+            with conn.cursor() as cur:
+                execute_values(
+                    cur,
+                    """
+                    UPDATE public.raw_syslogs AS r
+                    SET parse_status = 'failed',
+                        parse_error = v.parse_error
+                    FROM (VALUES %s) AS v(raw_id, parse_error)
+                    WHERE r.raw_id = v.raw_id
+                      AND r.parse_status = 'pending';
+                    """,
+                    values,
+                    template="(%s::uuid, %s)",
+                )
+                updated = getattr(cur, "rowcount", len(values))
+            conn.commit()
+            return int(updated if updated is not None and updated >= 0 else len(values))
+        except Exception:
+            conn.rollback()
+            raise
