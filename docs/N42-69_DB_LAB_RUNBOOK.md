@@ -92,20 +92,31 @@ docker exec n42-db psql -U n42 -d n42 -c "\dt" -c "\du"
    - **Bước 1 — Sao lưu DB cũ ra file nhị phân:**
      ```powershell
      docker exec n42-db pg_dump -U n42 -Fc -f /tmp/backup_n42_old.dump n42
-     if ($LASTEXITCODE -ne 0) { throw "pg_dump failed" }
+     if ($LASTEXITCODE -ne 0) { throw "pg_dump failed with exit code $LASTEXITCODE" }
      docker cp n42-db:/tmp/backup_n42_old.dump ./backup_n42_old.dump
+     if ($LASTEXITCODE -ne 0) { throw "docker cp from container failed with exit code $LASTEXITCODE" }
      docker exec n42-db rm -f /tmp/backup_n42_old.dump
+     if ($LASTEXITCODE -ne 0) { throw "cleanup dump in container failed with exit code $LASTEXITCODE" }
      ```
    - **Bước 2 — Khôi phục thử vào DB tạm và đối soát theo schema gốc trước khi xóa volume:**
+     *(Mọi lệnh đều kiểm tra `$LASTEXITCODE` ngay sau khi chạy để dừng tức thì nếu có lỗi, tuyệt đối không để lệnh `DROP DATABASE` phía sau che mất mã lỗi.)*
      ```powershell
      docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS n42_old_verify_tmp;" -c "CREATE DATABASE n42_old_verify_tmp OWNER n42;"
+     if ($LASTEXITCODE -ne 0) { throw "create temp db failed with exit code $LASTEXITCODE" }
      docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;" -c "SELECT timescaledb_pre_restore();"
+     if ($LASTEXITCODE -ne 0) { throw "timescaledb_pre_restore failed with exit code $LASTEXITCODE" }
      docker cp ./backup_n42_old.dump n42-db:/tmp/backup_n42_old.dump
+     if ($LASTEXITCODE -ne 0) { throw "docker cp to container failed with exit code $LASTEXITCODE" }
      docker exec n42-db pg_restore --exit-on-error -U n42 -d n42_old_verify_tmp --no-owner /tmp/backup_n42_old.dump
      if ($LASTEXITCODE -ne 0) { throw "pg_restore failed with exit code $LASTEXITCODE" }
      docker exec n42-db rm -f /tmp/backup_n42_old.dump
-     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();" -c "\dt" -c "SELECT count(*) AS old_alert_events FROM public.alert_events;" -c "SELECT id, hostname FROM public.alert_events LIMIT 1;"
+     if ($LASTEXITCODE -ne 0) { throw "cleanup temp dump failed with exit code $LASTEXITCODE" }
+     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
+     if ($LASTEXITCODE -ne 0) { throw "timescaledb_post_restore failed with exit code $LASTEXITCODE" }
+     docker exec n42-db psql -U n42 -d n42_old_verify_tmp -v ON_ERROR_STOP=1 -c "\dt" -c "SELECT count(*) AS old_alert_events FROM public.alert_events;" -c "SELECT id, hostname FROM public.alert_events LIMIT 1;"
+     if ($LASTEXITCODE -ne 0) { throw "restore verification query failed with exit code $LASTEXITCODE" }
      docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE n42_old_verify_tmp;"
+     if ($LASTEXITCODE -ne 0) { throw "drop temp db failed with exit code $LASTEXITCODE" }
      ```
    - **Bước 3 — Chỉ sau khi Bước 2 restore & đối soát thành công**, giữ nguyên `./backup_n42_old.dump` trên host rồi mới xóa volume cũ và dựng lại volume mới theo **Mục 3.1**:
      ```powershell
@@ -162,6 +173,10 @@ docker exec -it n42-db psql -h 127.0.0.1 -U n42_app -d n42 -W -c "TRUNCATE publi
 **Kiểm tra kết nối từ môi trường Python backend theo `DATABASE_URL` đã công bố:**
 
 ```powershell
+# Nạp biến từ .env vào tiến trình PowerShell hiện tại
+Get-Content .env | Where-Object { $_ -match '^\s*[^#]\S+=' } | ForEach-Object { $k, $v = $_ -split '=', 2; [Environment]::SetEnvironmentVariable($k.Trim(), $v.Trim()) }
+
+# Smoke kết nối đúng bằng role n42_app qua DATABASE_URL
 python -c "import os, psycopg2; conn = psycopg2.connect(os.environ['DATABASE_URL']); cur = conn.cursor(); cur.execute('SELECT current_user, current_database()'); print(cur.fetchone()); conn.close()"
 ```
 
@@ -204,21 +219,31 @@ python -c "import os, psycopg2; conn = psycopg2.connect(os.environ['DATABASE_URL
 ```powershell
 # 1. Sao lưu DB n42 ra file nhị phân và copy ra host
 docker exec n42-db pg_dump -U n42 -Fc -f /tmp/backup_n42.dump n42
-if ($LASTEXITCODE -ne 0) { throw "pg_dump failed" }
+if ($LASTEXITCODE -ne 0) { throw "pg_dump failed with exit code $LASTEXITCODE" }
 docker cp n42-db:/tmp/backup_n42.dump ./backup_n42.dump
+if ($LASTEXITCODE -ne 0) { throw "docker cp from container failed with exit code $LASTEXITCODE" }
 docker exec n42-db rm -f /tmp/backup_n42.dump
+if ($LASTEXITCODE -ne 0) { throw "cleanup dump in container failed with exit code $LASTEXITCODE" }
 
-# 2. Khôi phục vào DB tạm/mới (TimescaleDB pre/post restore, dừng ngay nếu lỗi)
+# 2. Khôi phục vào DB tạm/mới (TimescaleDB pre/post restore, dừng ngay nếu bất kỳ bước nào lỗi)
 docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS n42_restore_tmp;" -c "CREATE DATABASE n42_restore_tmp OWNER n42;"
+if ($LASTEXITCODE -ne 0) { throw "create temp db failed with exit code $LASTEXITCODE" }
 docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;" -c "SELECT timescaledb_pre_restore();"
+if ($LASTEXITCODE -ne 0) { throw "timescaledb_pre_restore failed with exit code $LASTEXITCODE" }
 docker cp ./backup_n42.dump n42-db:/tmp/backup_n42.dump
+if ($LASTEXITCODE -ne 0) { throw "docker cp to container failed with exit code $LASTEXITCODE" }
 docker exec n42-db pg_restore --exit-on-error -U n42 -d n42_restore_tmp --no-owner /tmp/backup_n42.dump
 if ($LASTEXITCODE -ne 0) { throw "pg_restore failed with exit code $LASTEXITCODE" }
 docker exec n42-db rm -f /tmp/backup_n42.dump
+if ($LASTEXITCODE -ne 0) { throw "cleanup temp dump failed with exit code $LASTEXITCODE" }
 docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
+if ($LASTEXITCODE -ne 0) { throw "timescaledb_post_restore failed with exit code $LASTEXITCODE" }
 
-# 3. Đối soát hypertable, số dòng và bản ghi mẫu sau restore (Storage v2)
+# 3. Đối soát hypertable, số dòng và bản ghi mẫu sau restore (Storage v2), rồi dọn DB tạm
 docker exec n42-db psql -U n42 -d n42_restore_tmp -v ON_ERROR_STOP=1 -c "SELECT hypertable_name, num_dimensions FROM timescaledb_information.hypertables;" -c "SELECT count(*) AS device_rows FROM public.devices;" -c "SELECT id, hostname FROM public.devices LIMIT 1;"
+if ($LASTEXITCODE -ne 0) { throw "restore verification query failed with exit code $LASTEXITCODE" }
+docker exec n42-db psql -U n42 -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE n42_restore_tmp;"
+if ($LASTEXITCODE -ne 0) { throw "drop temp db failed with exit code $LASTEXITCODE" }
 ```
 
 ### 6.2 Đầu mối & Phụ thuộc còn mở
