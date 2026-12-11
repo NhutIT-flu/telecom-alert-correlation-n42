@@ -37,6 +37,7 @@ class FakeCursor:
         self.db = db
         self.conn = conn
         self._rows: List[Tuple[Any, ...]] = []
+        self.rowcount: int = -1
 
     def __enter__(self) -> "FakeCursor":
         return self
@@ -158,12 +159,18 @@ class FakeCursor:
             return
 
         if normalized.startswith("UPDATE public.raw_syslogs AS r SET parse_status = 'failed'"):
+            updated_count = 0
             for rid, parse_error in argslist:
-                target = self.conn.staged_raw.get(rid) or dict(self.db.raw_syslogs[rid])
+                existing = self.conn.staged_raw.get(rid) or self.db.raw_syslogs.get(rid)
+                if existing is None:
+                    continue
+                target = dict(existing)
                 if target["parse_status"] == "pending":
                     target["parse_status"] = "failed"
                     target["parse_error"] = parse_error
                     self.conn.staged_raw[rid] = target
+                    updated_count += 1
+            self.rowcount = updated_count
             return
 
         raise AssertionError(f"Unexpected SQL in FakeCursor.execute_values: {normalized}")
@@ -880,21 +887,27 @@ async def test_shutdown_blocks_during_final_flush_commit_respects_deadline_and_r
         ),
         connection_factory=lambda _dsn: BlockingFinalFlushConnection(db),
     )
-    await queue.put(_make_cisco_raw(source_ip="10.5.0.1", state="Down"))
-    await queue.put(_make_cisco_raw(source_ip="10.5.0.2", state="Up"))
     await worker.start()
-    # Chờ worker gom cả 2 bản tin vào buffer (chưa đủ batch_size=5 nên chờ flush_interval=5s)
-    for _ in range(40):
-        if worker.metrics.in_memory_pending == 2:
-            break
-        await asyncio.sleep(0.01)
-    assert worker.metrics.in_memory_pending == 2
+    await asyncio.sleep(0.02)
+    assert worker.metrics.in_memory_pending == 0
+
+    final_flush_entered = asyncio.Event()
+    orig_final_flush = worker._drain_and_flush_on_shutdown
+
+    async def _spy_final_flush(*, deadline: Optional[float] = None) -> int:
+        final_flush_entered.set()
+        await queue.put(_make_cisco_raw(source_ip="10.5.0.1", state="Down"))
+        await queue.put(_make_cisco_raw(source_ip="10.5.0.2", state="Up"))
+        return await orig_final_flush(deadline=deadline)
+
+    worker._drain_and_flush_on_shutdown = _spy_final_flush  # type: ignore[method-assign]
 
     started_stop = time.monotonic()
     report = await worker.stop()
     elapsed = time.monotonic() - started_stop
 
     try:
+        assert final_flush_entered.is_set()
         assert commit_started.is_set()
         assert elapsed < 0.5
         assert db.commit_calls == 1
@@ -1000,3 +1013,39 @@ async def test_mark_raw_failed_error_does_not_report_quarantined_early_and_recov
     assert "Simulated permanent Tx2 DataError" in db.raw_syslogs[bad_rid]["parse_error"]
     assert db.raw_syslogs[good_rid]["parse_status"] == "success"
     assert len(db.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_mark_raw_failed_zero_rows_does_not_report_quarantined() -> None:
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+
+    class AlwaysPermanentDataErrorStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            raise ValueError("Simulated permanent DataError before raw commit")
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        ),
+        store=AlwaysPermanentDataErrorStore(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.99", state="Down"))
+    await worker.start()
+    await asyncio.sleep(0.1)
+
+    assert worker.metrics.dead_letter_events_total == 0
+    assert worker.metrics.failed_events_total == 0
+    assert worker.metrics.in_memory_pending == 1
+
+    report = await worker.stop()
+    assert report.unpersisted_in_buffer_count == 1
+    assert worker.metrics.dead_letter_events_total == 0
