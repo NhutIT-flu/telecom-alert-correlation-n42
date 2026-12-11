@@ -422,4 +422,3 @@ def test_event_read_store_sql_and_psycopg2_error(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(psycopg2, "connect", broken_connect)
     with pytest.raises(EventStoreUnavailable):
         store.list_events(query)
-

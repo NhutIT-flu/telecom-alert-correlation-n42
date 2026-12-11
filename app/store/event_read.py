@@ -223,4 +223,3 @@ class EventReadStore:
         if not rows:
             return None
         return _row_to_event_view(rows[0])
-
