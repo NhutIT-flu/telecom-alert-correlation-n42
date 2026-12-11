@@ -127,4 +127,3 @@ def get_event_by_locator(
             detail={"code": "EVENT_NOT_FOUND", "message": "Event not found"},
         )
     return event
-

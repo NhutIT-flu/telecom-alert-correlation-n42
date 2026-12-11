@@ -270,4 +270,3 @@ def test_events_query_api_timescaledb_integration(
         params={"event_timestamp": "2026-12-11T10:00:00Z"},
     )
     assert loc_replay.status_code == 404
-
