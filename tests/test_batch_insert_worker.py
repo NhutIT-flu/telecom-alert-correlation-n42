@@ -660,6 +660,24 @@ async def test_permanent_error_batch_not_retried_and_does_not_block_next_batch()
     class PoisonThenHealthyStore(TimescaleBatchEventStore):
         def persist_batch(self, conn: Any, items: Any) -> Any:
             if any(it.event_row and it.event_row["source_ip"] == "10.0.1.1" for it in items):
+                # Giả lập Tx1 đã lưu raw nhưng Tx2 gặp lỗi dữ liệu cố định
+                for it in items:
+                    db.raw_syslogs.setdefault(
+                        str(it.raw_id),
+                        {
+                            "raw_id": str(it.raw_id),
+                            "raw_payload": it.raw_row["raw_payload"],
+                            "received_at": it.received_at,
+                            "ingest_source": it.raw_row["ingest_source"],
+                            "correlation_scope": it.raw_row["correlation_scope"],
+                            "source_metadata": it.raw_row["source_metadata"],
+                            "processing_metadata": {},
+                            "parse_status": "pending",
+                            "parse_error": None,
+                            "event_id": None,
+                            "event_received_at": None,
+                        },
+                    )
                 raise ValueError("Simulated permanent constraint error")
             return super().persist_batch(conn, items)
 
@@ -834,3 +852,151 @@ async def test_operational_programming_error_keeps_data_pending() -> None:
     assert worker.metrics.persisted_total == 0
     assert worker.metrics.dead_letter_events_total == 0
     assert report.unpersisted_in_buffer_count == 2
+
+
+@pytest.mark.asyncio
+async def test_shutdown_blocks_during_final_flush_commit_respects_deadline_and_reports_commit_unknown() -> None:
+    import threading
+
+    db = FakeStorageV2Database()
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class BlockingFinalFlushConnection(FakeConnection):
+        def commit(self) -> None:
+            if self.db.commit_calls + 1 == 2:
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=5,
+            flush_interval_seconds=5.0,
+            shutdown_timeout_seconds=0.15,
+        ),
+        connection_factory=lambda _dsn: BlockingFinalFlushConnection(db),
+    )
+    await queue.put(_make_cisco_raw(source_ip="10.5.0.1", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.5.0.2", state="Up"))
+    await worker.start()
+    # Chờ worker gom cả 2 bản tin vào buffer (chưa đủ batch_size=5 nên chờ flush_interval=5s)
+    for _ in range(40):
+        if worker.metrics.in_memory_pending == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert worker.metrics.in_memory_pending == 2
+
+    started_stop = time.monotonic()
+    report = await worker.stop()
+    elapsed = time.monotonic() - started_stop
+
+    try:
+        assert commit_started.is_set()
+        assert elapsed < 0.5
+        assert db.commit_calls == 1
+        assert worker.metrics.persisted_total == 0
+        assert report.commit_unknown_count == 2
+        assert len(report.commit_unknown_ids) == 2
+        assert report.unpersisted_count == 0
+    finally:
+        release_commit.set()
+        await asyncio.sleep(0.05)
+    assert db.commit_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_mark_raw_failed_error_does_not_report_quarantined_early_and_recovers() -> None:
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+    bad_rid = str(uuid4())
+    good_rid = str(uuid4())
+    t1 = datetime(2026, 12, 11, 5, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 11, 5, 0, 1, tzinfo=timezone.utc)
+    msg_template = (
+        "LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+        "%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+    )
+    db.raw_syslogs[bad_rid] = {
+        "raw_id": bad_rid,
+        "raw_payload": msg_template,
+        "received_at": t1,
+        "ingest_source": "udp",
+        "correlation_scope": "live",
+        "source_metadata": {"source_ip": "10.6.0.1"},
+        "processing_metadata": {},
+        "parse_status": "pending",
+        "parse_error": None,
+        "event_id": None,
+        "event_received_at": None,
+    }
+    db.raw_syslogs[good_rid] = {
+        "raw_id": good_rid,
+        "raw_payload": msg_template,
+        "received_at": t2,
+        "ingest_source": "udp",
+        "correlation_scope": "live",
+        "source_metadata": {"source_ip": "10.6.0.2"},
+        "processing_metadata": {},
+        "parse_status": "pending",
+        "parse_error": None,
+        "event_id": None,
+        "event_received_at": None,
+    }
+
+    fail_mark = True
+
+    class FlakyMarkFailedStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            if any(str(it.raw_id) == bad_rid for it in items):
+                raise ValueError("Simulated permanent Tx2 DataError on bad_rid")
+            return super().persist_batch(conn, items)
+
+        def mark_raw_syslogs_failed(self, conn: Any, failed_items: Any) -> int:
+            if fail_mark:
+                raise ConnectionError("Simulated DB disconnect during mark_raw_syslogs_failed")
+            for raw_id, reason in failed_items:
+                row = db.raw_syslogs[str(raw_id)]
+                row["parse_status"] = "failed"
+                row["parse_error"] = reason
+            return len(failed_items)
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=2,
+            flush_interval_seconds=0.04,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        ),
+        store=FlakyMarkFailedStore(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+    await worker.start()
+    await asyncio.sleep(0.1)
+
+    # Khi mark_raw_syslogs_failed lỗi: không báo cách ly sớm, bad_rid vẫn pending trên DB
+    assert worker.metrics.dead_letter_events_total == 0
+    assert db.raw_syslogs[bad_rid]["parse_status"] == "pending"
+
+    # DB phục hồi: bad_rid được đánh dấu failed kèm lý do, good_rid tạo đúng 1 event
+    fail_mark = False
+    for _ in range(40):
+        if worker.metrics.dead_letter_events_total >= 1 and worker.metrics.persisted_total >= 1:
+            break
+        await asyncio.sleep(0.02)
+    report = await worker.stop()
+
+    assert report.unpersisted_count == 0
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.persisted_total == 1
+    assert db.raw_syslogs[bad_rid]["parse_status"] == "failed"
+    assert "Simulated permanent Tx2 DataError" in db.raw_syslogs[bad_rid]["parse_error"]
+    assert db.raw_syslogs[good_rid]["parse_status"] == "success"
+    assert len(db.events) == 1
