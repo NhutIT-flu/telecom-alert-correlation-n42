@@ -569,8 +569,16 @@ class BatchInsertWorker:
         if len(batch) == 1:
             item = batch[0]
             try:
-                self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, str(initial_exc))])
-                confirmed_failed_items.append(item)
+                updated = self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, str(initial_exc))])
+                if updated == 1:
+                    confirmed_failed_items.append(item)
+                else:
+                    logger.warning(
+                        "mark_raw_syslogs_failed tác động %s dòng cho raw_id=%s; giữ lại chưa cách ly",
+                        updated,
+                        item.raw_id,
+                    )
+                    unresolved_items.append(item)
             except Exception:
                 close_db_connection_quietly(self._conn)
                 self._conn = None
@@ -584,8 +592,17 @@ class BatchInsertWorker:
             except Exception as item_exc:
                 if _is_permanent_data_error(item_exc):
                     try:
-                        self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, str(item_exc))])
-                        confirmed_failed_items.append(item)
+                        updated = self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, str(item_exc))])
+                        if updated == 1:
+                            confirmed_failed_items.append(item)
+                        else:
+                            logger.warning(
+                                "mark_raw_syslogs_failed tác động %s dòng cho raw_id=%s; giữ lại chưa cách ly",
+                                updated,
+                                item.raw_id,
+                            )
+                            unresolved_items.extend(batch[idx:])
+                            break
                     except Exception:
                         close_db_connection_quietly(self._conn)
                         self._conn = None
