@@ -85,6 +85,7 @@ input:not([type="radio"]) { font-family: var(--mono); font-variant-numeric: tabu
 input:hover, select:hover { border-color: var(--text); }
 select:disabled, input:disabled { color: var(--muted); background: #f1f2ef; border-color: var(--line); cursor: not-allowed; }
 .help-text { margin: var(--s3) 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }
+#connection-status.error { color: var(--error); }
 .availability { margin-top: var(--s4); padding: var(--s3) var(--s4); border-left: 3px solid var(--warning); background: var(--warning-bg); color: var(--warning); font-size: 13px; }
 .availability.ready { background: var(--success-bg); color: var(--success); border-color: var(--success); }
 .settings-section { border-top: 1px solid var(--line); padding-top: var(--s5); margin-top: var(--s5); }

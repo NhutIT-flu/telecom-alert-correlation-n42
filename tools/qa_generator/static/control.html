@@ -6,7 +6,7 @@
   <link rel="stylesheet" href="/style.css"><script src="/control.js" defer></script>
 </head>
 <body class="lab-control">
-  <header class="app-header"><a class="brand" href="/"><span class="brand-mark">N42</span> Lab Control</a><a href="/generator">Mở bộ sinh log</a></header>
+  <header class="app-header"><a class="brand" href="/"><span class="brand-mark">N42</span> Lab Control</a></header>
   <main>
     <section class="page-heading"><div><h1>Điều khiển thiết bị lab</h1><p>Chạy kịch bản và đối chiếu syslog ở bộ nhận BE1.</p></div></section>
     <div id="backend-notice" class="message error" role="status" hidden></div>
@@ -22,13 +22,19 @@
           </select>
         </label>
         <p id="vendor-unavailable" class="availability" role="status" hidden></p>
+        <label id="device-type-field" for="device-type" class="control-vendor">Loại thiết bị
+          <select id="device-type">
+            <option value="xrv">XRv · IOS XR</option>
+            <option value="nexus">Nexus · NX-OS</option>
+          </select>
+        </label>
         <form id="connection-form" method="post">
-          <h3>Kết nối router</h3>
+          <h3>Kết nối thiết bị</h3>
           <label for="console-host">IPv4 máy chủ PNETLab
             <input id="console-host" inputmode="decimal" maxlength="15" required>
           </label>
           <label for="console-port">Cổng console
-            <input id="console-port" type="number" min="1" max="65535" required>
+            <input id="console-port" type="number" min="1" max="65535" aria-describedby="connection-status" required>
           </label>
           <label for="console-username">Tên đăng nhập console
             <input id="console-username" value="cisco" autocomplete="username" maxlength="128" required>
@@ -37,7 +43,7 @@
             <input id="console-password" type="password" autocomplete="off" maxlength="256" required>
           </label>
           <div class="action-bar">
-            <button id="connect-router" class="button" type="submit" disabled>Kết nối router</button>
+            <button id="connect-router" class="button" type="submit" disabled>Kết nối thiết bị</button>
             <button id="disconnect-router" class="button" type="button" hidden>Ngắt kết nối</button>
           </div>
           <p id="connection-status" class="help-text" role="status" hidden></p>
@@ -50,7 +56,8 @@
           <div id="interface-field" class="wide" hidden><dt>Cổng KB-01</dt><dd id="interface"></dd></div>
           <div id="bgp-target" class="wide" hidden><dt>Peer thử nghiệm KB-05</dt><dd id="bgp-peer"></dd></div>
         </dl>
-        <label for="action">Thao tác
+        <p class="message">KB-02, KB-07 và KB-08 dùng bộ giả lập sinh log và không cần kết nối thiết bị. KB-01 và KB-05 cần kết nối XRv.</p>
+        <label for="action">Kịch bản và thao tác
           <select id="action" aria-describedby="action-help">
             <option value="check">Kiểm tra cổng · chỉ đọc</option>
             <option value="cycle">KB-01 · Một chu kỳ tắt/bật cổng</option>
@@ -64,9 +71,28 @@
               <option value="recover">Khôi phục cổng về up/up</option>
               <option value="bgp_recover" hidden disabled>Khôi phục peer BGP về Established</option>
             </optgroup>
+            <optgroup label="Chạy không cần kết nối thiết bị">
+              <option value="kb02">KB-02 · Lỗi module nguồn — Sử dụng bộ giả lập sinh log</option>
+              <option value="kb07" selected>KB-07 · Syslog sai định dạng — Sử dụng bộ giả lập sinh log</option>
+              <option value="kb08">KB-08 · Tải và phục hồi — Sử dụng bộ giả lập sinh log</option>
+            </optgroup>
           </select>
         </label>
         <p id="action-help" class="help-text"></p>
+        <label id="simulation-case-field" for="simulation-case" hidden>Ca kiểm thử KB-07
+          <select id="simulation-case" disabled></select>
+        </label>
+        <label id="byte-limit-field" for="byte-limit" hidden>Giới hạn datagram theo build (byte)
+          <input id="byte-limit" type="number" min="1" max="65508" required disabled>
+        </label>
+        <div id="load-fields" class="form-grid" hidden>
+          <label for="load-rate">Tốc độ mục tiêu (bản tin/giây)
+            <select id="load-rate" disabled><option>200</option><option>500</option><option>1000</option></select>
+          </label>
+          <label for="load-duration">Thời lượng (giây)
+            <input id="load-duration" type="number" min="1" max="3600" value="600" required disabled>
+          </label>
+        </div>
         <p id="bgp-help" class="help-text" hidden>Để bật KB-05, khai báo QA_CONTROL_BGP_PEER và QA_CONTROL_BGP_AS trong .env của Docker Compose.</p>
         <label id="channel-field" class="control-vendor" for="channel" hidden>Kênh đầu ra
           <select id="channel" aria-describedby="channel-help">
@@ -105,9 +131,9 @@
       </div>
       <div id="control-results" class="inspection">
         <section class="preview-section" aria-labelledby="result-heading">
-          <div class="section-heading"><h2 id="result-heading">Kết quả điều khiển</h2><span id="status" class="status-label" role="status">Chưa chạy</span></div>
+          <div class="section-heading"><h2 id="result-heading">Kết quả kiểm thử</h2><span id="status" class="status-label" role="status">Chưa chạy</span></div>
           <p id="run-target" class="control-run-target mono" hidden></p>
-          <p id="phase" class="control-phase" role="status">Chọn thao tác chỉ đọc để kiểm tra kết nối với thiết bị.</p>
+          <p id="phase" class="control-phase" role="status">Chọn kịch bản để bắt đầu.</p>
           <dl id="state" class="control-states" hidden>
             <div><dt>Trước</dt><dd id="before">—</dd></div>
             <div id="during-state" hidden><dt>Trong lúc thử</dt><dd id="during">—</dd></div>
@@ -116,6 +142,9 @@
           <p id="be1-state" class="run-disclaimer" hidden></p>
           <p id="output-state" class="help-text" hidden></p>
           <a id="download-syslog" class="downloads" hidden>Tải file log</a>
+          <a id="download-binary" class="downloads" hidden>Tải mẫu lỗi dạng byte</a>
+          <a id="download-report" class="downloads" hidden>Tải báo cáo lượt chạy</a>
+          <a id="download-evidence" class="downloads" hidden>Tải đối soát từng mẫu</a>
           <button id="stop-control" class="button danger" type="button" hidden>Dừng lượt đang chạy và thử khôi phục</button>
           <details id="run-log" class="control-details" hidden>
             <summary>Nhật ký thao tác (UTC)</summary>
@@ -123,7 +152,7 @@
           </details>
         </section>
         <details class="control-details" id="run-history" hidden>
-          <summary>Lịch sử điều khiển</summary>
+          <summary>Lịch sử kiểm thử</summary>
           <ul id="control-history" class="history control-history"></ul>
         </details>
       </div>

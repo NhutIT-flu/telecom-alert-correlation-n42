@@ -1,6 +1,7 @@
 """N42-11 outputs; HTTP uses the transitional N42-14 raw_message profile."""
 
 import http.client
+from http import HTTPStatus
 import ipaddress
 import json
 import socket
@@ -90,8 +91,8 @@ class Output:
             except (OSError, http.client.HTTPException) as exc:
                 conn.close()
                 raise HTTPOutcomeUnknown("Mất phản hồi; không tự gửi lại POST") from exc
-            if not 200 <= status < 300:
-                raise RuntimeError(f"HTTP {status}")
+            if status != HTTPStatus.CREATED:
+                raise RuntimeError(f"BE1 trả HTTP {status}, mong đợi HTTP 201")
             return status
 
     def close(self):
