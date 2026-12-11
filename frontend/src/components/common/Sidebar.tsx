@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import {
   Clock,
   Server,
@@ -32,7 +32,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
   ];
 
   return (
-    <aside className="w-64 border-r border-slate-800 bg-slate-900/50 flex flex-col justify-between p-4">
+    <aside className="w-64 border-r border-white/10 bg-[#111316] flex flex-col justify-between p-4">
       <div>
         <div className="px-3 mb-3 text-xs font-medium text-slate-500">
           Mục điều hành
@@ -47,11 +47,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
                 onClick={() => onSelectTab(item.id)}
                 className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
                   isActive
-                    ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/35'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/5'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-cyan-400' : 'text-slate-500'}`} />
+                <Icon className={`w-4 h-4 ${isActive ? 'text-cyan-400' : 'text-zinc-500'}`} />
                 <span>{item.label}</span>
               </button>
             );

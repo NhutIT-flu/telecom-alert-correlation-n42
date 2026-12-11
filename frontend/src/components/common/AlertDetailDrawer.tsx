@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import {
   X,
   Terminal,
@@ -93,7 +93,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#050507]/75 backdrop-blur-sm p-4 animate-fadeIn"
       onClick={onClose}
     >
       <div
@@ -102,10 +102,10 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
         aria-modal="true"
         aria-label={`Chi tiết sự kiện từ ${event.hostname}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[90vh] rounded-xl border border-slate-800 bg-slate-900/95 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-2xl max-h-[90vh] rounded-xl border border-white/10 bg-[#141619]/95 shadow-2xl flex flex-col overflow-hidden"
       >
       {/* Header panel */}
-      <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+      <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-[#050507]/60">
         <div className="space-y-1 overflow-hidden pr-2">
           <div className="flex items-center space-x-2">
             <SeverityBadge severity={event.severity} severityLabel={event.severity_label} />
@@ -124,7 +124,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Đóng bảng chi tiết"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition focus:outline-none focus:ring-1 focus:ring-cyan-500 shrink-0"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-zinc-900 transition focus:outline-none focus:ring-1 focus:ring-cyan-500 shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
@@ -138,7 +138,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
             <ShieldAlert className="w-3.5 h-3.5 text-cyan-400" />
             <span>Thông điệp chuẩn hóa</span>
           </label>
-          <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 leading-relaxed font-medium">
+          <div className="p-3 rounded-lg bg-[#050507]/80 border border-white/10 text-slate-200 leading-relaxed font-medium">
             {event.message}
           </div>
         </div>
@@ -150,37 +150,37 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
             <span>Thuộc tính định danh & Mạng</span>
           </label>
           <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5 col-span-2">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5 col-span-2">
               <span className="text-[11px] text-slate-500 block">Event UUID</span>
               <span className="font-mono text-slate-300 break-all select-all">
                 {event.id}
               </span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">IP Nguồn (Lab 10.10.x)</span>
               <span className="font-mono text-cyan-400">{event.source_ip}</span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Tiến trình (Program)</span>
               <span className="font-mono text-slate-300">{event.program || '—'}</span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Thời gian sự kiện (UTC)</span>
               <span className="font-mono text-slate-300">
                 {new Date(event.event_timestamp).toISOString()}
               </span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Thời gian tiếp nhận (UTC)</span>
               <span className="font-mono text-slate-300">
                 {new Date(event.received_at).toISOString()}
               </span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Phân loại (Category)</span>
               <span className="font-mono text-emerald-400">{event.category || '—'}</span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Cơ sở ghi (Facility)</span>
               <span className="font-mono text-slate-300">
                 {event.facility !== undefined && event.facility !== null && event.facility >= 0
@@ -188,13 +188,13 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
                   : '—'}
               </span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Cổng / Trạng thái</span>
               <span className="font-mono text-slate-300">
                 {event.interface ? `${event.interface}${event.state ? ` (${event.state})` : ''}` : '—'}
               </span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/80 space-y-0.5">
+            <div className="p-2.5 rounded-lg bg-[#050507]/50 border border-white/10/80 space-y-0.5">
               <span className="text-[11px] text-slate-500 block">Mã Mnemonic / Nguồn TS</span>
               <span className="font-mono text-amber-300/90">
                 {event.mnemonic || '—'}{event.timestamp_origin ? ` · ${event.timestamp_origin}` : ''}
@@ -230,19 +230,19 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
             </button>
           </div>
 
-          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-emerald-300/90 break-all leading-relaxed whitespace-pre-wrap select-all max-h-48 overflow-y-auto">
+          <div className="p-3 rounded-lg bg-[#050507] border border-white/10 font-mono text-[11px] text-emerald-300/90 break-all leading-relaxed whitespace-pre-wrap select-all max-h-48 overflow-y-auto">
             {event.raw_payload || '—'}
           </div>
         </div>
       </div>
 
       {/* Footer */}
-      <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-500">
+      <div className="px-5 py-3 border-t border-white/10 bg-[#050507]/60 flex items-center justify-between text-xs text-slate-500">
         <span>Nhấn Esc hoặc click bên ngoài để đóng</span>
         <button
           type="button"
           onClick={onClose}
-          className="px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+          className="px-3 py-1 rounded-md bg-zinc-900 hover:bg-slate-700 text-slate-200 transition"
         >
           Đóng
         </button>

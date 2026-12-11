@@ -63,8 +63,8 @@ export const SEVERITY_META: Record<
   },
   DEBUG: {
     label: 'Gỡ lỗi (DEBUG)',
-    color: '#A5A5A5',
-    bgColor: 'rgba(165, 165, 165, 0.85)',
+    color: '#8b5cf6',
+    bgColor: 'rgba(139, 92, 246, 0.85)',
   },
   UNKNOWN: {
     label: 'Không xác định (UNKNOWN)',

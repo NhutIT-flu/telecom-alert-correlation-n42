@@ -4,8 +4,8 @@
 
 body {
   margin: 0;
-  background-color: #0a0e17;
-  color: #f8fafc;
+  background-color: #050507;
+  color: #f4f4f5;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -13,4 +13,95 @@ body {
 #root {
   min-height: 100vh;
   width: 100%;
+}
+
+/* Light theme overrides (unslop: quiet light neutral, high-contrast accent) */
+html[data-theme='light'] body,
+html[data-theme='light'] #root,
+html[data-theme='light'] main {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+html[data-theme='light'] .bg-\[\#050507\],
+html[data-theme='light'] .bg-\[\#0a0b0d\],
+html[data-theme='light'] [class*='bg-\[\#050507\]'],
+html[data-theme='light'] .bg-black,
+html[data-theme='light'] [class*='bg-black'],
+html[data-theme='light'] .bg-slate-950,
+html[data-theme='light'] [class*='bg-slate-950'],
+html[data-theme='light'] select {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+html[data-theme='light'] .bg-\[\#111316\],
+html[data-theme='light'] .bg-\[\#141619\],
+html[data-theme='light'] [class*='bg-\[\#141619\]\/'],
+html[data-theme='light'] [class*='bg-slate-900'] {
+  background-color: #ffffff !important;
+}
+
+html[data-theme='light'] .bg-zinc-900,
+html[data-theme='light'] .bg-zinc-800,
+html[data-theme='light'] .bg-black\/60,
+html[data-theme='light'] .bg-black\/40,
+html[data-theme='light'] [class*='bg-slate-800'],
+html[data-theme='light'] [class*='bg-zinc-800'],
+html[data-theme='light'] [class*='bg-zinc-900'] {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Giữ độ tương phản cao cho badge severity trên nền sáng */
+html[data-theme='light'] .text-red-300,
+html[data-theme='light'] .text-red-400 {
+  color: #b91c1c !important;
+}
+html[data-theme='light'] .text-orange-300,
+html[data-theme='light'] .text-orange-400 {
+  color: #c2410c !important;
+}
+html[data-theme='light'] .text-amber-300,
+html[data-theme='light'] .text-amber-400,
+html[data-theme='light'] .text-yellow-300,
+html[data-theme='light'] .text-yellow-400 {
+  color: #b45309 !important;
+}
+html[data-theme='light'] .text-emerald-300,
+html[data-theme='light'] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html[data-theme='light'] .border-white\/10,
+html[data-theme='light'] .border-white\/15,
+html[data-theme='light'] [class*='border-slate-800'],
+html[data-theme='light'] [class*='border-slate-700'] {
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+html[data-theme='light'] .text-white,
+html[data-theme='light'] .text-zinc-100,
+html[data-theme='light'] .text-slate-100,
+html[data-theme='light'] .text-slate-200,
+html[data-theme='light'] .text-slate-300,
+html[data-theme='light'] .text-zinc-300 {
+  color: #0f172a !important;
+}
+
+html[data-theme='light'] .bg-cyan-600,
+html[data-theme='light'] .bg-red-600 {
+  color: #ffffff !important;
+}
+
+html[data-theme='light'] .text-zinc-400,
+html[data-theme='light'] .text-slate-400,
+html[data-theme='light'] .text-slate-500,
+html[data-theme='light'] .text-zinc-500 {
+  color: #475569 !important;
+}
+
+html[data-theme='light'] .text-cyan-400,
+html[data-theme='light'] .text-cyan-300 {
+  color: #0891b2 !important;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+﻿import { useCallback, useMemo, useState } from 'react';
 import {
   BarElement,
   CategoryScale,
@@ -8,6 +8,7 @@ import {
   Title,
   Tooltip,
   type ChartOptions,
+  type Plugin,
 } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
@@ -27,6 +28,25 @@ ChartJS.register(
   Tooltip,
   Legend,
 );
+
+const barGlowPlugin: Plugin<'bar'> = {
+  id: 'barGlow',
+  beforeDatasetDraw(chart, args) {
+    const { ctx } = chart;
+    const dataset = chart.data.datasets[args.index];
+    ctx.save();
+    ctx.shadowColor =
+      typeof dataset.borderColor === 'string'
+        ? dataset.borderColor
+        : 'rgba(255, 255, 255, 0.35)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+  },
+  afterDatasetDraw(chart) {
+    chart.ctx.restore();
+  },
+};
 
 type TimeRangeKey = '15m' | '1h' | '6h' | '24h';
 
@@ -120,6 +140,11 @@ export function AlertStatisticsChart() {
         backgroundColor: SEVERITY_META[severity].bgColor,
         borderColor: SEVERITY_META[severity].color,
         borderWidth: 1,
+        borderRadius: 3,
+        hoverBorderColor: '#ffffff',
+        hoverBorderWidth: 1.5,
+        barPercentage: 0.72,
+        categoryPercentage: 0.8,
         stack: 'alerts',
       })),
     };
@@ -137,7 +162,7 @@ export function AlertStatisticsChart() {
         legend: {
           position: 'bottom',
           labels: {
-            color: '#94a3b8',
+            color: '#a1a1aa',
             boxWidth: 12,
             padding: 16,
           },
@@ -150,15 +175,15 @@ export function AlertStatisticsChart() {
         x: {
           stacked: true,
           ticks: {
-            color: '#94a3b8',
+            color: '#a1a1aa',
           },
           grid: {
-            color: 'rgba(148, 163, 184, 0.12)',
+            color: 'rgba(255, 255, 255, 0.08)',
           },
           title: {
             display: true,
             text: 'Thời gian',
-            color: '#94a3b8',
+            color: '#a1a1aa',
           },
         },
         y: {
@@ -166,15 +191,15 @@ export function AlertStatisticsChart() {
           beginAtZero: true,
           ticks: {
             precision: 0,
-            color: '#94a3b8',
+            color: '#a1a1aa',
           },
           grid: {
-            color: 'rgba(148, 163, 184, 0.12)',
+            color: 'rgba(255, 255, 255, 0.08)',
           },
           title: {
             display: true,
             text: 'Số lượng cảnh báo (event)',
-            color: '#94a3b8',
+            color: '#a1a1aa',
           },
         },
       },
@@ -188,14 +213,14 @@ export function AlertStatisticsChart() {
   return (
     <section
       aria-label="Biểu đồ thống kê cảnh báo"
-      className="rounded-xl border border-slate-800 bg-slate-900/70 p-5"
+      className="rounded-xl border border-white/10 bg-[#141619] p-5"
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">
+          <h2 className="text-base font-semibold text-zinc-100">
             Thống kê cảnh báo theo thời gian
           </h2>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-zinc-400">
             {lastUpdated
               ? `Cập nhật lúc ${formatTimeLabel(lastUpdated)}`
               : 'Đang đồng bộ dữ liệu...'}
@@ -206,7 +231,7 @@ export function AlertStatisticsChart() {
           <div
             role="group"
             aria-label="Chọn khoảng thời gian"
-            className="inline-flex rounded-lg border border-slate-800 bg-slate-950/60 p-0.5"
+            className="inline-flex rounded-lg border border-white/10 bg-black/60 p-0.5"
           >
             {TIME_RANGES.map((item) => (
               <button
@@ -216,8 +241,8 @@ export function AlertStatisticsChart() {
                 aria-pressed={rangeKey === item.key}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-cyan-500 ${
                   rangeKey === item.key
-                    ? 'bg-slate-800 text-cyan-400'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/30'
+                    : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
                 }`}
               >
                 {item.label}
@@ -225,13 +250,13 @@ export function AlertStatisticsChart() {
             ))}
           </div>
 
-          <label className="flex items-center gap-1.5 text-xs text-slate-400">
+          <label className="flex items-center gap-1.5 text-xs text-zinc-400">
             <span>Gộp:</span>
             <select
               aria-label="Chọn khoảng gộp dữ liệu"
               value={bucket}
               onChange={(e) => setBucket(e.target.value as StatisticsBucket)}
-              className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+              className="rounded-md border border-white/15 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
             >
               {bucketOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -246,7 +271,7 @@ export function AlertStatisticsChart() {
             onClick={handleRefresh}
             disabled={isLoading}
             aria-label="Làm mới biểu đồ"
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             Làm mới
@@ -276,7 +301,7 @@ export function AlertStatisticsChart() {
         <div
           role="status"
           aria-live="polite"
-          className="flex h-64 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/40 text-sm text-slate-400"
+          className="flex h-64 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-sm text-zinc-400"
         >
           Đang tải dữ liệu thống kê cảnh báo...
         </div>
@@ -284,13 +309,13 @@ export function AlertStatisticsChart() {
         <div
           role="status"
           aria-live="polite"
-          className="flex h-64 items-center justify-center rounded-lg border border-dashed border-slate-800 bg-slate-950/40 text-sm text-slate-400"
+          className="flex h-64 items-center justify-center rounded-lg border border-dashed border-white/15 bg-black/40 text-sm text-zinc-400"
         >
           Không có cảnh báo nào trong khoảng thời gian đã chọn.
         </div>
       ) : (
         <div className="h-72 w-full">
-          <Bar data={chartData} options={chartOptions} />
+          <Bar data={chartData} options={chartOptions} plugins={[barGlowPlugin]} />
         </div>
       )}
     </section>
