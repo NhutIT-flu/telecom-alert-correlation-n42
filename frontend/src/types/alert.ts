@@ -53,6 +53,63 @@ export interface AlertEvent {
   raw_payload: string;      // Nội dung log thô nhận từ Syslog
   vendor: string;           // CISCO | HUAWEI | LINUX | RFC3164 | RFC5424 | UNKNOWN
   category: string;         // Phân loại do BE2 gán khi chuẩn hóa
+  /** Các trường mở rộng từ EventView OpenAPI v1.0.0 (N42-62) */
+  severity_label?: string;
+  vendor_severity?: number | null;
+  timestamp_origin?: 'PARSED' | 'INFERRED' | 'RECEIVED_FALLBACK' | null;
+  interface?: string | null;
+  state?: 'UP' | 'DOWN' | null;
+  mnemonic?: string | null;
+  parse_status?: string;
+}
+
+/**
+ * EventView — Hợp đồng phản hồi chuẩn OpenAPI 1.0.0 (Ticket N42-62)
+ * Khớp 1-1 với docs/openapi-v1.yaml
+ */
+export interface EventView {
+  id: string;
+  event_timestamp: string;
+  received_at: string;
+  source_ip: string;
+  hostname: string;
+  facility: number | null;
+  severity: number | null;
+  severity_label: string;
+  vendor_severity?: number | null;
+  timestamp_origin?: 'PARSED' | 'INFERRED' | 'RECEIVED_FALLBACK' | null;
+  interface?: string | null;
+  state?: 'UP' | 'DOWN' | null;
+  vendor: string;
+  program?: string | null;
+  mnemonic?: string | null;
+  category?: string;
+  message?: string;
+  parse_status?: string;
+}
+
+/**
+ * Tham số truy vấn GET /api/v1/events theo OpenAPI 1.0.0 (N42-62)
+ * Lưu ý: from và to là BẮT BUỘC (ISO-8601 UTC, from <= to)
+ */
+export interface EventQueryParams {
+  from: string;
+  to: string;
+  hostname?: string;
+  severity?: number;
+  vendor?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+/**
+ * Phản hồi phân trang theo Cursor từ GET /api/v1/events (OpenAPI 1.0.0)
+ */
+export interface EventListResponse {
+  items: EventView[];
+  next_cursor?: string | null;
+  has_more: boolean;
+  total_matched?: number | null;
 }
 
 /** Trạng thái sức khỏe Backend (GET /api/health) */
@@ -60,9 +117,4 @@ export interface ApiHealthResponse {
   status: 'UP' | 'DOWN' | 'MOCK' | string;
   service: string;
   version: string;
-}
-
-/** Phản hồi đếm sự kiện (GET /api/events/count) */
-export interface AlertCountResponse {
-  count: number;
 }

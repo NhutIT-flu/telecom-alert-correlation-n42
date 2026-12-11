@@ -1,0 +1,106 @@
+{
+  "version": "n42-12-v6",
+  "seed": "N42-12-KB01-KB02-v1",
+  "cases": {
+    "KB01-N4": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 4},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"]]
+    },
+    "KB01-N5": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 5},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"], [40,"DOWN"]]
+    },
+    "KB01-N6": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 6},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"], [40,"DOWN"], [50,"UP"]]
+    },
+    "KB01-N20": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 20},
+      "observations": [
+        [-1,"UP"], [0,"DOWN"], [2,"UP"], [4,"DOWN"], [6,"UP"], [8,"DOWN"], [10,"UP"],
+        [12,"DOWN"], [14,"UP"], [16,"DOWN"], [18,"UP"], [20,"DOWN"], [22,"UP"],
+        [24,"DOWN"], [26,"UP"], [28,"DOWN"], [30,"UP"], [32,"DOWN"], [34,"UP"], [36,"DOWN"], [38,"UP"]
+      ]
+    },
+    "KB01-W59": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 5},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"], [59,"DOWN"]]
+    },
+    "KB01-W60": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 4},
+      "incident_expected": {"create_at_second": null, "incident_count": 0},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"], [60,"DOWN"]]
+    },
+    "KB01-W60-CONTINUE": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 6},
+      "incident_expected": {
+        "create_at_second": 59,
+        "incident_count": 1,
+        "append_transition_seconds": [85, 90, 95, 100, 105]
+      },
+      "observations": [
+        [-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"], [59,"DOWN"],
+        [85,"UP"], [90,"DOWN"], [95,"UP"], [100,"DOWN"], [105,"UP"]
+      ]
+    },
+    "KB01-W61": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 4},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [30,"UP"], [61,"DOWN"]]
+    },
+    "KB01-REPEAT": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 4},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [11,"UP"], [20,"DOWN"], [30,"UP"]]
+    },
+    "KB01-PORT": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 3},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [-1,"UP",1,1], [1,"DOWN",1,1], [11,"UP",1,1], [21,"DOWN",1,1]]
+    },
+    "KB01-DEVICE": {
+      "parser": "cisco",
+      "expected_transitions_at_last_event": {"exclusive_start": 3},
+      "observations": [[-1,"UP"], [0,"DOWN"], [10,"UP"], [20,"DOWN"], [-1,"UP",2], [1,"DOWN",2], [11,"UP",2], [21,"DOWN",2]]
+    },
+    "KB02-SCENARIO": {
+      "parser": "rfc3164",
+      "scope": "historical_reference",
+      "source_ip": "10.10.2.10",
+      "parser_expected": {"parse_status": "fallback", "parse_error": "unsupported_format", "raw_preserved": true},
+      "raw": "<131>2026-11-06T15:01:00+07:00 ne40e-bras-01 %%01DEVM/2/POWER_SUPPLY_FAILED(l): Power supply module 2 was failed."
+    },
+    "KB02-RFC3164": {
+      "parser": "rfc3164",
+      "scope": "historical_reference",
+      "source_ip": "10.10.2.10",
+      "parser_expected": {
+        "parse_status": "parsed",
+        "parse_error": null,
+        "raw_preserved": true,
+        "hostname": "ne40e-bras-01",
+        "vendor": "huawei",
+        "mnemonic": "POWER_SUPPLY_FAILED",
+        "message": "Power supply module 2 was failed.",
+        "timestamp": "2026-11-06T08:01:00+00:00",
+        "syslog_severity": 3
+      },
+      "incident_expected": {
+        "profile": "single_hit",
+        "status": "BLOCKED",
+        "business_severity": null,
+        "severity_mapping_status": "pending_approval",
+        "incident_count_if_approved": 1,
+        "requires_source_event_evidence": true
+      },
+      "raw": "<131>Nov  6 15:01:00 ne40e-bras-01 %%01DEVM/2/POWER_SUPPLY_FAILED(l): Power supply module 2 was failed."
+    }
+  }
+}

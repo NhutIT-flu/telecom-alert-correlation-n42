@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Optional
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,3 +15,5 @@ class RawEvent:
     source_ip: str
     received_at: datetime
     channel: Literal["udp", "tcp", "file", "api"]
+    payload_truncated: bool = False
+    original_payload_size: Optional[int] = None

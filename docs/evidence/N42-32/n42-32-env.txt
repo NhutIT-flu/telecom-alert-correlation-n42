@@ -1,0 +1,6 @@
+=== ENV ===
+Linux [lab-wsl2] 6.6.87 (patch 1)-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Mon Apr 21 17:08:54 UTC 2025 x86_64 GNU/Linux
+1d308877fe7cb0707c560d6ebd456417ed0366b0
+net.core.rmem_max = 212992
+net.core.rmem_default = 212992
+net.core.rmem_max = 16777216

@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AxiosError } from 'axios';
+import { alertService, fixtureAdapter } from '../services';
+import { DEFAULT_FILTER_CRITERIA } from '../types';
+import type { AlertEvent, FilterCriteria } from '../types';
+
+export type DataSourceMode = 'api' | 'mock' | 'empty' | 'error';
+
+export interface UseAlertEventsState {
+  events: AlertEvent[];
+  loading: boolean;
+  error: string | null;
+  sourceMode: DataSourceMode;
+  activeSource: 'api' | 'mock';
+  /** Bộ lọc đang chỉnh sửa trên UI */
+  filterCriteria: FilterCriteria;
+  /** Bộ lọc đang được áp dụng để truy vấn */
+  appliedCriteria: FilterCriteria;
+  /** Phân trang theo Cursor (N42-62 / TC-UI-003) */
+  pageNumber: number;
+  pageSize: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+  totalMatched: number | null;
+}
+
+export interface UseAlertEventsActions {
+  setFilterCriteria: (criteria: FilterCriteria) => void;
+  applyFilters: () => void;
+  resetFilters: () => void;
+  setPageSize: (size: number) => void;
+  goToNextPage: () => void;
+  goToPrevPage: () => void;
+  setSourceMode: (mode: DataSourceMode) => void;
+  retry: () => void;
+}
+
+const DEFAULT_PAGE_SIZE = 5;
+
+function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof AxiosError && err.code === 'ERR_CANCELED') return true;
+  if (err instanceof Error) {
+    const cause = (err as Error & { cause?: unknown }).cause;
+    if (cause instanceof DOMException && cause.name === 'AbortError') return true;
+    if (cause instanceof AxiosError && cause.code === 'ERR_CANCELED') return true;
+  }
+  return false;
+}
+
+/**
+ * Custom Hook quản lý vòng đời truy vấn & phân trang Cursor cho bảng cảnh báo (Module M7).
+ *
+ * Đặc tả kỹ thuật (N42-34 / TC-UI-003 / TC-UI-006):
+ * - Tách biệt hoàn toàn fetch logic khỏi UI component.
+ * - Chống Race Condition / Out-of-order response bằng AbortController + requestIdRef.
+ * - Phân trang Cursor ổn định: lưu lịch sử cursorStack để tiến/lùi trang không trùng lặp hoặc sót dòng.
+ * - Thay thế 100% snapshot dữ liệu khi tải lại / retry (không merge dữ liệu cũ khi tập mới rỗng).
+ * - Giữ nguyên bộ lọc hiện hành khi nhấn Retry.
+ */
+export function useAlertEvents(
+  initialMode: DataSourceMode = import.meta.env.VITE_USE_MOCK === 'true' ? 'mock' : 'api'
+): [UseAlertEventsState, UseAlertEventsActions] {
+  const [events, setEvents] = useState<AlertEvent[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [sourceMode, setSourceModeState] = useState<DataSourceMode>(initialMode);
+  const [activeSource, setActiveSource] = useState<'api' | 'mock'>(
+    initialMode === 'api' ? 'api' : 'mock'
+  );
+
+  const [filterCriteria, setFilterCriteria] = useState<FilterCriteria>(DEFAULT_FILTER_CRITERIA);
+  const [appliedCriteria, setAppliedCriteria] = useState<FilterCriteria>(DEFAULT_FILTER_CRITERIA);
+
+  const [pageSize, setPageSizeState] = useState<number>(DEFAULT_PAGE_SIZE);
+  const [currentCursor, setCurrentCursor] = useState<string | null>(null);
+  const [cursorStack, setCursorStack] = useState<(string | null)[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasNextPage, setHasNextPage] = useState<boolean>(false);
+  const [totalMatched, setTotalMatched] = useState<number | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
+
+  const requestIdRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const lockTimeWindow = useCallback((criteria: FilterCriteria, mode: DataSourceMode): FilterCriteria => {
+    if (mode !== 'api') {
+      return criteria;
+    }
+    if (!criteria.startTime || !criteria.endTime) {
+      const endDate = criteria.endTime ? new Date(criteria.endTime) : new Date();
+      const validEndMs = Number.isNaN(endDate.getTime()) ? Date.now() : endDate.getTime();
+      const resolvedEnd = criteria.endTime || new Date(validEndMs).toISOString();
+      const resolvedStart =
+        criteria.startTime || new Date(validEndMs - 24 * 60 * 60 * 1000).toISOString();
+      return {
+        ...criteria,
+        startTime: resolvedStart,
+        endTime: resolvedEnd,
+      };
+    }
+    return criteria;
+  }, []);
+
+  const lockedCriteriaRef = useRef<FilterCriteria>(
+    lockTimeWindow(DEFAULT_FILTER_CRITERIA, initialMode)
+  );
+
+  useEffect(() => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const currentId = ++requestIdRef.current;
+
+    const runQuery = async () => {
+      try {
+        if (sourceMode === 'empty' || sourceMode === 'error') {
+          const fixtureData = await fixtureAdapter.getEvents({
+            mode: sourceMode,
+            delayMs: 300,
+          });
+          if (controller.signal.aborted || currentId !== requestIdRef.current) return;
+          setEvents(fixtureData);
+          setNextCursor(null);
+          setHasNextPage(false);
+          setTotalMatched(fixtureData.length);
+          setActiveSource('mock');
+          setError(null);
+          setLoading(false);
+          return;
+        }
+
+        const result = await alertService.queryEvents({
+          criteria: lockedCriteriaRef.current,
+          limit: pageSize,
+          cursor: currentCursor,
+          signal: controller.signal,
+          forceMock: sourceMode === 'mock',
+        });
+
+        if (controller.signal.aborted || currentId !== requestIdRef.current) return;
+
+        // Thay thế hoàn toàn snapshot mới (không merge dữ liệu cũ)
+        setEvents(result.items);
+        setNextCursor(result.nextCursor);
+        setHasNextPage(result.hasMore);
+        setTotalMatched(result.totalMatched);
+        setActiveSource(result.source);
+        setError(null);
+        setLoading(false);
+      } catch (err: unknown) {
+        if (controller.signal.aborted || isAbortError(err) || currentId !== requestIdRef.current) {
+          return;
+        }
+        const message =
+          err instanceof Error ? err.message : 'Lỗi không xác định khi truy vấn sự kiện.';
+        setError(message);
+        setLoading(false);
+      }
+    };
+
+    void runQuery();
+
+    return () => {
+      controller.abort();
+    };
+  }, [appliedCriteria, currentCursor, pageSize, sourceMode, reloadNonce]);
+
+  const applyFilters = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(filterCriteria, sourceMode);
+    setAppliedCriteria(filterCriteria);
+    setCurrentCursor(null);
+    setCursorStack([]);
+    setReloadNonce((n) => n + 1);
+  }, [filterCriteria, lockTimeWindow, sourceMode]);
+
+  const resetFilters = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(DEFAULT_FILTER_CRITERIA, sourceMode);
+    setFilterCriteria(DEFAULT_FILTER_CRITERIA);
+    setAppliedCriteria(DEFAULT_FILTER_CRITERIA);
+    setCurrentCursor(null);
+    setCursorStack([]);
+    setReloadNonce((n) => n + 1);
+  }, [lockTimeWindow, sourceMode]);
+
+  const setPageSize = useCallback((size: number) => {
+    if (loading) return;
+    setLoading(true);
+    setError(null);
+    lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, sourceMode);
+    setPageSizeState(size);
+    setCurrentCursor(null);
+    setCursorStack([]);
+    setReloadNonce((n) => n + 1);
+  }, [appliedCriteria, loading, lockTimeWindow, sourceMode]);
+
+  const goToNextPage = useCallback(() => {
+    if (loading || !hasNextPage || !nextCursor) return;
+    setLoading(true);
+    setError(null);
+    setCursorStack((prev) => [...prev, currentCursor]);
+    setCurrentCursor(nextCursor);
+  }, [currentCursor, hasNextPage, loading, nextCursor]);
+
+  const goToPrevPage = useCallback(() => {
+    if (loading || cursorStack.length === 0) return;
+    const prevCursor = cursorStack[cursorStack.length - 1];
+    setLoading(true);
+    setError(null);
+    setCursorStack((prev) => prev.slice(0, -1));
+    setCurrentCursor(prevCursor ?? null);
+  }, [cursorStack, loading]);
+
+  const setSourceMode = useCallback((mode: DataSourceMode) => {
+    setLoading(true);
+    setError(null);
+
+    let nextApplied = appliedCriteria;
+    if (mode === 'api') {
+      if (filterCriteria.severity && filterCriteria.severity.length > 1) {
+        setFilterCriteria((prev) => ({ ...prev, severity: [] }));
+      }
+      if (appliedCriteria.severity && appliedCriteria.severity.length > 1) {
+        nextApplied = { ...appliedCriteria, severity: [] };
+        setAppliedCriteria(nextApplied);
+      }
+    }
+
+    lockedCriteriaRef.current = lockTimeWindow(nextApplied, mode);
+    setSourceModeState(mode);
+    setCurrentCursor(null);
+    setCursorStack([]);
+    setReloadNonce((n) => n + 1);
+  }, [appliedCriteria, filterCriteria.severity, lockTimeWindow]);
+
+  const retry = useCallback(() => {
+    // Giữ nguyên bộ lọc và con trỏ hiện hành khi thử lại
+    setLoading(true);
+    setError(null);
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  return [
+    {
+      events,
+      loading,
+      error,
+      sourceMode,
+      activeSource,
+      filterCriteria,
+      appliedCriteria,
+      pageNumber: cursorStack.length + 1,
+      pageSize,
+      hasNextPage,
+      hasPrevPage: cursorStack.length > 0,
+      totalMatched,
+    },
+    {
+      setFilterCriteria,
+      applyFilters,
+      resetFilters,
+      setPageSize,
+      goToNextPage,
+      goToPrevPage,
+      setSourceMode,
+      retry,
+    },
+  ];
+}
