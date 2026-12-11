@@ -278,6 +278,7 @@ export const DashboardOverviewPage: React.FC = () => {
         onReset={resetFilters}
         totalFilteredCount={events.length}
         totalCount={totalMatched !== null ? totalMatched : undefined}
+        singleSeverityMode={sourceMode === 'api'}
       />
 
       {/* Khung nội dung Split View: Bảng sự kiện (trái) + Cột chi tiết (phải) */}

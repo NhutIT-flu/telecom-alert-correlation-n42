@@ -1,0 +1,369 @@
+{
+  "environment": {
+    "python": "3.12.16",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "logical_cpu_count": 12,
+    "postgresql": "16.15"
+  },
+  "workload": {
+    "groups": 1000,
+    "rate": 250,
+    "seconds": 24,
+    "pattern": "steady",
+    "rules": 1,
+    "batch_size": 100,
+    "drain_seconds": 28,
+    "transitions": 6000
+  },
+  "elapsed_seconds": 52.447605,
+  "input_rate_observed": 247.73903038411854,
+  "processed_at_offer_end": 1200,
+  "observed_peak_backlog": 5795,
+  "errors": [],
+  "metrics": {
+    "scope": "live",
+    "elapsed_seconds": 54.42199999999997,
+    "worker": {
+      "coverage_blocked_polls": 107,
+      "events_evaluated_attempts": 2900,
+      "rule_candidates_attempted": 2900,
+      "handler_calls": 2900,
+      "events_committed": 2900,
+      "rule_dispositions_committed": 2900,
+      "batches_committed": 29
+    },
+    "rates_since_worker_start": {
+      "evaluated_attempts_per_second": 53.287273529087535,
+      "committed_per_second": 53.287273529087535
+    },
+    "revision_errors": {},
+    "committed_batch_seconds": {
+      "upper_bounds": [
+        0.01,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        5.0,
+        10.0
+      ],
+      "counts_including_overflow": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        29,
+        0,
+        0,
+        0
+      ],
+      "max": 1.875
+    },
+    "durable": {
+      "input": 7000,
+      "failed": 0,
+      "pending": 4100,
+      "processed": 2900,
+      "oldest_pending_seconds": 42.993589
+    },
+    "runtime": {
+      "status": "running",
+      "inflight": false,
+      "failure_code": null
+    },
+    "cache": {
+      "groups": 1000,
+      "observations": 2900,
+      "evictions": 0
+    },
+    "checkpoint": {
+      "groups": 1000,
+      "observations": 2900,
+      "payload_bytes": 759400
+    },
+    "database_bytes": 22617111,
+    "process_cpu_seconds": 8.453125,
+    "poll_thread_cpu_seconds": 8.0625,
+    "rss_bytes": 42262528,
+    "peak_rss_bytes": 42262528
+  },
+  "reconciliation": {
+    "expected_inputs": 7000,
+    "offered": 7000,
+    "raw": 7000,
+    "durable": 7000,
+    "processed": 2900,
+    "unprocessed": 4100,
+    "bad_inputs": 0,
+    "bad_dispositions": 0,
+    "alerts": 0,
+    "bad_alerts": 0,
+    "expected_alerts": 1000,
+    "wrong_group_evidence": 0,
+    "complete": false,
+    "received_to_first_sampled_cutoff": {
+      "samples": 7000,
+      "p50_ms": 5101.41,
+      "p95_ms": 6006.54,
+      "p99_ms": 6134.94
+    },
+    "sampled_cutoff_to_db_commit_observed": {
+      "samples": 2900,
+      "p50_ms": 22442.65,
+      "p95_ms": 38929.18,
+      "p99_ms": 40639.63
+    },
+    "cutoff_to_ui_visibility": "NOT RUN"
+  },
+  "profile": [
+    {
+      "file": "correlation_poller.py",
+      "function": "run_once",
+      "calls": 136,
+      "self_seconds": 0.004591700000000001,
+      "cumulative_seconds": 81.25547780000001
+    },
+    {
+      "file": "correlation_poller.py",
+      "function": "_poll",
+      "calls": 136,
+      "self_seconds": 0.007307500000000001,
+      "cumulative_seconds": 76.3388786
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "run",
+      "calls": 29,
+      "self_seconds": 0.009639100000000001,
+      "cumulative_seconds": 73.64953290000001
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "_evaluate",
+      "calls": 29,
+      "self_seconds": 0.1079325,
+      "cumulative_seconds": 56.926472200000006
+    },
+    {
+      "file": "correlation_workload.py",
+      "function": "run_load",
+      "calls": 1,
+      "self_seconds": 0.0002502,
+      "cumulative_seconds": 55.1091406
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "recover_before",
+      "calls": 2900,
+      "self_seconds": 0.16715780000000002,
+      "cumulative_seconds": 47.3439361
+    },
+    {
+      "file": "postgres_correlation.py",
+      "function": "_recover_due_alerts",
+      "calls": 2900,
+      "self_seconds": 0.0324715,
+      "cumulative_seconds": 41.914113300000004
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "load_event",
+      "calls": 5800,
+      "self_seconds": 0.11330920000000001,
+      "cumulative_seconds": 7.516171600000001
+    },
+    {
+      "file": "~",
+      "function": "<method 'execute' of 'psycopg2.extensions.cursor' objects>",
+      "calls": 35028,
+      "self_seconds": 44.7141992,
+      "cumulative_seconds": 7.1892249
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "revision_state",
+      "calls": 2900,
+      "self_seconds": 0.028242600000000003,
+      "cumulative_seconds": 6.9394359
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "finish_event",
+      "calls": 2900,
+      "self_seconds": 0.0426209,
+      "cumulative_seconds": 5.830282100000001
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "apply",
+      "calls": 2900,
+      "self_seconds": 0.0315929,
+      "cumulative_seconds": 5.607314700000001
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "blocked_history",
+      "calls": 2900,
+      "self_seconds": 0.0188117,
+      "cumulative_seconds": 4.4117252
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "lock_revision",
+      "calls": 2900,
+      "self_seconds": 0.0194624,
+      "cumulative_seconds": 4.3810319
+    },
+    {
+      "file": "postgres_correlation.py",
+      "function": "_write_checkpoint",
+      "calls": 2900,
+      "self_seconds": 0.0243195,
+      "cumulative_seconds": 3.5000545
+    },
+    {
+      "file": "revision_owner.py",
+      "function": "latest_closed",
+      "calls": 2900,
+      "self_seconds": 0.0063406,
+      "cumulative_seconds": 3.1750615
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "claim",
+      "calls": 29,
+      "self_seconds": 0.0062059,
+      "cumulative_seconds": 3.090606
+    },
+    {
+      "file": "revision_owner.py",
+      "function": "current",
+      "calls": 2900,
+      "self_seconds": 0.0074564,
+      "cumulative_seconds": 3.0353025000000002
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "checkpoint",
+      "calls": 5800,
+      "self_seconds": 0.0333545,
+      "cumulative_seconds": 2.7041926000000003
+    },
+    {
+      "file": "revision_owner.py",
+      "function": "baseline",
+      "calls": 1000,
+      "self_seconds": 0.0057216,
+      "cumulative_seconds": 1.338124
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "existing",
+      "calls": 165,
+      "self_seconds": 0.0022532000000000003,
+      "cumulative_seconds": 0.9097141000000001
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "assert_owner",
+      "calls": 281,
+      "self_seconds": 0.0028671,
+      "cumulative_seconds": 0.8401924000000001
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "prepare",
+      "calls": 29,
+      "self_seconds": 0.0289393,
+      "cumulative_seconds": 0.6317451000000001
+    },
+    {
+      "file": "link_flap.py",
+      "function": "on_event",
+      "calls": 2900,
+      "self_seconds": 0.055208700000000006,
+      "cumulative_seconds": 0.5661253
+    },
+    {
+      "file": "extras.py",
+      "function": "execute_values",
+      "calls": 313,
+      "self_seconds": 0.0068335,
+      "cumulative_seconds": 0.5451673
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "start_attempt",
+      "calls": 29,
+      "self_seconds": 0.0007907000000000001,
+      "cumulative_seconds": 0.41951160000000004
+    },
+    {
+      "file": "link_flap.py",
+      "function": "metadata",
+      "calls": 18401,
+      "self_seconds": 0.06770920000000001,
+      "cumulative_seconds": 0.3982318
+    },
+    {
+      "file": "postgres_correlation.py",
+      "function": "pending_workset",
+      "calls": 29,
+      "self_seconds": 0.020803000000000002,
+      "cumulative_seconds": 0.3591034
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "fingerprint",
+      "calls": 8700,
+      "self_seconds": 0.037158300000000005,
+      "cumulative_seconds": 0.3574912
+    },
+    {
+      "file": "recovery_timer.py",
+      "function": "read",
+      "calls": 165,
+      "self_seconds": 0.0044614,
+      "cumulative_seconds": 0.3358995
+    },
+    {
+      "file": "correlation_input.py",
+      "function": "classify_rule_input",
+      "calls": 5800,
+      "self_seconds": 0.0449905,
+      "cumulative_seconds": 0.2618886
+    },
+    {
+      "file": "link_flap.py",
+      "function": "_check_state",
+      "calls": 9700,
+      "self_seconds": 0.020042800000000003,
+      "cumulative_seconds": 0.24848930000000002
+    },
+    {
+      "file": "correlation_batch.py",
+      "function": "_read_receipt",
+      "calls": 252,
+      "self_seconds": 0.0006324000000000001,
+      "cumulative_seconds": 0.2474937
+    },
+    {
+      "file": "coverage.py",
+      "function": "read_coverage_row",
+      "calls": 194,
+      "self_seconds": 0.000326,
+      "cumulative_seconds": 0.2473488
+    },
+    {
+      "file": "handler_contract.py",
+      "function": "validate_result",
+      "calls": 2900,
+      "self_seconds": 0.0314674,
+      "cumulative_seconds": 0.2301565
+    }
+  ]
+}

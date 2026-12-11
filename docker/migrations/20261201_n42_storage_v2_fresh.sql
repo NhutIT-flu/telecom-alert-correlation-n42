@@ -128,6 +128,15 @@ BEGIN
 END $fn$;
 CREATE TRIGGER trg_rule_revision_immutable BEFORE UPDATE ON public.rules
  FOR EACH ROW EXECUTE FUNCTION public.n42_rule_revision_immutable();
+CREATE FUNCTION public.n42_rule_activation_immutable() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+ IF OLD.activated_at IS NOT NULL AND NEW.activated_at IS DISTINCT FROM OLD.activated_at THEN
+   RAISE EXCEPTION 'first rule activation timestamp is immutable' USING ERRCODE='check_violation';
+ END IF;
+ RETURN NEW;
+END $fn$;
+CREATE TRIGGER trg_rule_activation_immutable BEFORE UPDATE ON public.rules
+ FOR EACH ROW EXECUTE FUNCTION public.n42_rule_activation_immutable();
 CREATE TABLE public.alerts (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), incident_name VARCHAR(255) NOT NULL,
  rule_key VARCHAR(100) NOT NULL, rule_version VARCHAR(100) NOT NULL,

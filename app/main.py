@@ -1,12 +1,12 @@
 from contextlib import asynccontextmanager
 import logging
 import os
-from pathlib import Path
 from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
+from app.api.rules import router as rules_router
 from app.api.ingest import ingest_queue, router as ingest_router
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
@@ -23,11 +23,8 @@ from app.receiver.server import (
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
 )
-from app.services.rule_config_loader import load_rule_configuration
 
 logger = logging.getLogger(__name__)
-
-RULES_PATH = Path(__file__).resolve().parent / "services" / "rules.yaml"
 
 
 def _parse_int_env(
@@ -68,8 +65,6 @@ def _configure_app_logging() -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     _configure_app_logging()
-    # Khởi tạo cấu hình tập luật
-    application.state.rule_configuration = load_rule_configuration(RULES_PATH)
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None
@@ -143,12 +138,19 @@ async def lifespan(application: FastAPI):
             await receiver.stop()
 
 
-app = FastAPI(
-    title="N42 — Hệ thống phân tích cảnh báo mạng",
-    version="0.1.0",
-    description="Khung ứng dụng khởi đầu cho dự án N4.2.",
-    lifespan=lifespan,
-)
+def create_app() -> FastAPI:
+    application = FastAPI(
+        title="N42 — Hệ thống phân tích cảnh báo mạng",
+        version="0.1.0",
+        description="Khung ứng dụng khởi đầu cho dự án N4.2.",
+        lifespan=lifespan,
+    )
+    application.include_router(health_router, prefix="/api", tags=["Health"])
+    application.include_router(ingest_router, prefix="/api")
+    # Lab-only, read-only contract; no new identity or role system in N42-38.
+    if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
+        application.include_router(rules_router, prefix="/api")
+    return application
 
-app.include_router(health_router, prefix="/api", tags=["Health"])
-app.include_router(ingest_router, prefix="/api")
+
+app = create_app()
