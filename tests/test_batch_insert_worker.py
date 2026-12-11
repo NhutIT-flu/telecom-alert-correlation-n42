@@ -95,6 +95,32 @@ class FakeCursor:
                 if did is not None:
                     self._rows.append((h, did))
             return
+        if normalized.startswith("INSERT INTO public.raw_syslogs"):
+            rid, raw_payload, received_at, ingest_source, scope, src_meta, proc_meta, parse_error = params
+            existing = self.conn.staged_raw.get(rid) or self.db.raw_syslogs.get(rid)
+            self._rows = []
+            if existing is None:
+                self.conn.staged_raw[rid] = {
+                    "raw_id": rid,
+                    "raw_payload": raw_payload,
+                    "received_at": received_at,
+                    "ingest_source": ingest_source,
+                    "correlation_scope": scope,
+                    "source_metadata": src_meta,
+                    "processing_metadata": proc_meta,
+                    "parse_status": "failed",
+                    "parse_error": parse_error,
+                    "event_id": None,
+                    "event_received_at": None,
+                }
+                self._rows.append(("failed",))
+            elif existing["parse_status"] == "pending":
+                updated = dict(existing)
+                updated["parse_status"] = "failed"
+                updated["parse_error"] = parse_error
+                self.conn.staged_raw[rid] = updated
+                self._rows.append(("failed",))
+            return
         raise AssertionError(f"Unexpected SQL in FakeCursor.execute: {normalized}")
 
     def execute_values_hook(self, sql: str, argslist: List[Tuple[Any, ...]]) -> None:
@@ -177,6 +203,9 @@ class FakeCursor:
 
     def fetchall(self) -> List[Tuple[Any, ...]]:
         return list(self._rows)
+
+    def fetchone(self) -> Optional[Tuple[Any, ...]]:
+        return self._rows[0] if self._rows else None
 
 
 class FakeConnection:
@@ -1025,6 +1054,9 @@ async def test_mark_raw_failed_zero_rows_does_not_report_quarantined() -> None:
         def persist_batch(self, conn: Any, items: Any) -> Any:
             raise ValueError("Simulated permanent DataError before raw commit")
 
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            raise ConnectionError("Simulated DB disconnect during quarantine")
+
     queue: asyncio.Queue[RawEvent] = asyncio.Queue()
     worker = BatchInsertWorker(
         queue=queue,
@@ -1049,3 +1081,60 @@ async def test_mark_raw_failed_zero_rows_does_not_report_quarantined() -> None:
     report = await worker.stop()
     assert report.unpersisted_in_buffer_count == 1
     assert worker.metrics.dead_letter_events_total == 0
+
+
+@pytest.mark.asyncio
+async def test_permanent_error_before_tx1_quarantines_and_unblocks_subsequent_valid_event() -> None:
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+
+    class BadFirstRawBeforeTx1Store(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") == "10.6.0.88" for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        ),
+        store=BadFirstRawBeforeTx1Store(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.88", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.89", state="Up"))
+    await worker.start()
+
+    for _ in range(40):
+        if worker.metrics.dead_letter_events_total >= 1 and worker.metrics.persisted_total >= 1:
+            break
+        await asyncio.sleep(0.02)
+
+    report = await worker.stop()
+
+    assert report.unpersisted_count == 0
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.failed_events_total == 1
+    assert worker.metrics.persisted_total == 1
+    assert len(db.events) == 1
+    saved_event = next(iter(db.events.values()))
+    assert saved_event["source_ip"] == "10.6.0.89"
+
+    assert len(worker.dead_letter_records) == 1
+    dlq = worker.dead_letter_records[0]
+    assert "Simulated permanent DataError before Tx1" in dlq.reason
+    assert dlq.raw_payload
+    assert dlq.storage == "db_raw_syslogs"
+
+    failed_rows = [r for r in db.raw_syslogs.values() if r["parse_status"] == "failed"]
+    assert len(failed_rows) == 1
+    assert failed_rows[0]["raw_id"] == str(dlq.raw_id)
+    assert "Simulated permanent DataError before Tx1" in failed_rows[0]["parse_error"]

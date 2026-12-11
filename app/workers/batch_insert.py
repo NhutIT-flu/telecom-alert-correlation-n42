@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, tzinfo
+from datetime import datetime, timezone, tzinfo
 import logging
 import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, cast
@@ -23,6 +23,7 @@ import psycopg2
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import normalize_raw_event
 from app.store.batch_writer import (
+    FINALIZED_RAW_STATUSES,
     BatchPersistResult,
     PendingRawRecord,
     StorageV2BatchItem,
@@ -135,6 +136,20 @@ class ShutdownReport:
     commit_unknown_ids: Tuple[Tuple[Optional[str], str], ...] = ()
 
 
+@dataclass(frozen=True)
+class DeadLetterRecord:
+    """Bản ghi cách ly có thể truy vết khi bản tin gặp lỗi dữ liệu cố định."""
+
+    raw_id: UUID
+    raw_payload: str
+    reason: str
+    received_at: datetime
+    ingest_source: str
+    source_metadata: Dict[str, Any]
+    quarantined_at: datetime
+    storage: str
+
+
 def _is_permanent_data_error(exc: Exception) -> bool:
     """Lỗi dữ liệu hoặc ràng buộc cố định của bản ghi (cần cô lập và đánh dấu failed trong DB)."""
     permanent_types: Tuple[type[BaseException], ...] = (
@@ -176,6 +191,10 @@ class BatchInsertWorker:
         self._dead_letter_ids: Deque[Tuple[Optional[str], str]] = deque(
             maxlen=config.max_tracked_locators if config.max_tracked_locators > 0 else 0
         )
+        self._dead_letter_records: Deque[DeadLetterRecord] = deque(
+            maxlen=config.max_tracked_locators if config.max_tracked_locators > 0 else 0
+        )
+        self._isolation_evidence: Dict[UUID, Tuple[str, str]] = {}
         self._counted_failed_raw_ids: set[UUID] = set()
         self._has_pending_raw_backlog: bool = True
         self._buffer: List[StorageV2BatchItem] = []
@@ -196,6 +215,11 @@ class BatchInsertWorker:
     def persisted_locators(self) -> Tuple[Tuple[UUID, datetime, UUID], ...]:
         """Trả về danh sách locator (event_id, received_at, creator_raw_id) đã commit gần nhất."""
         return tuple(self._persisted_locators)
+
+    @property
+    def dead_letter_records(self) -> Tuple[DeadLetterRecord, ...]:
+        """Trả về danh sách bản ghi cách ly có thể truy vết (raw_id, raw_payload, lý do)."""
+        return tuple(self._dead_letter_records)
 
     async def start(self) -> None:
         """Khởi động vòng lặp rút queue và ghi lô."""
@@ -514,12 +538,27 @@ class BatchInsertWorker:
         return await self._flush_buffer_batches(deadline=deadline)
 
     def _record_dead_letter(self, batch: List[StorageV2BatchItem]) -> None:
-        """Cách ly lô lỗi cố định (không retry lại) và giải phóng bộ đệm."""
+        """Cách ly lô lỗi cố định (không retry lại) sau khi đã xác nhận lưu bằng chứng."""
         self.metrics.dead_letter_events_total += len(batch)
         if self.config.max_tracked_locators > 0:
+            now = datetime.now(timezone.utc)
             for item in batch:
                 self._dead_letter_ids.append(
                     (str(item.event_id) if item.event_id is not None else None, str(item.raw_id))
+                )
+                reason, storage = self._isolation_evidence.pop(item.raw_id, ("permanent_data_error", "db_raw_syslogs"))
+                raw_row = item.raw_row
+                self._dead_letter_records.append(
+                    DeadLetterRecord(
+                        raw_id=item.raw_id,
+                        raw_payload=str(raw_row.get("raw_payload", "")),
+                        reason=reason,
+                        received_at=item.received_at,
+                        ingest_source=str(raw_row.get("ingest_source", "udp")),
+                        source_metadata=dict(raw_row.get("source_metadata") or {}),
+                        quarantined_at=now,
+                        storage=storage,
+                    )
                 )
 
     async def _flush_buffer_batches(self, *, deadline: Optional[float] = None) -> int:
@@ -552,12 +591,108 @@ class BatchInsertWorker:
         conn = self._ensure_conn()
         return self.store.persist_batch(conn, batch)
 
+    def _reconcile_existing_raw_state(
+        self,
+        item: StorageV2BatchItem,
+        state: Tuple[str, Optional[UUID], Optional[datetime]],
+        reason: str,
+        persisted_results: List[BatchPersistResult],
+        confirmed_failed_items: List[StorageV2BatchItem],
+    ) -> bool:
+        """Đối soát trạng thái đã có của raw_id trên DB; trả về True nếu bản ghi đã được giải quyết."""
+        status, existing_event_id, existing_received_at = state
+        if status == "failed":
+            self._isolation_evidence[item.raw_id] = (reason, "db_raw_syslogs")
+            confirmed_failed_items.append(item)
+            return True
+        if status in FINALIZED_RAW_STATUSES:
+            locators = (
+                ((existing_event_id, existing_received_at, item.raw_id),)
+                if existing_event_id is not None and existing_received_at is not None
+                else ()
+            )
+            persisted_results.append(
+                BatchPersistResult(
+                    persisted_locators=locators,
+                    failed_raw_ids=(),
+                    newly_committed_events=0,
+                    newly_committed_fallbacks=0,
+                    reconciled_duplicates=1,
+                )
+            )
+            return True
+        return False
+
+    def _quarantine_permanent_error_item_sync(
+        self,
+        conn: Any,
+        item: StorageV2BatchItem,
+        exc: Exception,
+        persisted_results: List[BatchPersistResult],
+        confirmed_failed_items: List[StorageV2BatchItem],
+    ) -> bool:
+        """Xác nhận trạng thái hoặc cách ly bản ghi lỗi cố định; trả về True nếu đã có bằng chứng."""
+        reason = (str(exc) or "").strip() or "permanent_data_error"
+        try:
+            updated = self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, reason)])
+            if updated == 1:
+                self._isolation_evidence[item.raw_id] = (reason, "db_raw_syslogs")
+                confirmed_failed_items.append(item)
+                return True
+
+            states = self.store.get_raw_syslogs_states(conn, [item.raw_id])
+            existing = states.get(item.raw_id)
+            if existing is not None:
+                resolved = self._reconcile_existing_raw_state(
+                    item, existing, reason, persisted_results, confirmed_failed_items
+                )
+                if not resolved:
+                    logger.warning(
+                        "mark_raw_syslogs_failed tác động %s dòng nhưng raw_id=%s vẫn pending; giữ lại để đối soát",
+                        updated,
+                        item.raw_id,
+                    )
+                return resolved
+
+            # DB chưa có raw_id và lỗi đã xác định là lỗi dữ liệu cố định -> cách ly vào raw_syslogs hoặc DLQ
+            try:
+                q_status = self.store.quarantine_raw_syslog(conn, item, reason)
+                if q_status == "failed":
+                    self._isolation_evidence[item.raw_id] = (reason, "db_raw_syslogs")
+                    confirmed_failed_items.append(item)
+                    return True
+                recheck = self.store.get_raw_syslogs_states(conn, [item.raw_id]).get(item.raw_id)
+                if recheck is not None:
+                    return self._reconcile_existing_raw_state(
+                        item, recheck, reason, persisted_results, confirmed_failed_items
+                    )
+                return False
+            except Exception as q_exc:
+                if _is_permanent_data_error(q_exc):
+                    logger.error(
+                        "Không thể lưu raw_id=%s vào raw_syslogs do lỗi dữ liệu cố định (%s); "
+                        "chuyển sang bộ đệm cách ly truy vết (lý do gốc: %s)",
+                        item.raw_id,
+                        q_exc,
+                        reason,
+                    )
+                    self._isolation_evidence[item.raw_id] = (reason, "memory_dead_letter")
+                    confirmed_failed_items.append(item)
+                    return True
+                close_db_connection_quietly(self._conn)
+                self._conn = None
+                return False
+        except Exception:
+            close_db_connection_quietly(self._conn)
+            self._conn = None
+            return False
+
     def _isolate_and_mark_permanent_errors_sync(
         self,
         batch: List[StorageV2BatchItem],
         initial_exc: Exception,
     ) -> Tuple[List[BatchPersistResult], List[StorageV2BatchItem], List[StorageV2BatchItem]]:
-        """Cô lập từng bản ghi lỗi dữ liệu cố định và chỉ đánh dấu đã cách ly sau khi DB commit failed thành công.
+        """Cô lập từng bản ghi lỗi dữ liệu cố định và chỉ đánh dấu đã cách ly sau khi xác nhận lưu bằng chứng.
 
         Trả về (persisted_results, confirmed_failed_items, unresolved_items).
         """
@@ -568,20 +703,9 @@ class BatchInsertWorker:
 
         if len(batch) == 1:
             item = batch[0]
-            try:
-                updated = self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, str(initial_exc))])
-                if updated == 1:
-                    confirmed_failed_items.append(item)
-                else:
-                    logger.warning(
-                        "mark_raw_syslogs_failed tác động %s dòng cho raw_id=%s; giữ lại chưa cách ly",
-                        updated,
-                        item.raw_id,
-                    )
-                    unresolved_items.append(item)
-            except Exception:
-                close_db_connection_quietly(self._conn)
-                self._conn = None
+            if not self._quarantine_permanent_error_item_sync(
+                conn, item, initial_exc, persisted_results, confirmed_failed_items
+            ):
                 unresolved_items.append(item)
             return persisted_results, confirmed_failed_items, unresolved_items
 
@@ -591,21 +715,9 @@ class BatchInsertWorker:
                 persisted_results.append(res)
             except Exception as item_exc:
                 if _is_permanent_data_error(item_exc):
-                    try:
-                        updated = self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, str(item_exc))])
-                        if updated == 1:
-                            confirmed_failed_items.append(item)
-                        else:
-                            logger.warning(
-                                "mark_raw_syslogs_failed tác động %s dòng cho raw_id=%s; giữ lại chưa cách ly",
-                                updated,
-                                item.raw_id,
-                            )
-                            unresolved_items.extend(batch[idx:])
-                            break
-                    except Exception:
-                        close_db_connection_quietly(self._conn)
-                        self._conn = None
+                    if not self._quarantine_permanent_error_item_sync(
+                        conn, item, item_exc, persisted_results, confirmed_failed_items
+                    ):
                         unresolved_items.extend(batch[idx:])
                         break
                 else:
