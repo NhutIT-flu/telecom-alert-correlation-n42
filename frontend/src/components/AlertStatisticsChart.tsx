@@ -37,12 +37,30 @@ const TIME_RANGES: { key: TimeRangeKey; label: string; ms: number }[] = [
   { key: '24h', label: '24 giờ', ms: 24 * 60 * 60_000 },
 ];
 
-const BUCKET_OPTIONS: { value: StatisticsBucket; label: string }[] = [
-  { value: '1m', label: '1 phút' },
-  { value: '5m', label: '5 phút' },
-  { value: '15m', label: '15 phút' },
-  { value: '1h', label: '1 giờ' },
-];
+const BUCKET_OPTIONS_BY_RANGE: Record<
+  TimeRangeKey,
+  { value: StatisticsBucket; label: string }[]
+> = {
+  '15m': [
+    { value: '1m', label: '1 phút' },
+    { value: '5m', label: '5 phút' },
+  ],
+  '1h': [
+    { value: '5m', label: '5 phút' },
+    { value: '15m', label: '15 phút' },
+    { value: '30m', label: '30 phút' },
+  ],
+  '6h': [
+    { value: '15m', label: '15 phút' },
+    { value: '30m', label: '30 phút' },
+    { value: '1h', label: '1 giờ' },
+  ],
+  '24h': [
+    { value: '30m', label: '30 phút' },
+    { value: '1h', label: '1 giờ' },
+    { value: '12h', label: '12 giờ' },
+  ],
+};
 
 function formatTimeLabel(isoUtc: string): string {
   const date = new Date(isoUtc);
@@ -72,6 +90,17 @@ export function AlertStatisticsChart() {
     query,
     refreshIntervalMs: 30_000,
   });
+
+  const bucketOptions = BUCKET_OPTIONS_BY_RANGE[rangeKey];
+
+  const handleRangeChange = (nextRange: TimeRangeKey) => {
+    setAnchorNow(Date.now());
+    setRangeKey(nextRange);
+    const allowed = BUCKET_OPTIONS_BY_RANGE[nextRange];
+    if (!allowed.some((opt) => opt.value === bucket)) {
+      setBucket(allowed[0].value);
+    }
+  };
 
   const handleRefresh = () => {
     setAnchorNow(Date.now());
@@ -163,10 +192,7 @@ export function AlertStatisticsChart() {
               <button
                 key={item.key}
                 type="button"
-                onClick={() => {
-                  setAnchorNow(Date.now());
-                  setRangeKey(item.key);
-                }}
+                onClick={() => handleRangeChange(item.key)}
                 aria-pressed={rangeKey === item.key}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                   rangeKey === item.key
@@ -187,7 +213,7 @@ export function AlertStatisticsChart() {
               onChange={(e) => setBucket(e.target.value as StatisticsBucket)}
               className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {BUCKET_OPTIONS.map((opt) => (
+              {bucketOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>

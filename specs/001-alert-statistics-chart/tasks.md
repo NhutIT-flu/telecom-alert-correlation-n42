@@ -18,10 +18,10 @@
 
 - [x] T006 Tạo custom hook `useAlertStatistics` quản lý `loading`/`empty`/`error`/`data` trong `frontend/src/hooks/useAlertStatistics.ts`
 - [x] T007 Tạo component `AlertStatisticsChart` dùng `react-chartjs-2` với bộ lọc thời gian, `bucket` và 3 trạng thái `loading`/`empty`/`error` trong `frontend/src/components/AlertStatisticsChart.tsx`
-- [ ] T008 Gắn `AlertStatisticsChart` vào trang Dashboard chính trong `frontend/src/`
+- [x] T008 Gắn `AlertStatisticsChart` vào trang Dashboard chính trong `frontend/src/`
 
 ## Phase 4: User Story 3 — Polling & Kiểm thử biên (P2)
 
 - [x] T009 Triển khai polling theo chu kỳ cấu hình, `AbortController` hủy request chồng nhau và cleanup khi unmount trong `frontend/src/hooks/useAlertStatistics.ts`
-- [ ] T010 Chạy `npm run build` và `npm run lint` trong `frontend/` sau khi tích hợp Dashboard
+- [x] T010 Chạy `npm run build` và `npm run lint` trong `frontend/` sau khi tích hợp Dashboard
 - [ ] T011 Kiểm thử thủ công theo `TC-UI-001` và `TC-UI-006` (dữ liệu `0`, khoảng thiếu, đổi bộ lọc liên tục, trạng thái lỗi không thay bằng `0`, thao tác bàn phím/focus)

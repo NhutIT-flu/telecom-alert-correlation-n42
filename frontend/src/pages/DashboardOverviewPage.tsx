@@ -21,6 +21,7 @@ import { useAlertEvents } from '../hooks';
 import type { DataSourceMode } from '../hooks';
 import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
+import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
 
@@ -98,6 +99,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <AlertStatisticsChart />
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>

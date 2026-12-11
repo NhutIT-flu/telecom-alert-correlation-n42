@@ -6,7 +6,7 @@ export type Severity =
   | 'DEBUG'
   | 'UNKNOWN';
 
-export type StatisticsBucket = '1m' | '5m' | '15m' | '1h' | '6h' | '1d';
+export type StatisticsBucket = '1m' | '5m' | '15m' | '30m' | '1h' | '6h' | '12h' | '1d';
 
 export interface StatisticsQuery {
   from: string; // UTC ISO-8601 (Z hoặc +00:00), from < to
@@ -44,31 +44,31 @@ export const SEVERITY_META: Record<
   CRITICAL: {
     label: 'Nghiêm trọng (CRITICAL)',
     color: '#dc2626',
-    bgColor: 'rgba(220, 38, 38, 0.75)',
+    bgColor: 'rgba(220, 38, 38, 0.85)',
   },
   MAJOR: {
     label: 'Lớn (MAJOR)',
-    color: '#ea580c',
-    bgColor: 'rgba(234, 88, 12, 0.75)',
+    color: '#ED7D31',
+    bgColor: 'rgba(237, 125, 49, 0.85)',
   },
   WARNING: {
     label: 'Cảnh báo (WARNING)',
-    color: '#ca8a04',
-    bgColor: 'rgba(202, 138, 4, 0.75)',
+    color: '#FFC000',
+    bgColor: 'rgba(255, 192, 0, 0.85)',
   },
   INFO: {
     label: 'Thông tin (INFO)',
-    color: '#2563eb',
-    bgColor: 'rgba(37, 99, 235, 0.75)',
+    color: '#5B9BD5',
+    bgColor: 'rgba(91, 155, 213, 0.85)',
   },
   DEBUG: {
     label: 'Gỡ lỗi (DEBUG)',
-    color: '#64748b',
-    bgColor: 'rgba(100, 116, 139, 0.65)',
+    color: '#A5A5A5',
+    bgColor: 'rgba(165, 165, 165, 0.85)',
   },
   UNKNOWN: {
     label: 'Không xác định (UNKNOWN)',
-    color: '#94a3b8',
-    bgColor: 'rgba(148, 163, 184, 0.65)',
+    color: '#cbd5e1',
+    bgColor: 'rgba(203, 213, 225, 0.8)',
   },
 };
