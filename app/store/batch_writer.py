@@ -552,3 +552,72 @@ class TimescaleBatchEventStore:
         except Exception:
             conn.rollback()
             raise
+
+    def get_raw_syslogs_states(
+        self,
+        conn: Any,
+        raw_ids: Sequence[UUID],
+    ) -> Dict[UUID, Tuple[str, Optional[UUID], Optional[datetime]]]:
+        """Đối soát trạng thái thực tế của các raw_id trên DB (parse_status, event_id, event_received_at)."""
+        if not raw_ids:
+            return {}
+        raw_ids_str = [str(rid) for rid in raw_ids]
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT raw_id::text, parse_status, event_id::text, event_received_at
+                FROM public.raw_syslogs
+                WHERE raw_id = ANY(%s::uuid[]);
+                """,
+                (raw_ids_str,),
+            )
+            rows = cur.fetchall()
+        conn.rollback()
+        result: Dict[UUID, Tuple[str, Optional[UUID], Optional[datetime]]] = {}
+        for rid_str, status, eid_str, ev_rec_at in rows:
+            result[UUID(str(rid_str))] = (
+                str(status),
+                UUID(str(eid_str)) if eid_str is not None else None,
+                ev_rec_at,
+            )
+        return result
+
+    def quarantine_raw_syslog(self, conn: Any, item: StorageV2BatchItem, reason: str) -> str:
+        """Ghi trực tiếp bản ghi raw lỗi cố định vào raw_syslogs ở trạng thái failed để cách ly và truy vết."""
+        if getattr(conn, "autocommit", False):
+            conn.autocommit = False
+        clean_reason = (reason or "").strip() or "permanent_data_error"
+        r = item.raw_row
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO public.raw_syslogs (
+                        raw_id, raw_payload, received_at, ingest_source,
+                        correlation_scope, source_metadata, processing_metadata,
+                        parse_status, parse_error
+                    )
+                    VALUES (%s::uuid, %s, %s, %s, %s, %s::jsonb, %s::jsonb, 'failed', %s)
+                    ON CONFLICT (raw_id) DO UPDATE
+                    SET parse_status = 'failed',
+                        parse_error = EXCLUDED.parse_error
+                    WHERE public.raw_syslogs.parse_status = 'pending'
+                    RETURNING parse_status;
+                    """,
+                    (
+                        r["raw_id"],
+                        r["raw_payload"],
+                        r["received_at"],
+                        r["ingest_source"],
+                        r["correlation_scope"],
+                        json.dumps(r["source_metadata"]),
+                        json.dumps(r["processing_metadata"]),
+                        clean_reason[:500],
+                    ),
+                )
+                row = cur.fetchone()
+            conn.commit()
+            return str(row[0]) if row is not None else "conflict_finalized"
+        except Exception:
+            conn.rollback()
+            raise
