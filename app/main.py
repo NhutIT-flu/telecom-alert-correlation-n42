@@ -6,7 +6,7 @@ from typing import Literal, Optional, cast
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
-from app.api.rules import router as rules_router
+from app.api.rules import router as rules_router, rule_read_lifespan
 from app.api.ingest import ingest_queue, router as ingest_router
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
@@ -64,6 +64,13 @@ def _configure_app_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    async with rule_read_lifespan(application):
+        async with _pipeline_lifespan(application):
+            yield
+
+
+@asynccontextmanager
+async def _pipeline_lifespan(application: FastAPI):
     _configure_app_logging()
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)

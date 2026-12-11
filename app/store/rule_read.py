@@ -1,9 +1,11 @@
 """Read DB configuration with connections independent of worker ownership."""
 
-from contextlib import closing
+from contextlib import contextmanager
+from threading import Lock
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool, PoolError
 
 
 class RuleStoreUnavailable(RuntimeError):
@@ -13,17 +15,40 @@ class RuleStoreUnavailable(RuntimeError):
 class RuleReadStore:
     def __init__(self, dsn: str):
         self.dsn = dsn
+        self._pool = None
+        self._pool_lock = Lock()
+        self._closed = False
 
-    def _query(self, statement, params, *, rule_key=None):
+    def _get_pool(self):
+        with self._pool_lock:
+            if self._closed:
+                raise PoolError("rule read store is closed")
+            if self._pool is None:
+                self._pool = ThreadedConnectionPool(1, 5, self.dsn, connect_timeout=3)
+            return self._pool
+
+    def close(self):
+        with self._pool_lock:
+            if not self._closed:
+                self._closed = True
+                if self._pool is not None:
+                    self._pool.closeall()
+
+    @contextmanager
+    def _connection(self):
+        pool = self._get_pool()
+        connection = pool.getconn()
         try:
-            with closing(psycopg2.connect(self.dsn, connect_timeout=3)) as connection:
+            yield connection
+        finally:
+            pool.putconn(connection, close=bool(connection.closed))
+
+    def _query(self, statement, params):
+        try:
+            with self._connection() as connection:
                 connection.set_session(readonly=True, isolation_level="REPEATABLE READ")
                 with connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
                     cursor.execute("SET LOCAL statement_timeout='3s'")
-                    if rule_key is not None:
-                        cursor.execute("SELECT 1 FROM rules WHERE rule_key=%s LIMIT 1", (rule_key,))
-                        if cursor.fetchone() is None:
-                            return None
                     cursor.execute(statement, params)
                     return [dict(row) for row in cursor.fetchall()]
         except psycopg2.Error:
@@ -40,14 +65,32 @@ class RuleReadStore:
         )
 
     def revisions(self, key, limit, after):
-        return self._query(
-            """SELECT id,rule_key,version,name,handler_key,handler_revision,definition,alert_severity,
-               enabled,activated_at,created_at FROM rules WHERE rule_key=%s
-               AND (%s::text IS NULL OR (version COLLATE "C",id)>(%s COLLATE "C",%s::uuid))
-               ORDER BY version COLLATE "C",id LIMIT %s""",
-            (key, after[0] if after else None, after[0] if after else None, after[1] if after else None, limit + 1),
-            rule_key=key,
+        rows = self._query(
+            """WITH key_status AS (
+                   SELECT EXISTS(SELECT 1 FROM rules WHERE rule_key=%s) AS _key_exists
+               ), revision_page AS (
+                   SELECT id,rule_key,version,name,handler_key,handler_revision,definition,alert_severity,
+                          enabled,activated_at,created_at FROM rules WHERE rule_key=%s
+                   AND (%s::text IS NULL OR (version COLLATE "C",id)>(%s COLLATE "C",%s::uuid))
+                   ORDER BY version COLLATE "C",id LIMIT %s
+               )
+               SELECT key_status._key_exists,revision_page.*
+               FROM key_status LEFT JOIN revision_page ON true
+               ORDER BY revision_page.version COLLATE "C",revision_page.id""",
+            (
+                key,
+                key,
+                after[0] if after else None,
+                after[0] if after else None,
+                after[1] if after else None,
+                limit + 1,
+            ),
         )
+        if not rows[0]["_key_exists"]:
+            return None
+        for row in rows:
+            row.pop("_key_exists")
+        return [row for row in rows if row["id"] is not None]
 
     def detail(self, key, version):
         rows = self._query(

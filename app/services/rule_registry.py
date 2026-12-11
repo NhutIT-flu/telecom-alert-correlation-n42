@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from copy import copy
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -114,7 +113,10 @@ def _canonical(value: object) -> str:
 class RuleRegistry:
     def stage(self, rows, *, scope, required_rule_ids=()):
         """Isolate validation history until the store's owner checks also pass."""
-        candidate = copy(self)
+        candidate = type(self)(self._bindings.values())
+        candidate._seen = self._seen.copy()
+        candidate._activated = self._activated.copy()
+        candidate._contents = self._contents.copy()
         candidate.load(rows, scope=scope, required_rule_ids=required_rule_ids)
         return candidate
 
