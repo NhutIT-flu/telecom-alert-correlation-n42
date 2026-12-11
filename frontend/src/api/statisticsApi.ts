@@ -7,7 +7,8 @@ import { buildMockStatistics } from './mockStatistics';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 const USE_MOCK_STATISTICS =
-  import.meta.env.VITE_USE_MOCK_STATISTICS !== 'false';
+  import.meta.env.VITE_USE_MOCK_STATISTICS === 'true' ||
+  import.meta.env.VITE_USE_MOCK === 'true';
 
 /**
  * Gọi API thống kê cảnh báo theo hợp đồng OpenAPI review.2:

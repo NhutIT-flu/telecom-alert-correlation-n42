@@ -6,7 +6,8 @@ import type {
 } from '../types/statistics';
 
 interface UseAlertStatisticsOptions {
-  query: StatisticsQuery;
+  filterKey: string;
+  buildQuery: () => StatisticsQuery;
   refreshIntervalMs?: number; // 0 để tắt tự động làm mới
 }
 
@@ -32,7 +33,8 @@ function isAbortError(err: unknown): boolean {
 }
 
 export function useAlertStatistics({
-  query,
+  filterKey,
+  buildQuery,
   refreshIntervalMs = 30_000,
 }: UseAlertStatisticsOptions): UseAlertStatisticsResult {
   const [data, setData] = useState<AlertStatisticsResponse | null>(null);
@@ -42,18 +44,27 @@ export function useAlertStatistics({
 
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef<number>(0);
+  const buildQueryRef = useRef(buildQuery);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    buildQueryRef.current = buildQuery;
+  }, [buildQuery]);
+
+  const load = useCallback(async (clearPreviousData: boolean) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     const currentRequestId = ++requestIdRef.current;
+    if (clearPreviousData) {
+      setData(null);
+    }
     setIsLoading(true);
     setError(null);
 
     try {
-      const result = await fetchAlertStatistics(query, controller.signal);
+      const currentQuery = buildQueryRef.current();
+      const result = await fetchAlertStatistics(currentQuery, controller.signal);
       if (currentRequestId !== requestIdRef.current) return;
       setData(result);
       setLastUpdated(new Date().toISOString());
@@ -70,11 +81,11 @@ export function useAlertStatistics({
         setIsLoading(false);
       }
     }
-  }, [query]);
+  }, []);
 
   useEffect(() => {
     const initialTimer = window.setTimeout(() => {
-      void load();
+      void load(true);
     }, 0);
 
     if (refreshIntervalMs <= 0) {
@@ -85,7 +96,7 @@ export function useAlertStatistics({
     }
 
     const timer = window.setInterval(() => {
-      void load();
+      void load(false);
     }, refreshIntervalMs);
 
     return () => {
@@ -93,7 +104,7 @@ export function useAlertStatistics({
       window.clearInterval(timer);
       abortRef.current?.abort();
     };
-  }, [load, refreshIntervalMs]);
+  }, [filterKey, load, refreshIntervalMs]);
 
   return {
     data,
@@ -101,7 +112,7 @@ export function useAlertStatistics({
     error,
     lastUpdated,
     refetch: () => {
-      void load();
+      void load(false);
     },
   };
 }

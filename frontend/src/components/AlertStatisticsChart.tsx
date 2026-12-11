@@ -94,20 +94,21 @@ function formatTimeLabel(isoUtc: string): string {
 export function AlertStatisticsChart() {
   const [rangeKey, setRangeKey] = useState<TimeRangeKey>('1h');
   const [bucket, setBucket] = useState<StatisticsBucket>('5m');
-  const [anchorNow, setAnchorNow] = useState<number>(() => Date.now());
 
-  const query = useMemo<StatisticsQuery>(() => {
+  const buildQuery = useCallback((): StatisticsQuery => {
+    const now = Date.now();
     const selected =
       TIME_RANGES.find((r) => r.key === rangeKey) ?? TIME_RANGES[1];
     return {
-      from: new Date(anchorNow - selected.ms).toISOString(),
-      to: new Date(anchorNow).toISOString(),
+      from: new Date(now - selected.ms).toISOString(),
+      to: new Date(now).toISOString(),
       bucket,
     };
-  }, [anchorNow, bucket, rangeKey]);
+  }, [bucket, rangeKey]);
 
   const { data, isLoading, error, lastUpdated, refetch } = useAlertStatistics({
-    query,
+    filterKey: `${rangeKey}:${bucket}`,
+    buildQuery,
     refreshIntervalMs: 30_000,
   });
 
@@ -115,7 +116,6 @@ export function AlertStatisticsChart() {
 
   const handleRangeChange = useCallback(
     (nextRange: TimeRangeKey) => {
-      setAnchorNow(() => Date.now());
       setRangeKey(nextRange);
       const allowed = BUCKET_OPTIONS_BY_RANGE[nextRange];
       if (!allowed.some((opt) => opt.value === bucket)) {
@@ -126,7 +126,6 @@ export function AlertStatisticsChart() {
   );
 
   const handleRefresh = useCallback(() => {
-    setAnchorNow(() => Date.now());
     refetch();
   }, [refetch]);
 
