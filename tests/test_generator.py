@@ -2,6 +2,7 @@
 """N42-11 engine, CLI, outputs and local QA API regressions using test-only templates."""
 
 from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import io
@@ -16,7 +17,9 @@ from typing import Iterator
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tools.generator import main
+from app.models.raw_event import RawEvent
+from app.services.cisco_parser import CiscoNormalizer
+from tools.generator import SyslogGenerator, main
 from tools.qa_generator import profiles
 from tools.qa_generator.engine import RunConfig, catalog, execute, prepare, preview
 from tools.qa_generator.profiles import Template
@@ -288,14 +291,21 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(server.requests[0]["body"], {"raw_message": raw.splitlines()[0], "source": "REST_CLIENT"})
         self.assertEqual(server.requests[0]["path"], "/api/v1/events/ingest")
 
-    def test_http_partial_errors_count_attempts_without_replacement(self):
-        with fixture_templates("power_failed"), _run_ingest_server(reply_status=[201, 503, 201]) as server:
-            stats, _, _ = self.run_config(
-                RunConfig(mode="http", api_url=_server_url(server), scenario="kb08", count=3, rate=1000)
-            )
-        self.assertEqual(len(server.requests), 3)
-        self.assertEqual((stats["attempted"], stats["sent"], stats["errors"], stats["unknown_outcomes"]), (3, 2, 1, 0))
-        self.assertEqual(stats["status"], "completed_with_errors")
+    def test_http_only_counts_created_and_does_not_replace_rejected_attempts(self):
+        statuses = [201, 200, 202, 422, 503, 201]
+        for cli in ("profile", "baseline"):
+            with self.subTest(cli=cli), fixture_templates("power_failed"), _run_ingest_server(statuses) as server:
+                url = _server_url(server)
+                if cli == "profile":
+                    stats, _, _ = self.run_config(
+                        RunConfig(mode="http", api_url=url, scenario="kb08", count=len(statuses), rate=1000)
+                    )
+                    self.assertEqual(stats["status"], "completed_with_errors")
+                else:
+                    stats = SyslogGenerator(api_url=url).emit_http_batch(rate_per_sec=1000, count=len(statuses))
+                self.assertEqual(len(server.requests), len(statuses))
+                self.assertEqual(stats["attempted"], len(statuses))
+                self.assertEqual((stats["sent"], stats["errors"], stats["unknown_outcomes"]), (2, 4, 0))
 
     def test_lost_http_response_never_retries_accepted_payload(self):
         with fixture_templates("power_failed"), _run_ingest_server(drop_response_once=True) as server:
@@ -417,7 +427,9 @@ class GeneratorTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
 
-    def test_cli_xr_formats_samples_without_enabling_shared_web_templates(self):
+    def test_cli_xr_samples_parse_without_enabling_shared_web_templates(self):
+        normalizer = CiscoNormalizer(source_timezone=timezone.utc)
+        received_at = datetime(2026, 11, 16, 0, 1, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as directory:
             for scenario, variant, markers in (
                 ("kb01", "standard", ["Up", "Down", "Up", "Down", "Up", "Down", "Up"]),
@@ -443,10 +455,23 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = path.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(len(lines), len(markers))
-                for index, (line, marker) in enumerate(zip(lines, markers), 1):
-                    self.assertIn(f">{index}: qa-xr-01 RP/0/0/CPU0:", line)
-                    self.assertIn(marker, line)
-                    self.assertIn("PKT_INFRA-LINK-3-UPDOWN" if scenario == "kb01" else "ROUTING-BGP-5-ADJCHANGE", line)
+                for index, (line, marker) in enumerate(zip(lines, markers)):
+                    with self.subTest(scenario=scenario, variant=variant, index=index):
+                        raw = RawEvent(line.encode("utf-8"), "192.0.2.10", received_at, "file")
+                        self.assertTrue(normalizer.can_parse(raw), line)
+                        event = normalizer.parse(raw)
+                        self.assertEqual(event.parse_status, "parsed")
+                        self.assertEqual(event.hostname, "qa-xr-01")
+                        self.assertEqual(event.card_location, "RP/0/0/CPU0")
+                        if scenario == "kb01":
+                            self.assertEqual(event.mnemonic, "PKT_INFRA-LINK-3-UPDOWN")
+                            self.assertEqual(event.interface, "GigabitEthernet0/0/0/0")
+                            self.assertEqual(event.state, marker.upper())
+                        else:
+                            self.assertEqual(event.mnemonic, "ROUTING-BGP-5-ADJCHANGE")
+                            self.assertEqual(event.event_timestamp.strftime("%H:%M:%S.%f")[:-3], marker)
+                            peer_state = "Down" if index == 0 else "Up"
+                            self.assertIn(f"neighbor 203.0.113.10 {peer_state}", event.message)
         self.assertFalse(next(profile for profile in catalog()["platforms"] if profile["id"] == "ios-xr")["ready"])
 
     def test_cli_help_works_in_windows_non_utf8_terminal(self):
@@ -479,11 +504,12 @@ class WebTests(unittest.TestCase):
 
     def test_static_catalog_health_and_missing_sample_validation(self):
         with tempfile.TemporaryDirectory() as directory, qa_server(directory) as (server, _):
-            for path in ("/", "/app.js", "/style.css", "/health", "/api/catalog"):
+            for path in ("/", "/control.js", "/style.css", "/health", "/api/catalog"):
                 code, body, headers = self.request(server, path)
                 self.assertEqual(code, 200)
                 self.assertTrue(body)
                 self.assertIn("Content-Security-Policy", headers)
+            self.assertEqual(self.request(server, "/app.js")[0], 404)
             for path in ("/api/preview", "/api/runs"):
                 code, body, _ = self.request(server, path, {})
                 self.assertEqual(code, 422)
