@@ -537,8 +537,10 @@ class ControlTest(unittest.TestCase):
             page = response.read().decode()
             self.assertIn("Điều khiển lab", page)
             self.assertNotIn('id="token"', page)
-        with urlopen(base + "/generator") as response:
-            self.assertIn("Bộ sinh log", response.read().decode())
+            self.assertIn("Chạy không cần kết nối thiết bị", page)
+        with self.assertRaises(HTTPError) as removed:
+            urlopen(base + "/generator")
+        self.assertEqual(removed.exception.code, 404)
         body = json.dumps({"action": "check"}).encode()
         request = Request(base + "/api/control/runs", data=body, headers={"Content-Type": "application/json"})
         with urlopen(request) as response:
@@ -658,21 +660,39 @@ class ControlTest(unittest.TestCase):
                         send("ios con0/0/CPU0 is now available\r\nPress RETURN to get started.\r\n")
                         if read_command():
                             return
-                    send("Username: ")
+                    nexus = self.server.login_start == "nexus"
+                    send("switch login: " if nexus else "Username: ")
                     if read_command() != "fake":
                         return
                     send("Password: ")
                     if read_command() != "test-only":
                         return
-                    prompt = "\r\nRP/0/0/CPU0:ios#"
+                    prompt = "\r\n\x1b[0mswitch# \x1b[?2004h" if nexus else "\r\nRP/0/0/CPU0:ios#"
                     send(prompt)
                     down = False
+                    paging_disabled = False
                     while True:
                         cmd = read_command()
                         commands.append(cmd)
                         output = ""
-                        if cmd == "show version":
-                            output = "Cisco IOS XR Software, Version 6.1.3"
+                        if cmd == "terminal length 0":
+                            paging_disabled = True
+                        elif cmd == "show version":
+                            if nexus:
+                                send("Cisco Nexus Operating System (NX-OS) Software\r\n\x1b[7m--More--\x1b[0m")
+                                if self.rfile.read(1) != b" ":
+                                    return
+                                output = "\r\nNXOS: version 10.5(2)"
+                            elif paging_disabled:
+                                output = "Cisco IOS XR Software, Version 6.1.3"
+                                if self.server.login_start == "cold-start":
+                                    send(output + "\r\n")
+                                    if read_command():
+                                        return
+                                    send(prompt)
+                                    continue
+                            else:
+                                return
                         elif cmd == "show interfaces " + INTERFACE:
                             state = "administratively down" if down else "up"
                             output = f"{INTERFACE} is {state}, line protocol is {state}"
@@ -690,7 +710,7 @@ class ControlTest(unittest.TestCase):
                 except (EOFError, OSError):
                     return
 
-        for start in ("quiet", "return", "username"):
+        for start in ("quiet", "return", "username", "nexus", "cold-start"):
             with self.subTest(start=start):
                 server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Router)
                 server.login_start = start
@@ -703,13 +723,38 @@ class ControlTest(unittest.TestCase):
                     "username": "fake",
                     "password": "test-only",
                 }
-                with Console(config) as console:
+                if start == "nexus":
+                    self.jobs.factory = Console
+                    body = {"vendor": "cisco", **config, "device_type": "nexus"}
+                    command_start = len(commands)
+                    with patch.dict(os.environ, {"QA_CONTROL_PORT": str(config["port"])}):
+                        with self.assertRaisesRegex(ValueError, "Cisco Nexus.*Cisco XRv"):
+                            self.jobs.connect({**body, "device_type": "xrv"})
+                        self.assertEqual(self.jobs.connections, {})
+                        connection_id = self.jobs.connect(body)["connection_id"]
+                        self.addCleanup(self.jobs.disconnect, connection_id)
+                        catalog = self.jobs.catalog(connection_id)
+                        self.assertTrue(catalog["ready"])
+                        self.assertEqual(catalog["profile"]["model"], "Nexus")
+                        self.assertEqual(catalog["actions"], [])
+                        with self.assertRaisesRegex(ValueError, "chỉ hỗ trợ Cisco XRv"):
+                            self.jobs.start({"action": "check"}, connection_id)
+                    self.assertEqual(commands[command_start:], ["show version", "show version"])
+                    continue
+                if start == "username":
+                    with self.assertRaisesRegex(DeviceError, "Cisco XRv.*Cisco Nexus"):
+                        with Console({**config, "device_type": "nexus"}):
+                            self.fail("Connected to the wrong platform")
+                with (
+                    patch("tools.qa_generator.control.VERSION_RESPONSE_TIMEOUT", 0.5 if start == "cold-start" else 20),
+                    Console(config) as console,
+                ):
                     self.assertEqual(console.state()["admin"], "up")
                     console.configure(True)
                     self.assertEqual(console.verify(True)["admin"], "administratively down")
                     console.configure(False)
                     self.assertEqual(console.verify()["admin"], "up")
-        self.assertEqual(commands.count("commit"), 6)
+        self.assertEqual(commands.count("commit"), 8)
 
 
 if __name__ == "__main__":

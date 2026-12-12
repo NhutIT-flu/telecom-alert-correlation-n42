@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import threading
 from urllib.parse import urlsplit
@@ -14,9 +15,10 @@ from uuid import uuid4
 
 from .engine import RunConfig, catalog, execute, prepare, preview
 from .control import ControlJobs
+from . import simulation
 
 STATIC = Path(__file__).parent / "static"
-FILES = {"generated.log", "expected.jsonl", "run.json"}
+FILES = {"generated.log", "expected.jsonl", "run.json", "payload.bin"}
 
 
 class Jobs:
@@ -31,6 +33,13 @@ class Jobs:
         specs = prepare(config)
         # Rendering the preview catches faulty template registrations before starting a job.
         preview(config)
+        return self._start(config, len(specs), execute)
+
+    def start_simulation(self, body):
+        config = simulation.prepare(self.root, body)
+        return self._start(config, config.planned, simulation.execute, evidence=config.evidence)
+
+    def _start(self, config, planned, runner, evidence=None):
         with self.lock:
             if self.worker and self.worker.is_alive():
                 raise ValueError("Đang có một lần chạy; hãy dừng hoặc chờ hoàn tất")
@@ -39,22 +48,23 @@ class Jobs:
             self.active = {
                 "run_id": run_id,
                 "status": "queued",
-                "planned": len(specs),
+                "planned": planned,
                 "generated": 0,
                 "attempted": 0,
                 "sent": 0,
                 "errors": 0,
                 "unknown_outcomes": 0,
+                **(evidence(run_id) if evidence else {}),
             }
-            self.worker = threading.Thread(target=self._run, args=(config, run_id), daemon=True)
+            self.worker = threading.Thread(target=self._run, args=(config, run_id, runner), daemon=True)
             self.worker.start()
             return dict(self.active)
 
-    def _run(self, config, run_id):
+    def _run(self, config, run_id, runner):
         try:
-            execute(config, self.root, self.stop, self.update, run_id)
+            runner(config, self.root, self.stop, self.update, run_id)
         except Exception as exc:
-            self.update({"run_id": run_id, "status": "failed", "last_error": str(exc)})
+            self.update({**self.get(run_id), "status": "failed", "last_error": str(exc)})
 
     def update(self, stats):
         with self.lock:
@@ -127,6 +137,22 @@ def handler_for(jobs):
             self.end_headers()
             self.wfile.write(payload)
 
+        def download(self, files, filename):
+            size = sum(path.stat().st_size for path in files)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            try:
+                for path in files:
+                    with path.open("rb") as source:
+                        shutil.copyfileobj(source, self.wfile)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
         def do_GET(self):  # noqa: N802
             path = urlsplit(self.path).path
             try:
@@ -156,6 +182,10 @@ def handler_for(jobs):
                     )
                 elif path == "/api/runs":
                     self.reply(200, jobs.history())
+                elif path == "/api/simulations/catalog":
+                    self.reply(200, simulation.catalog(jobs.root))
+                elif match := re.fullmatch(r"/api/simulations/file-groups/([a-f0-9]{32})/syslog\.log", path):
+                    self.download(simulation.grouped_files(jobs.root, match[1]), f"n42-qa-group-{match[1]}.log")
                 elif match := re.fullmatch(r"/api/runs/([a-f0-9]{32})", path):
                     self.reply(200, jobs.get(match[1]))
                 elif match := re.fullmatch(r"/api/runs/([a-f0-9]{32})/files/([a-z.]+)", path):
@@ -165,14 +195,11 @@ def handler_for(jobs):
                     if jobs.get(match[1])["status"] in ("queued", "running"):
                         self.reply(409, {"error": "Chờ lần chạy hoàn tất trước khi tải"})
                         return
-                    data = (jobs.root / match[1] / match[2]).read_bytes()
-                    self.reply(200, data, "application/octet-stream", match[2])
-                elif path in ("/", "/generator", "/app.js", "/style.css", "/control.js"):
-                    filename = "control.html" if path == "/" else ("index.html" if path == "/generator" else path[1:])
+                    self.download([jobs.root / match[1] / match[2]], match[2])
+                elif path in ("/", "/style.css", "/control.js"):
+                    filename = "control.html" if path == "/" else path[1:]
                     mime = {
                         "control.html": "text/html",
-                        "index.html": "text/html",
-                        "app.js": "text/javascript",
                         "control.js": "text/javascript",
                         "style.css": "text/css",
                     }[filename]
@@ -219,6 +246,8 @@ def handler_for(jobs):
                     self.reply(200, preview(RunConfig(**body)))
                 elif self.path == "/api/runs":
                     self.reply(202, jobs.start(RunConfig(**body)))
+                elif self.path == "/api/simulations/runs":
+                    self.reply(202, jobs.start_simulation(body))
                 elif match := re.fullmatch(r"/api/runs/([a-f0-9]{32})/stop", self.path):
                     jobs.cancel(match[1])
                     self.reply(200, {"status": "stopping"})
