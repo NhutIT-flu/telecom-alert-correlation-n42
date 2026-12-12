@@ -237,11 +237,11 @@ class EventReadStore:
         except psycopg2.Error:
             raise EventStoreUnavailable() from None
 
-    def list_events(
+    def _build_list_query(
         self,
         query: EventListQuery,
         after: Optional[EventKeysetCursor] = None,
-    ) -> EventListResponse:
+    ) -> tuple[str, tuple[Any, ...]]:
         conditions = [
             "e.correlation_scope = 'live'",
             (
@@ -276,8 +276,15 @@ class EventReadStore:
             LIMIT %s
         """
         params.append(query.limit + 1)
+        return sql, tuple(params)
 
-        rows = self._query(sql, tuple(params))
+    def list_events(
+        self,
+        query: EventListQuery,
+        after: Optional[EventKeysetCursor] = None,
+    ) -> EventListResponse:
+        sql, params = self._build_list_query(query, after=after)
+        rows = self._query(sql, params)
         has_more = len(rows) > query.limit
         page_rows = rows[: query.limit]
         items = [_row_to_event_view(row) for row in page_rows]

@@ -23,7 +23,9 @@ from psycopg2.extras import execute_values
 import pytest
 
 from app.main import create_app
+from app.schemas.event_contract import EventListQuery
 from app.store.database import apply_init_ddl
+from app.store.event_read import EventReadStore, compute_filter_hash, decode_event_cursor
 
 ROOT = Path(__file__).resolve().parents[1]
 DDL_PATH = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
@@ -422,31 +424,37 @@ def test_events_query_performance_benchmark_timescaledb(
     assert filtered.status_code == 200
     assert len(filtered.json()["items"]) == 50
 
+    store = EventReadStore(timescaledb_dsn)
+    q_page1 = EventListQuery.model_validate({"from": query_from, "to": query_to, "limit": 50})
+    cursor_p2 = decode_event_cursor(
+        page1.json()["next_cursor"],
+        expected_filter_hash=compute_filter_hash(q_page1),
+    )
+    q_filtered = EventListQuery.model_validate(
+        {"from": query_from, "to": query_to, "hostname": "r-perf-05", "limit": 50}
+    )
+
+    plans: dict[str, str] = {}
     with psycopg2.connect(timescaledb_dsn) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                EXPLAIN (ANALYZE, BUFFERS)
-                SELECT e.id, e.received_at, e.event_time
-                FROM public.events e
-                WHERE e.correlation_scope = 'live'
-                  AND ((e.event_time >= %s AND e.event_time <= %s)
-                       OR (e.event_time IS NULL AND e.received_at >= %s AND e.received_at <= %s))
-                  AND e.hostname = %s
-                ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC
-                LIMIT 51;
-                """,
-                (query_from, query_to, query_from, query_to, "r-perf-05"),
-            )
-            plan_lines = [row[0] for row in cur.fetchall()]
-    plan_text = "\n".join(plan_lines)
-    assert "Index Scan" in plan_text or "Bitmap Index Scan" in plan_text
-    assert "idx_events_hostname_time_v2" in plan_text
+            for label, q_obj, after_obj in [
+                ("page1", q_page1, None),
+                ("page2_cursor", q_page1, cursor_p2),
+                ("hostname_filter", q_filtered, None),
+            ]:
+                exact_sql, exact_params = store._build_list_query(q_obj, after=after_obj)
+                cur.execute(f"EXPLAIN (ANALYZE, BUFFERS)\n{exact_sql}", exact_params)
+                plans[label] = "\n".join(row[0] for row in cur.fetchall())
+
+    assert "Index Scan" in plans["hostname_filter"] or "Bitmap Index Scan" in plans["hostname_filter"]
+    assert "idx_events_hostname_time_v2" in plans["hostname_filter"]
 
     print(
         f"\n[N42-67 PERF] pg={pg_version.split()[1]} timescaledb={ts_version} "
         f"rows={total_rows} page1_ms={p1_ms:.2f} page2_ms={p2_ms:.2f} hostname_filter_ms={flt_ms:.2f}\n"
-        f"[N42-67 EXPLAIN]\n{plan_text}"
+        f"[N42-67 EXPLAIN page1]\n{plans['page1']}\n"
+        f"[N42-67 EXPLAIN page2_cursor]\n{plans['page2_cursor']}\n"
+        f"[N42-67 EXPLAIN hostname_filter]\n{plans['hostname_filter']}"
     )
     assert p1_ms < 2000.0
     assert p2_ms < 2000.0
