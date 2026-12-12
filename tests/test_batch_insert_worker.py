@@ -1273,3 +1273,153 @@ async def test_quarantine_fallback_to_ram_when_dead_letter_deque_full_keeps_trac
     assert len(db.events) == 1
     saved_event = next(iter(db.events.values()))
     assert saved_event["source_ip"] == "10.6.0.73"
+
+
+@pytest.mark.asyncio
+async def test_ram_quarantine_full_backpressure_and_drain_recovery_unblocks_valid_event() -> None:
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+
+    class AlwaysFailQuarantineForBadStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            bad_ips = {"10.6.0.81", "10.6.0.82"}
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") in bad_ips for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            raise ValueError("Simulated permanent DataError during DB quarantine")
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            max_buffer_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        ),
+        store=AlwaysFailQuarantineForBadStore(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.81", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.82", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.83", state="Up"))
+    await worker.start()
+
+    for _ in range(50):
+        if worker.is_quarantine_full:
+            break
+        await asyncio.sleep(0.02)
+
+    assert worker.is_quarantine_full is True
+    assert worker.metrics.ram_quarantine_full is True
+    assert worker.metrics.dead_letter_events_total == 0
+    assert worker.metrics.failed_events_total == 0
+    assert worker.metrics.unpersisted_dead_letter_total == 1
+    assert worker.metrics.in_memory_pending == 1
+    assert queue.qsize() == 1
+    assert worker.metrics.persisted_total == 0
+
+    drained = worker.drain_unpersisted_dead_letters()
+    assert len(drained) == 1
+    assert drained[0].storage == "memory_unpersisted"
+    assert drained[0].raw_payload
+    assert "Simulated permanent DataError before Tx1" in drained[0].reason
+
+    for _ in range(50):
+        if worker.metrics.persisted_total >= 1:
+            break
+        await asyncio.sleep(0.02)
+
+    report = await worker.stop()
+
+    assert worker.metrics.ram_quarantine_full is False
+    assert worker.metrics.dead_letter_events_total == 0
+    assert worker.metrics.acknowledged_unpersisted_dead_letter_total == 1
+    assert worker.metrics.unpersisted_dead_letter_total == 1
+    assert worker.metrics.persisted_total == 1
+    assert len(db.events) == 1
+    saved_event = next(iter(db.events.values()))
+    assert saved_event["source_ip"] == "10.6.0.83"
+
+    assert report.unpersisted_in_buffer_count == 0
+    assert report.unpersisted_in_queue_count == 0
+    assert report.unpersisted_dead_letter_count == 1
+    assert report.unpersisted_count == 1
+    assert len(worker.unpersisted_dead_letters) == 1
+    assert "Simulated permanent DataError before Tx1" in worker.unpersisted_dead_letters[0].reason
+
+
+@pytest.mark.asyncio
+async def test_ram_quarantine_full_recovers_to_db_and_unblocks_valid_event() -> None:
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+    allow_db_quarantine = False
+
+    class RecoverableQuarantineStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            bad_ips = {"10.6.0.91", "10.6.0.92"}
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") in bad_ips for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            if not allow_db_quarantine:
+                raise ValueError("Simulated temporary permanent-typed DB quarantine block")
+            return super().quarantine_raw_syslog(conn, item, reason)
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            max_buffer_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        ),
+        store=RecoverableQuarantineStore(),
+        connection_factory=lambda _dsn: FakeConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.91", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.92", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.0.93", state="Up"))
+    await worker.start()
+
+    for _ in range(50):
+        if worker.is_quarantine_full:
+            break
+        await asyncio.sleep(0.02)
+
+    assert worker.is_quarantine_full is True
+    assert worker.metrics.dead_letter_events_total == 0
+    assert worker.metrics.unpersisted_dead_letter_total == 1
+    assert worker.metrics.in_memory_pending == 1
+
+    allow_db_quarantine = True
+    for _ in range(50):
+        if worker.metrics.dead_letter_events_total >= 2 and worker.metrics.persisted_total >= 1:
+            break
+        await asyncio.sleep(0.02)
+
+    report = await worker.stop()
+
+    assert worker.metrics.ram_quarantine_full is False
+    assert worker.metrics.dead_letter_events_total == 2
+    assert worker.metrics.failed_events_total == 2
+    assert worker.metrics.unpersisted_dead_letter_total == 0
+    assert worker.metrics.persisted_total == 1
+    assert report.unpersisted_count == 0
+    assert len(db.events) == 1
+    saved_event = next(iter(db.events.values()))
+    assert saved_event["source_ip"] == "10.6.0.93"
+    failed_rows = [r for r in db.raw_syslogs.values() if r["parse_status"] == "failed"]
+    assert len(failed_rows) == 2
