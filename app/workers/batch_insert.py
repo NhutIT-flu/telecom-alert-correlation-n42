@@ -92,6 +92,7 @@ class BatchWriterMetrics:
     reconciled_duplicates_total: int = 0
     recovered_pending_total: int = 0
     dead_letter_events_total: int = 0
+    unpersisted_dead_letter_total: int = 0
     commit_unknown_on_shutdown_total: int = 0
     in_memory_pending: int = 0
     unpersisted_on_shutdown_total: int = 0
@@ -113,6 +114,7 @@ class BatchWriterMetrics:
             "reconciled_duplicates_total": self.reconciled_duplicates_total,
             "recovered_pending_total": self.recovered_pending_total,
             "dead_letter_events_total": self.dead_letter_events_total,
+            "unpersisted_dead_letter_total": self.unpersisted_dead_letter_total,
             "commit_unknown_on_shutdown_total": self.commit_unknown_on_shutdown_total,
             "in_memory_pending": self.in_memory_pending,
             "unpersisted_on_shutdown_total": self.unpersisted_on_shutdown_total,
@@ -132,6 +134,8 @@ class ShutdownReport:
     metrics: Dict[str, Any]
     unpersisted_in_buffer_count: int = 0
     unpersisted_in_queue_count: int = 0
+    unpersisted_dead_letter_count: int = 0
+    unpersisted_dead_letter_ids: Tuple[Tuple[Optional[str], str], ...] = ()
     commit_unknown_count: int = 0
     commit_unknown_ids: Tuple[Tuple[Optional[str], str], ...] = ()
 
@@ -194,6 +198,7 @@ class BatchInsertWorker:
         self._dead_letter_records: Deque[DeadLetterRecord] = deque(
             maxlen=config.max_tracked_locators if config.max_tracked_locators > 0 else 0
         )
+        self._unpersisted_dead_letters: Dict[UUID, DeadLetterRecord] = {}
         self._isolation_evidence: Dict[UUID, Tuple[str, str]] = {}
         self._counted_failed_raw_ids: set[UUID] = set()
         self._has_pending_raw_backlog: bool = True
@@ -220,6 +225,20 @@ class BatchInsertWorker:
     def dead_letter_records(self) -> Tuple[DeadLetterRecord, ...]:
         """Trả về danh sách bản ghi cách ly có thể truy vết (raw_id, raw_payload, lý do)."""
         return tuple(self._dead_letter_records)
+
+    @property
+    def unpersisted_dead_letters(self) -> Tuple[DeadLetterRecord, ...]:
+        """Trả về các bản ghi lỗi cố định đang giữ tạm trong RAM (chưa lưu bền vững lên DB)."""
+        return tuple(self._unpersisted_dead_letters.values())
+
+    def get_dead_letter_record(self, raw_id: UUID) -> Optional[DeadLetterRecord]:
+        """Truy xuất bản ghi cách ly theo raw_id (ưu tiên bản giữ tạm trong RAM rồi đến deque)."""
+        if raw_id in self._unpersisted_dead_letters:
+            return self._unpersisted_dead_letters[raw_id]
+        for rec in self._dead_letter_records:
+            if rec.raw_id == raw_id:
+                return rec
+        return None
 
     async def start(self) -> None:
         """Khởi động vòng lặp rút queue và ghi lô."""
@@ -346,21 +365,26 @@ class BatchInsertWorker:
         )
         unpersisted_in_buffer_count = len(unpersisted_ids)
         unpersisted_in_queue_count = self.queue.qsize()
-        unpersisted_count = unpersisted_in_buffer_count + unpersisted_in_queue_count
+        unpersisted_dead_letter_ids = tuple((None, str(rid)) for rid in self._unpersisted_dead_letters)
+        unpersisted_dead_letter_count = len(unpersisted_dead_letter_ids)
+        unpersisted_count = unpersisted_in_buffer_count + unpersisted_in_queue_count + unpersisted_dead_letter_count
         commit_unknown_count = len(commit_unknown_ids)
 
         self.metrics.in_memory_pending = unpersisted_in_buffer_count
         self.metrics.unpersisted_on_shutdown_total = unpersisted_count
         self.metrics.unpersisted_queue_on_shutdown_total = unpersisted_in_queue_count
+        self.metrics.unpersisted_dead_letter_total = unpersisted_dead_letter_count
         self.metrics.unpersisted_on_shutdown_ids = unpersisted_ids
         self.metrics.commit_unknown_on_shutdown_total = commit_unknown_count
         self.metrics.commit_unknown_on_shutdown_ids = commit_unknown_ids
 
         if unpersisted_count > 0 or commit_unknown_count > 0:
             logger.warning(
-                "BatchInsertWorker dừng khi còn dữ liệu chưa xác nhận (buffer=%d, queue=%d, commit_unknown=%d)",
+                "BatchInsertWorker dừng khi còn dữ liệu chưa xác nhận "
+                "(buffer=%d, queue=%d, ram_dead_letter=%d, commit_unknown=%d)",
                 unpersisted_in_buffer_count,
                 unpersisted_in_queue_count,
+                unpersisted_dead_letter_count,
                 commit_unknown_count,
             )
         else:
@@ -378,6 +402,8 @@ class BatchInsertWorker:
             metrics=self.metrics.snapshot(),
             unpersisted_in_buffer_count=unpersisted_in_buffer_count,
             unpersisted_in_queue_count=unpersisted_in_queue_count,
+            unpersisted_dead_letter_count=unpersisted_dead_letter_count,
+            unpersisted_dead_letter_ids=unpersisted_dead_letter_ids,
             commit_unknown_count=commit_unknown_count,
             commit_unknown_ids=commit_unknown_ids,
         )
@@ -538,15 +564,15 @@ class BatchInsertWorker:
         return await self._flush_buffer_batches(deadline=deadline)
 
     def _record_dead_letter(self, batch: List[StorageV2BatchItem]) -> None:
-        """Cách ly lô lỗi cố định (không retry lại) sau khi đã xác nhận lưu bằng chứng."""
+        """Cách ly lô lỗi cố định (không retry lại) sau khi đã xác nhận lưu bền vững trên DB."""
         self.metrics.dead_letter_events_total += len(batch)
-        if self.config.max_tracked_locators > 0:
-            now = datetime.now(timezone.utc)
-            for item in batch:
+        now = datetime.now(timezone.utc)
+        for item in batch:
+            reason, storage = self._isolation_evidence.pop(item.raw_id, ("permanent_data_error", "db_raw_syslogs"))
+            if self.config.max_tracked_locators > 0:
                 self._dead_letter_ids.append(
                     (str(item.event_id) if item.event_id is not None else None, str(item.raw_id))
                 )
-                reason, storage = self._isolation_evidence.pop(item.raw_id, ("permanent_data_error", "db_raw_syslogs"))
                 raw_row = item.raw_row
                 self._dead_letter_records.append(
                     DeadLetterRecord(
@@ -560,6 +586,24 @@ class BatchInsertWorker:
                         storage=storage,
                     )
                 )
+
+    def _record_unpersisted_dead_letters(self, batch: List[StorageV2BatchItem]) -> None:
+        """Giữ tạm bản ghi lỗi cố định trong RAM khi DB không thể lưu, báo rõ chưa lưu bền vững."""
+        now = datetime.now(timezone.utc)
+        for item in batch:
+            reason, storage = self._isolation_evidence.pop(item.raw_id, ("permanent_data_error", "memory_unpersisted"))
+            raw_row = item.raw_row
+            self._unpersisted_dead_letters[item.raw_id] = DeadLetterRecord(
+                raw_id=item.raw_id,
+                raw_payload=str(raw_row.get("raw_payload", "")),
+                reason=reason,
+                received_at=item.received_at,
+                ingest_source=str(raw_row.get("ingest_source", "udp")),
+                source_metadata=dict(raw_row.get("source_metadata") or {}),
+                quarantined_at=now,
+                storage=storage,
+            )
+        self.metrics.unpersisted_dead_letter_total = len(self._unpersisted_dead_letters)
 
     async def _flush_buffer_batches(self, *, deadline: Optional[float] = None) -> int:
         """Xả toàn bộ buffer hiện tại theo từng lô kích thước tối đa batch_size."""
@@ -630,8 +674,9 @@ class BatchInsertWorker:
         exc: Exception,
         persisted_results: List[BatchPersistResult],
         confirmed_failed_items: List[StorageV2BatchItem],
+        memory_quarantined_items: List[StorageV2BatchItem],
     ) -> bool:
-        """Xác nhận trạng thái hoặc cách ly bản ghi lỗi cố định; trả về True nếu đã có bằng chứng."""
+        """Xác nhận trạng thái hoặc cách ly bản ghi lỗi cố định; trả về True nếu đã có nơi lưu theo dõi."""
         reason = (str(exc) or "").strip() or "permanent_data_error"
         try:
             updated = self.store.mark_raw_syslogs_failed(conn, [(item.raw_id, reason)])
@@ -654,7 +699,7 @@ class BatchInsertWorker:
                     )
                 return resolved
 
-            # DB chưa có raw_id và lỗi đã xác định là lỗi dữ liệu cố định -> cách ly vào raw_syslogs hoặc DLQ
+            # DB chưa có raw_id và lỗi đã xác định là lỗi dữ liệu cố định -> cách ly vào raw_syslogs hoặc RAM
             try:
                 q_status = self.store.quarantine_raw_syslog(conn, item, reason)
                 if q_status == "failed":
@@ -669,15 +714,23 @@ class BatchInsertWorker:
                 return False
             except Exception as q_exc:
                 if _is_permanent_data_error(q_exc):
+                    if len(self._unpersisted_dead_letters) + len(memory_quarantined_items) >= (
+                        self.config.effective_max_buffer_size
+                    ):
+                        logger.error(
+                            "Bộ đệm giữ tạm RAM đã đầy; không thể cách ly raw_id=%s khỏi đường ghi chính",
+                            item.raw_id,
+                        )
+                        return False
                     logger.error(
                         "Không thể lưu raw_id=%s vào raw_syslogs do lỗi dữ liệu cố định (%s); "
-                        "chuyển sang bộ đệm cách ly truy vết (lý do gốc: %s)",
+                        "giữ tạm trong RAM chưa lưu bền vững (lý do gốc: %s)",
                         item.raw_id,
                         q_exc,
                         reason,
                     )
-                    self._isolation_evidence[item.raw_id] = (reason, "memory_dead_letter")
-                    confirmed_failed_items.append(item)
+                    self._isolation_evidence[item.raw_id] = (reason, "memory_unpersisted")
+                    memory_quarantined_items.append(item)
                     return True
                 close_db_connection_quietly(self._conn)
                 self._conn = None
@@ -691,23 +744,24 @@ class BatchInsertWorker:
         self,
         batch: List[StorageV2BatchItem],
         initial_exc: Exception,
-    ) -> Tuple[List[BatchPersistResult], List[StorageV2BatchItem], List[StorageV2BatchItem]]:
-        """Cô lập từng bản ghi lỗi dữ liệu cố định và chỉ đánh dấu đã cách ly sau khi xác nhận lưu bằng chứng.
+    ) -> Tuple[List[BatchPersistResult], List[StorageV2BatchItem], List[StorageV2BatchItem], List[StorageV2BatchItem]]:
+        """Cô lập từng bản ghi lỗi dữ liệu cố định và phân tách rõ đã lưu DB hay giữ tạm trong RAM.
 
-        Trả về (persisted_results, confirmed_failed_items, unresolved_items).
+        Trả về (persisted_results, confirmed_failed_items, memory_quarantined_items, unresolved_items).
         """
         conn = self._ensure_conn()
         persisted_results: List[BatchPersistResult] = []
         confirmed_failed_items: List[StorageV2BatchItem] = []
+        memory_quarantined_items: List[StorageV2BatchItem] = []
         unresolved_items: List[StorageV2BatchItem] = []
 
         if len(batch) == 1:
             item = batch[0]
             if not self._quarantine_permanent_error_item_sync(
-                conn, item, initial_exc, persisted_results, confirmed_failed_items
+                conn, item, initial_exc, persisted_results, confirmed_failed_items, memory_quarantined_items
             ):
                 unresolved_items.append(item)
-            return persisted_results, confirmed_failed_items, unresolved_items
+            return persisted_results, confirmed_failed_items, memory_quarantined_items, unresolved_items
 
         for idx, item in enumerate(batch):
             try:
@@ -716,7 +770,7 @@ class BatchInsertWorker:
             except Exception as item_exc:
                 if _is_permanent_data_error(item_exc):
                     if not self._quarantine_permanent_error_item_sync(
-                        conn, item, item_exc, persisted_results, confirmed_failed_items
+                        conn, item, item_exc, persisted_results, confirmed_failed_items, memory_quarantined_items
                     ):
                         unresolved_items.extend(batch[idx:])
                         break
@@ -726,7 +780,7 @@ class BatchInsertWorker:
                     unresolved_items.extend(batch[idx:])
                     break
 
-        return persisted_results, confirmed_failed_items, unresolved_items
+        return persisted_results, confirmed_failed_items, memory_quarantined_items, unresolved_items
 
     async def _run_db_call(
         self,
@@ -790,7 +844,7 @@ class BatchInsertWorker:
                             exc,
                         )
                         try:
-                            persisted_list, confirmed_failed, _unresolved = await self._run_db_call(
+                            persisted_list, confirmed_failed, memory_quarantined, _unresolved = await self._run_db_call(
                                 self._isolate_and_mark_permanent_errors_sync,
                                 batch,
                                 exc,
@@ -809,6 +863,10 @@ class BatchInsertWorker:
                                 self.metrics.batches_failed_total += 1
                                 self.metrics.failed_events_total += len(confirmed_failed)
                                 for it in confirmed_failed:
+                                    resolved_ids.add(it.raw_id)
+                            if memory_quarantined:
+                                self._record_unpersisted_dead_letters(memory_quarantined)
+                                for it in memory_quarantined:
                                     resolved_ids.add(it.raw_id)
                             return False, resolved_ids
                         except asyncio.TimeoutError:
