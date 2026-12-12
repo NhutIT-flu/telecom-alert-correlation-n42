@@ -99,7 +99,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <AlertStatisticsChart />
+      <AlertStatisticsChart sourceMode={sourceMode} />
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>

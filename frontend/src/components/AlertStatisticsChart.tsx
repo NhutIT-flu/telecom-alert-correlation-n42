@@ -13,6 +13,7 @@ import {
 import { Bar } from 'react-chartjs-2';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useAlertStatistics } from '../hooks/useAlertStatistics';
+import type { DataSourceMode } from '../hooks/useAlertEvents';
 import {
   SEVERITY_META,
   SEVERITY_ORDER,
@@ -91,7 +92,13 @@ function formatTimeLabel(isoUtc: string): string {
   });
 }
 
-export function AlertStatisticsChart() {
+interface AlertStatisticsChartProps {
+  sourceMode?: DataSourceMode;
+}
+
+export function AlertStatisticsChart({
+  sourceMode,
+}: AlertStatisticsChartProps) {
   const [rangeKey, setRangeKey] = useState<TimeRangeKey>('1h');
   const [bucket, setBucket] = useState<StatisticsBucket>('5m');
 
@@ -109,6 +116,7 @@ export function AlertStatisticsChart() {
   const { data, isLoading, error, lastUpdated, refetch } = useAlertStatistics({
     filterKey: `${rangeKey}:${bucket}`,
     buildQuery,
+    sourceMode,
     refreshIntervalMs: 30_000,
   });
 

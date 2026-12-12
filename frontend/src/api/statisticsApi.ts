@@ -1,4 +1,5 @@
 import axios from 'axios';
+import type { DataSourceMode } from '../hooks/useAlertEvents';
 import type {
   AlertStatisticsResponse,
   StatisticsQuery,
@@ -17,8 +18,34 @@ const USE_MOCK_STATISTICS =
 export async function fetchAlertStatistics(
   query: StatisticsQuery,
   signal?: AbortSignal,
+  sourceMode?: DataSourceMode,
 ): Promise<AlertStatisticsResponse> {
-  if (USE_MOCK_STATISTICS) {
+  const effectiveMode: DataSourceMode =
+    sourceMode ?? (USE_MOCK_STATISTICS ? 'mock' : 'api');
+
+  if (effectiveMode === 'error') {
+    throw new Error('Mô phỏng lỗi tải dữ liệu thống kê (Error mode).');
+  }
+
+  if (effectiveMode === 'empty') {
+    return {
+      from: query.from,
+      to: query.to,
+      bucket: query.bucket,
+      points: [],
+      summary: {
+        total: 0,
+        CRITICAL: 0,
+        MAJOR: 0,
+        WARNING: 0,
+        INFO: 0,
+        DEBUG: 0,
+        UNKNOWN: 0,
+      },
+    };
+  }
+
+  if (effectiveMode === 'mock') {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, 250);
       if (signal) {

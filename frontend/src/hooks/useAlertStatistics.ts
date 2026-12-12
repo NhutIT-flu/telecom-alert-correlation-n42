@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAlertStatistics } from '../api/statisticsApi';
+import type { DataSourceMode } from './useAlertEvents';
 import type {
   AlertStatisticsResponse,
   StatisticsQuery,
@@ -8,6 +9,7 @@ import type {
 interface UseAlertStatisticsOptions {
   filterKey: string;
   buildQuery: () => StatisticsQuery;
+  sourceMode?: DataSourceMode;
   refreshIntervalMs?: number; // 0 để tắt tự động làm mới
 }
 
@@ -35,6 +37,7 @@ function isAbortError(err: unknown): boolean {
 export function useAlertStatistics({
   filterKey,
   buildQuery,
+  sourceMode,
   refreshIntervalMs = 30_000,
 }: UseAlertStatisticsOptions): UseAlertStatisticsResult {
   const [data, setData] = useState<AlertStatisticsResponse | null>(null);
@@ -50,38 +53,45 @@ export function useAlertStatistics({
     buildQueryRef.current = buildQuery;
   }, [buildQuery]);
 
-  const load = useCallback(async (clearPreviousData: boolean) => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const load = useCallback(
+    async (clearPreviousData: boolean) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-    const currentRequestId = ++requestIdRef.current;
-    if (clearPreviousData) {
-      setData(null);
-    }
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      const currentQuery = buildQueryRef.current();
-      const result = await fetchAlertStatistics(currentQuery, controller.signal);
-      if (currentRequestId !== requestIdRef.current) return;
-      setData(result);
-      setLastUpdated(new Date().toISOString());
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (currentRequestId !== requestIdRef.current) return;
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Không thể tải dữ liệu thống kê cảnh báo.';
-      setError(message);
-    } finally {
-      if (currentRequestId === requestIdRef.current) {
-        setIsLoading(false);
+      const currentRequestId = ++requestIdRef.current;
+      if (clearPreviousData) {
+        setData(null);
       }
-    }
-  }, []);
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const currentQuery = buildQueryRef.current();
+        const result = await fetchAlertStatistics(
+          currentQuery,
+          controller.signal,
+          sourceMode,
+        );
+        if (currentRequestId !== requestIdRef.current) return;
+        setData(result);
+        setLastUpdated(new Date().toISOString());
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (currentRequestId !== requestIdRef.current) return;
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Không thể tải dữ liệu thống kê cảnh báo.';
+        setError(message);
+      } finally {
+        if (currentRequestId === requestIdRef.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [sourceMode],
+  );
 
   useEffect(() => {
     const initialTimer = window.setTimeout(() => {
