@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+﻿import React, { useMemo, useState } from 'react';
 import {
   Activity,
   Layers,
@@ -21,6 +21,7 @@ import { useAlertEvents } from '../hooks';
 import type { DataSourceMode } from '../hooks';
 import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
+import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
 
@@ -98,6 +99,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <AlertStatisticsChart sourceMode={sourceMode} />
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -122,7 +124,7 @@ export const DashboardOverviewPage: React.FC = () => {
         <div
           role="toolbar"
           aria-label="Bộ chuyển đổi nguồn dữ liệu và kiểm thử"
-          className="flex flex-wrap items-center gap-1.5 bg-slate-900 p-1.5 rounded-lg border border-slate-800 text-xs"
+          className="flex flex-wrap items-center gap-1.5 bg-[#141619] p-1.5 rounded-lg border border-white/10 text-xs"
         >
           <span className="text-slate-400 px-2 font-medium">Nguồn:</span>
           <button
@@ -173,7 +175,7 @@ export const DashboardOverviewPage: React.FC = () => {
             type="button"
             onClick={retry}
             disabled={loading}
-            className="flex items-center space-x-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 ml-1 transition"
+            className="flex items-center space-x-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 ml-1 transition"
             title="Tải lại / Thử lại (Giữ bộ lọc và thay toàn bộ snapshot mới)"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -185,7 +187,7 @@ export const DashboardOverviewPage: React.FC = () => {
       {/* 4 THẺ KPI TỔNG QUAN (Chỉ hiển thị số liệu có nguồn xác thực) */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         {/* KPI 1: Tổng sự kiện */}
-        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
+        <div className="p-4 rounded-xl bg-[#141619] border border-white/10">
           <div className="flex items-center justify-between text-cyan-400 mb-2">
             <span className="text-xs font-semibold uppercase tracking-wider">Tổng sự kiện</span>
             <Activity className="w-5 h-5" />
@@ -197,7 +199,7 @@ export const DashboardOverviewPage: React.FC = () => {
         </div>
 
         {/* KPI 2: Sự cố đang mở */}
-        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
+        <div className="p-4 rounded-xl bg-[#141619] border border-white/10">
           <div className="flex items-center justify-between text-slate-400 mb-2">
             <span className="text-xs font-semibold uppercase tracking-wider">Sự cố đang mở</span>
             <Layers className="w-5 h-5" />
@@ -207,7 +209,7 @@ export const DashboardOverviewPage: React.FC = () => {
         </div>
 
         {/* KPI 3: Tốc độ bản tin */}
-        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
+        <div className="p-4 rounded-xl bg-[#141619] border border-white/10">
           <div className="flex items-center justify-between text-indigo-400 mb-2">
             <span className="text-xs font-semibold uppercase tracking-wider">Tốc độ bản tin</span>
             <Gauge className="w-5 h-5" />
@@ -218,7 +220,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
         {/* KPI 4: Trạng thái hệ thống */}
         <div
-          className={`p-4 rounded-xl bg-slate-900 border ${
+          className={`p-4 rounded-xl bg-[#141619] border ${
             error ? 'border-amber-500/40' : 'border-emerald-500/30'
           }`}
         >
@@ -244,7 +246,7 @@ export const DashboardOverviewPage: React.FC = () => {
       </div>
 
       {/* Thanh phân bố Mức độ nghiêm trọng (RFC 5424) */}
-      <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="p-4 rounded-xl bg-[#141619] border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
         <span className="font-semibold text-slate-400 uppercase tracking-wide">
           Phân bố mức độ trên trang:
         </span>
@@ -253,7 +255,7 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
             <span>Critical (0–2): <b>{criticalCount}</b></span>
           </span>
-          <span className="flex items-center space-x-1.5 text-orange-400">
+          <span className="flex items-center space-x-1.5 text-cyan-400">
             <span className="w-2.5 h-2.5 rounded-full bg-orange-500" />
             <span>Major / Error (3): <b>{majorCount}</b></span>
           </span>
@@ -262,7 +264,7 @@ export const DashboardOverviewPage: React.FC = () => {
             <span>Warning (4): <b>{warningCount}</b></span>
           </span>
           <span className="flex items-center space-x-1.5 text-cyan-400">
-            <span className="w-2.5 h-2.5 rounded-full bg-cyan-500" />
+            <span className="w-2.5 h-2.5 rounded-full bg-orange-500" />
             <span>Info (5–6): <b>{infoCount}</b></span>
           </span>
         </div>
@@ -282,8 +284,8 @@ export const DashboardOverviewPage: React.FC = () => {
       {/* Khung nội dung Split View: Bảng sự kiện (trái) + Cột chi tiết (phải) */}
       <div className="flex flex-col lg:flex-row items-start gap-4">
         {/* Bảng sự kiện (Event Explorer) */}
-        <div className="flex-1 w-full min-w-0 rounded-xl bg-slate-900 border border-slate-800 overflow-hidden shadow-xl">
-          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex-1 w-full min-w-0 rounded-xl bg-[#141619] border border-white/10 overflow-hidden shadow-xl">
+          <div className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center space-x-2">
               <h3 className="font-semibold text-white text-sm">
                 Bảng sự kiện tiếp nhận (Event Explorer)
@@ -308,7 +310,7 @@ export const DashboardOverviewPage: React.FC = () => {
           {loading ? (
             <div className="p-6 space-y-3 animate-pulse" role="status" aria-label="Đang nạp dữ liệu cảnh báo">
               {[1, 2, 3, 4, 5].map((i) => (
-                <div key={i} className="h-10 bg-slate-800/60 rounded-lg w-full" />
+                <div key={i} className="h-10 bg-white/5 rounded-lg w-full" />
               ))}
               <p className="text-center text-xs text-slate-500 pt-2">Đang nạp dữ liệu cảnh báo...</p>
             </div>
@@ -335,7 +337,7 @@ export const DashboardOverviewPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleModeChange('mock')}
-                    className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition"
+                    className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 text-xs font-medium transition"
                   >
                     <Radio className="w-3.5 h-3.5 text-cyan-400" />
                     <span>Chuyển sang Dữ liệu mẫu</span>
@@ -360,7 +362,7 @@ export const DashboardOverviewPage: React.FC = () => {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition shadow-md"
+                className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 text-xs font-medium transition shadow-md"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Đặt lại bộ lọc (Reset Filter)</span>
@@ -373,14 +375,14 @@ export const DashboardOverviewPage: React.FC = () => {
                     onClick={goToPrevPage}
                     className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
                       loading || !hasPrevPage
-                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
-                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                        ? 'bg-[#0a0b0d] text-slate-600 border-white/10/80 cursor-not-allowed opacity-50'
+                        : 'bg-zinc-900 text-slate-200 border-white/15 hover:bg-slate-700 hover:text-white cursor-pointer'
                     }`}
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     <span>Trang trước</span>
                   </button>
-                  <span className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 font-mono text-xs">
+                  <span className="px-3 py-1.5 rounded-lg bg-[#0a0b0d] border border-white/10 text-slate-300 font-mono text-xs">
                     Trang {pageNumber}
                   </span>
                   <button
@@ -389,8 +391,8 @@ export const DashboardOverviewPage: React.FC = () => {
                     onClick={goToNextPage}
                     className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
                       loading || !hasNextPage
-                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
-                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                        ? 'bg-[#0a0b0d] text-slate-600 border-white/10/80 cursor-not-allowed opacity-50'
+                        : 'bg-zinc-900 text-slate-200 border-white/15 hover:bg-slate-700 hover:text-white cursor-pointer'
                     }`}
                   >
                     <span>Trang sau</span>
@@ -402,7 +404,7 @@ export const DashboardOverviewPage: React.FC = () => {
           ) : events.length === 0 ? (
             /* 4. TRẠNG THÁI RỖNG DỮ LIỆU GỐC (EMPTY DATASET STATE) */
             <div role="status" className="p-12 text-center space-y-3">
-              <div className="w-12 h-12 bg-slate-800 text-slate-500 rounded-full flex items-center justify-center mx-auto">
+              <div className="w-12 h-12 bg-zinc-900 text-slate-500 rounded-full flex items-center justify-center mx-auto">
                 <FolderOpen className="w-6 h-6" />
               </div>
               <h4 className="text-white font-semibold text-sm">Không có sự kiện cảnh báo nào</h4>
@@ -425,7 +427,7 @@ export const DashboardOverviewPage: React.FC = () => {
                   className="w-full text-left text-sm text-slate-300"
                   aria-label="Danh sách sự kiện cảnh báo"
                 >
-                  <thead className="bg-slate-800/60 text-slate-400 text-xs uppercase font-mono tracking-wider">
+                  <thead className="bg-white/5 text-slate-400 text-xs uppercase font-mono tracking-wider">
                     <tr>
                       <th scope="col" className="py-3 px-3 w-8"></th>
                       <th scope="col" className="py-3 px-4">Thời gian (ICT / UTC+7)</th>
@@ -448,7 +450,7 @@ export const DashboardOverviewPage: React.FC = () => {
                           aria-label={`Xem chi tiết cảnh báo từ ${evt.hostname}`}
                           onClick={() => setSelectedEventForDrawer(evt)}
                           onKeyDown={(e) => handleKeyDown(e, evt)}
-                          className={`cursor-pointer transition hover:bg-slate-800/60 focus:outline-none focus:ring-1 focus:ring-cyan-500 ${
+                          className={`cursor-pointer transition hover:bg-white/5 focus:outline-none focus:ring-1 focus:ring-cyan-500 ${
                             isSelected ? 'bg-cyan-950/30 border-l-2 border-cyan-400' : ''
                           }`}
                         >
@@ -498,7 +500,7 @@ export const DashboardOverviewPage: React.FC = () => {
               {/* THANH ĐIỀU KHIỂN PHÂN TRANG CON TRỎ (TC-UI-003) */}
               <nav
                 aria-label="Phân trang danh sách sự kiện"
-                className="p-4 border-t border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="p-4 border-t border-white/10 bg-[#141619] flex flex-wrap items-center justify-between gap-3 text-xs"
               >
                 <div className="flex items-center space-x-3 text-slate-400">
                   <span>
@@ -520,7 +522,7 @@ export const DashboardOverviewPage: React.FC = () => {
                     value={pageSize}
                     disabled={loading}
                     onChange={(e) => setPageSize(Number(e.target.value))}
-                    className="bg-slate-950 border border-slate-800 rounded-md px-2 py-1 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="bg-[#0a0b0d] border border-white/10 rounded-md px-2 py-1 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed"
                     aria-label="Số bản ghi mỗi trang"
                   >
                     {PAGE_SIZE_OPTIONS.map((size) => (
@@ -539,8 +541,8 @@ export const DashboardOverviewPage: React.FC = () => {
                     onClick={goToPrevPage}
                     className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
                       loading || !hasPrevPage
-                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
-                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                        ? 'bg-[#0a0b0d] text-slate-600 border-white/10/80 cursor-not-allowed opacity-50'
+                        : 'bg-zinc-900 text-slate-200 border-white/15 hover:bg-slate-700 hover:text-white cursor-pointer'
                     }`}
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
@@ -549,7 +551,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
                   <div
                     aria-current="page"
-                    className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 font-mono text-xs"
+                    className="px-3 py-1.5 rounded-lg bg-[#0a0b0d] border border-white/10 text-slate-300 font-mono text-xs"
                   >
                     Trang {pageNumber}
                   </div>
@@ -561,8 +563,8 @@ export const DashboardOverviewPage: React.FC = () => {
                     onClick={goToNextPage}
                     className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
                       loading || !hasNextPage
-                        ? 'bg-slate-950 text-slate-600 border-slate-800/80 cursor-not-allowed opacity-50'
-                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white cursor-pointer'
+                        ? 'bg-[#0a0b0d] text-slate-600 border-white/10/80 cursor-not-allowed opacity-50'
+                        : 'bg-zinc-900 text-slate-200 border-white/15 hover:bg-slate-700 hover:text-white cursor-pointer'
                     }`}
                   >
                     <span>Trang sau</span>

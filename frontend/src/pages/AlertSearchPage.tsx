@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { Filter, Search } from 'lucide-react';
 
 export const AlertSearchPage: React.FC = () => {
@@ -14,19 +14,19 @@ export const AlertSearchPage: React.FC = () => {
         </p>
       </div>
 
-      <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+      <div className="p-6 rounded-xl bg-[#141619] border border-white/10 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1">Thiết bị (Hostname)</label>
             <input
               type="text"
               placeholder="VD: R1-CORE, SW-01..."
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500"
+              className="w-full bg-zinc-900 border border-white/15 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500"
             />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1">Vendor</label>
-            <select className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500">
+            <select className="w-full bg-zinc-900 border border-white/15 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500">
               <option value="">Tất cả Vendor</option>
               <option value="CISCO">CISCO</option>
               <option value="HUAWEI">HUAWEI</option>
@@ -36,7 +36,7 @@ export const AlertSearchPage: React.FC = () => {
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1">Mức độ (RFC 5424)</label>
-            <select className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500">
+            <select className="w-full bg-zinc-900 border border-white/15 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500">
               <option value="">Tất cả (0–7)</option>
               <option value="0,1,2">0–2: Emergency / Alert / Critical</option>
               <option value="3">3: Error</option>
@@ -49,7 +49,7 @@ export const AlertSearchPage: React.FC = () => {
             <input
               type="text"
               placeholder="10.10.x.x"
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500"
+              className="w-full bg-zinc-900 border border-white/15 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500"
             />
           </div>
           <div className="flex items-end">

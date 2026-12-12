@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import {
   Filter,
   RotateCcw,
@@ -114,12 +114,12 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
     <section
       role="region"
       aria-label="Bộ lọc cảnh báo đa chiều"
-      className={`rounded-xl border border-slate-800 bg-slate-900/80 backdrop-blur-sm shadow-xl transition-all ${className}`}
+      className={`rounded-xl border border-white/10 bg-[#141619]/80 backdrop-blur-sm shadow-xl transition-all ${className}`}
     >
       {/* Tiêu đề & Thanh trạng thái thu gọn */}
-      <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800/80">
+      <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10/80">
         <div className="flex items-center space-x-3">
-          <div className="p-1.5 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+          <div className="p-1.5 rounded-lg bg-cyan-500/15 text-cyan-400 border border-cyan-500/20">
             <Filter className="w-4 h-4" />
           </div>
           <div>
@@ -134,7 +134,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
 
         <div className="flex items-center space-x-3">
           {totalCount !== undefined && totalFilteredCount !== undefined && (
-            <div className="text-xs font-mono text-slate-400 bg-slate-800/60 px-2.5 py-1 rounded-md border border-slate-700/50">
+            <div className="text-xs font-mono text-slate-400 bg-zinc-900/60 px-2.5 py-1 rounded-md border border-white/15/50">
               Khớp:{' '}
               <span className="text-cyan-400 font-bold">
                 {totalFilteredCount}
@@ -148,7 +148,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
             onClick={() => setIsExpanded(!isExpanded)}
             aria-expanded={isExpanded}
             aria-label={isExpanded ? 'Thu gọn bộ lọc' : 'Mở rộng bộ lọc'}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-zinc-900 transition"
             title={isExpanded ? 'Thu gọn bộ lọc' : 'Mở rộng bộ lọc'}
           >
             {isExpanded ? (
@@ -187,7 +187,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
               <div
                 role="group"
                 aria-label="Chọn nhanh khoảng thời gian"
-                className="flex items-center space-x-1 bg-slate-950/60 p-0.5 rounded-lg border border-slate-800 text-[11px]"
+                className="flex items-center space-x-1 bg-[#050507]/60 p-0.5 rounded-lg border border-white/10 text-[11px]"
               >
                 {PRESET_OPTIONS.map((p) => (
                   <button
@@ -198,7 +198,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                     className={`px-2 py-0.5 rounded transition font-medium ${
                       activePreset === p.id
                         ? 'bg-cyan-500 text-slate-950 shadow'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                        : 'text-slate-400 hover:text-white hover:bg-zinc-900/60'
                     }`}
                   >
                     {p.label}
@@ -224,10 +224,10 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                     setActivePreset('all');
                     onChange({ ...criteria, startTime: e.target.value });
                   }}
-                  className={`w-full px-3 py-1.5 text-xs rounded-lg bg-slate-950 border font-mono text-slate-200 placeholder-slate-600 focus:outline-none transition ${
+                  className={`w-full px-3 py-1.5 text-xs rounded-lg bg-[#050507] border font-mono text-slate-200 placeholder-slate-600 focus:outline-none transition ${
                     !validation.isValid
                       ? 'border-red-500/60 focus:border-red-500'
-                      : 'border-slate-800 focus:border-cyan-500'
+                      : 'border-white/10 focus:border-cyan-500'
                   }`}
                 />
               </div>
@@ -248,10 +248,10 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                     setActivePreset('all');
                     onChange({ ...criteria, endTime: e.target.value });
                   }}
-                  className={`w-full px-3 py-1.5 text-xs rounded-lg bg-slate-950 border font-mono text-slate-200 placeholder-slate-600 focus:outline-none transition ${
+                  className={`w-full px-3 py-1.5 text-xs rounded-lg bg-[#050507] border font-mono text-slate-200 placeholder-slate-600 focus:outline-none transition ${
                     !validation.isValid
                       ? 'border-red-500/60 focus:border-red-500'
-                      : 'border-slate-800 focus:border-cyan-500'
+                      : 'border-white/10 focus:border-cyan-500'
                   }`}
                 />
               </div>
@@ -277,7 +277,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                 onChange={(e) =>
                   onChange({ ...criteria, hostname: e.target.value })
                 }
-                className="w-full px-3 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 transition"
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-[#050507] border border-white/10 text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 transition"
               />
             </div>
 
@@ -296,7 +296,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                 onChange={(e) =>
                   onChange({ ...criteria, vendor: e.target.value })
                 }
-                className="w-full px-3 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500 transition"
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-[#050507] border border-white/10 text-slate-200 focus:outline-none focus:border-cyan-500 transition"
               >
                 {VENDOR_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -341,11 +341,11 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                   critical:
                     'bg-red-500/20 text-red-300 border-red-500/60 shadow-red-950/50',
                   major:
-                    'bg-orange-500/20 text-orange-300 border-orange-500/60 shadow-orange-950/50',
+                    'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 shadow-orange-950/50',
                   warning:
                     'bg-amber-500/20 text-amber-300 border-amber-500/60 shadow-amber-950/50',
                   info:
-                    'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 shadow-cyan-950/50',
+                    'bg-blue-500/20 text-blue-300 border-blue-500/60 shadow-cyan-950/50',
                   debug:
                     'bg-slate-700/30 text-slate-300 border-slate-600/60',
                 }[group];
@@ -360,7 +360,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                     className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-xs font-medium border transition ${
                       isSelected
                         ? `${activeColor} shadow-sm font-semibold`
-                        : 'bg-slate-950 text-slate-500 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+                        : 'bg-[#050507] text-slate-500 border-white/10 hover:border-white/15 hover:text-slate-300'
                     }`}
                   >
                     {isSelected && <Check className="w-3 h-3 mr-0.5" />}
@@ -375,14 +375,14 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
           </div>
 
           {/* Thanh nút hành động (Actions) */}
-          <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-800/80">
+          <div className="flex items-center justify-end space-x-3 pt-3 border-t border-white/10/80">
             <button
               type="button"
               onClick={() => {
                 setActivePreset('all');
                 onReset();
               }}
-              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 transition"
+              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white bg-zinc-900/60 hover:bg-zinc-900 border border-white/15/50 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Đặt lại bộ lọc</span>
@@ -395,7 +395,7 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
               className={`inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-lg text-xs font-medium transition ${
                 validation.isValid
                   ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold shadow-lg shadow-cyan-950/50 cursor-pointer'
-                  : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60'
+                  : 'bg-zinc-900 text-slate-500 border border-white/15 cursor-not-allowed opacity-60'
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
