@@ -5,6 +5,7 @@ from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
 
+from app.api.events import router as events_router
 from app.api.health import router as health_router
 from app.api.rules import router as rules_router
 from app.api.ingest import ingest_queue, router as ingest_router
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
     )
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
+    application.include_router(events_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
     if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(rules_router, prefix="/api")

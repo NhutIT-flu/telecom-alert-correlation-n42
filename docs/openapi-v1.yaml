@@ -112,7 +112,7 @@ paths:
           required: false
           schema:
             type: string
-          description: Base64 URL-safe cursor mã hóa cặp (event_timestamp, id)
+          description: Base64 URL-safe cursor mã hóa khóa phân trang Storage v2 và dấu vân tay bộ lọc
       responses:
         "200":
           description: Danh sách sự kiện hợp lệ
@@ -121,11 +121,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/EventListResponse"
         "422":
-          description: Thời gian thiếu múi giờ hoặc khoảng thời gian đảo (from > to)
+          description: Thời gian thiếu múi giờ, khoảng thời gian đảo (from > to), cursor sai hoặc cursor không khớp bộ lọc hiện tại (CURSOR_FILTER_MISMATCH)
 
   /api/v1/events/{id}:
     get:
-      summary: Lấy chi tiết đúng một sự kiện theo cặp khóa (id, event_timestamp)
+      summary: Lấy chi tiết đúng một sự kiện theo cặp khóa (id, event_timestamp) và received_at tùy chọn
       operationId: getEventByLocator
       parameters:
         - name: id
@@ -140,16 +140,25 @@ paths:
           schema:
             type: string
             format: date-time
-          description: Thời điểm xảy ra sự kiện (UTC) khớp khóa chính tổ hợp (id, event_timestamp) của TimescaleDB
+          description: Thời điểm xảy ra sự kiện (UTC) khớp cặp locator (id, event_timestamp)
+        - name: received_at
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Thời điểm hệ thống nhận (UTC), dùng để phân biệt khi nhiều dòng Storage v2 trùng (id, event_timestamp)
       responses:
         "200":
-          description: Bản ghi sự kiện duy nhất khớp cặp khóa (id, event_timestamp)
+          description: Bản ghi sự kiện duy nhất khớp locator
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/EventView"
         "404":
-          description: Không tìm thấy sự kiện với cặp locator đã cung cấp
+          description: Không tìm thấy sự kiện với locator đã cung cấp
+        "409":
+          description: Có nhiều bản ghi trùng (id, event_timestamp) nhưng khác received_at (AMBIGUOUS_EVENT_LOCATOR); cần truyền thêm received_at
         "422":
           description: Thiếu event_timestamp hoặc thiếu múi giờ
 
