@@ -422,9 +422,31 @@ def test_events_query_performance_benchmark_timescaledb(
     assert filtered.status_code == 200
     assert len(filtered.json()["items"]) == 50
 
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                EXPLAIN (ANALYZE, BUFFERS)
+                SELECT e.id, e.received_at, e.event_time
+                FROM public.events e
+                WHERE e.correlation_scope = 'live'
+                  AND ((e.event_time >= %s AND e.event_time <= %s)
+                       OR (e.event_time IS NULL AND e.received_at >= %s AND e.received_at <= %s))
+                  AND e.hostname = %s
+                ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC
+                LIMIT 51;
+                """,
+                (query_from, query_to, query_from, query_to, "r-perf-05"),
+            )
+            plan_lines = [row[0] for row in cur.fetchall()]
+    plan_text = "\n".join(plan_lines)
+    assert "Index Scan" in plan_text or "Bitmap Index Scan" in plan_text
+    assert "idx_events_hostname_time_v2" in plan_text
+
     print(
         f"\n[N42-67 PERF] pg={pg_version.split()[1]} timescaledb={ts_version} "
-        f"rows={total_rows} page1_ms={p1_ms:.2f} page2_ms={p2_ms:.2f} hostname_filter_ms={flt_ms:.2f}"
+        f"rows={total_rows} page1_ms={p1_ms:.2f} page2_ms={p2_ms:.2f} hostname_filter_ms={flt_ms:.2f}\n"
+        f"[N42-67 EXPLAIN]\n{plan_text}"
     )
     assert p1_ms < 2000.0
     assert p2_ms < 2000.0

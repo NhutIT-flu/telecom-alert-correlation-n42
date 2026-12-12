@@ -244,10 +244,12 @@ class EventReadStore:
     ) -> EventListResponse:
         conditions = [
             "e.correlation_scope = 'live'",
-            "COALESCE(e.event_time, e.received_at) >= %s",
-            "COALESCE(e.event_time, e.received_at) <= %s",
+            (
+                "((e.event_time >= %s AND e.event_time <= %s)"
+                " OR (e.event_time IS NULL AND e.received_at >= %s AND e.received_at <= %s))"
+            ),
         ]
-        params: list[Any] = [query.from_time, query.to_time]
+        params: list[Any] = [query.from_time, query.to_time, query.from_time, query.to_time]
 
         if query.hostname is not None:
             conditions.append("e.hostname = %s")
