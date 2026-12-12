@@ -1,4 +1,4 @@
-"""Integration tests for Event Query API against real TimescaleDB Storage v2 (N42-67).
+"""Integration & performance tests for Event Query API against TimescaleDB Storage v2 (N42-67).
 
 Runs against `N42_DATABASE_DSN` if provided, or spins up an ephemeral TimescaleDB
 container using Docker. Skips cleanly when neither DSN nor Docker is available.
@@ -19,6 +19,7 @@ from typing import Iterator
 
 from fastapi.testclient import TestClient
 import psycopg2
+from psycopg2.extras import execute_values
 import pytest
 
 from app.main import create_app
@@ -180,16 +181,26 @@ def test_events_query_api_timescaledb_integration(
 ) -> None:
     t_same = datetime(2026, 12, 11, 10, 0, 0, tzinfo=timezone.utc)
     t_fallback_rec = datetime(2026, 12, 11, 9, 55, 0, tzinfo=timezone.utc)
+    shared_id = "10000000-0000-0000-0000-000000000003"
 
     with psycopg2.connect(timescaledb_dsn) as conn:
         with conn.cursor() as cur:
+            # Two rows with identical (id, event_time) differing only in received_at (PK (id, received_at))
             _seed_event(
                 cur,
-                event_id="10000000-0000-0000-0000-000000000003",
-                received_at=t_same + timedelta(seconds=1),
+                event_id=shared_id,
+                received_at=t_same + timedelta(seconds=5),
                 event_time=t_same,
                 time_status="parsed",
                 attributes={"vendor_severity": 3, "interface": "Gi0/0/1", "state": "DOWN"},
+            )
+            _seed_event(
+                cur,
+                event_id=shared_id,
+                received_at=t_same + timedelta(seconds=1),
+                event_time=t_same,
+                time_status="parsed",
+                attributes={"vendor_severity": 3, "interface": "Gi0/0/1", "state": "UP"},
             )
             _seed_event(
                 cur,
@@ -224,21 +235,32 @@ def test_events_query_api_timescaledb_integration(
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
     client = TestClient(create_app())
 
-    start = time.perf_counter()
     p1 = client.get(
         "/api/v1/events",
         params={"from": "2026-12-11T09:00:00Z", "to": "2026-12-11T11:00:00Z", "limit": 2},
     )
-    elapsed_ms = (time.perf_counter() - start) * 1000
     assert p1.status_code == 200
-    assert elapsed_ms < 2000.0
     p1_data = p1.json()
     assert p1_data["has_more"] is True
-    assert [i["id"] for i in p1_data["items"]] == [
-        "10000000-0000-0000-0000-000000000003",
-        "10000000-0000-0000-0000-000000000002",
+    assert [(i["id"], i["received_at"]) for i in p1_data["items"]] == [
+        (shared_id, "2026-12-11T10:00:05Z"),
+        ("10000000-0000-0000-0000-000000000002", "2026-12-11T10:00:02Z"),
     ]
     assert "raw_payload" not in p1_data["items"][0]
+
+    # Cursor mismatch when filter changes -> 422 CURSOR_FILTER_MISMATCH
+    mismatch = client.get(
+        "/api/v1/events",
+        params={
+            "from": "2026-12-11T09:00:00Z",
+            "to": "2026-12-11T11:00:00Z",
+            "hostname": "linux-01",
+            "limit": 2,
+            "cursor": p1_data["next_cursor"],
+        },
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["detail"]["code"] == "CURSOR_FILTER_MISMATCH"
 
     p2 = client.get(
         "/api/v1/events",
@@ -253,20 +275,157 @@ def test_events_query_api_timescaledb_integration(
     p2_data = p2.json()
     assert p2_data["has_more"] is False
     assert p2_data["next_cursor"] is None
-    assert [i["id"] for i in p2_data["items"]] == ["10000000-0000-0000-0000-000000000001"]
-    assert p2_data["items"][0]["timestamp_origin"] == "RECEIVED_FALLBACK"
-    assert p2_data["items"][0]["severity_label"] == "UNKNOWN"
+    assert [(i["id"], i["received_at"]) for i in p2_data["items"]] == [
+        (shared_id, "2026-12-11T10:00:01Z"),
+        ("10000000-0000-0000-0000-000000000001", "2026-12-11T09:55:00Z"),
+    ]
+    assert p2_data["items"][1]["timestamp_origin"] == "RECEIVED_FALLBACK"
+    assert p2_data["items"][1]["severity_label"] == "UNKNOWN"
 
-    # Locator lookup for live event succeeds; replay event returns 404
-    loc_ok = client.get(
-        "/api/v1/events/10000000-0000-0000-0000-000000000003",
+    # Locator without received_at on ambiguous (id, event_timestamp) -> 409 Conflict
+    ambig = client.get(
+        f"/api/v1/events/{shared_id}",
         params={"event_timestamp": "2026-12-11T10:00:00Z"},
     )
+    assert ambig.status_code == 409
+    assert ambig.json()["detail"]["code"] == "AMBIGUOUS_EVENT_LOCATOR"
+
+    # Locator with received_at disambiguates exact row -> 200
+    loc_ok = client.get(
+        f"/api/v1/events/{shared_id}",
+        params={"event_timestamp": "2026-12-11T10:00:00Z", "received_at": "2026-12-11T10:00:01Z"},
+    )
     assert loc_ok.status_code == 200
-    assert loc_ok.json()["interface"] == "Gi0/0/1"
+    assert loc_ok.json()["state"] == "UP"
 
     loc_replay = client.get(
         "/api/v1/events/10000000-0000-0000-0000-000000000099",
         params={"event_timestamp": "2026-12-11T10:00:00Z"},
     )
     assert loc_replay.status_code == 404
+
+
+def test_events_query_performance_benchmark_timescaledb(
+    timescaledb_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Measure query latency across 5,000 Storage v2 rows on real TimescaleDB (TC-PERF-008)."""
+    total_rows = 5000
+    base_ts = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor() as cur:
+            raw_rows = []
+            event_rows = []
+            raw_update_rows = []
+            for idx in range(total_rows):
+                ev_id = str(uuid.uuid4())
+                raw_id = str(uuid.uuid4())
+                rec_at = base_ts + timedelta(seconds=idx * 10)
+                host = f"r-perf-{idx % 20:02d}"
+                raw_rows.append((raw_id, f"<187>perf log {idx}", rec_at, "udp", "live", "pending"))
+                event_rows.append(
+                    (
+                        ev_id,
+                        rec_at,
+                        raw_id,
+                        rec_at,
+                        "parsed",
+                        "live",
+                        "success",
+                        "pending",
+                        "{}",
+                        "192.0.2.50",
+                        host,
+                        23,
+                        idx % 8,
+                        "cisco",
+                        "LINK",
+                        "UPDOWN",
+                        "interface_status",
+                        f"Perf message {idx}",
+                    )
+                )
+                raw_update_rows.append((ev_id, rec_at, raw_id))
+
+            execute_values(
+                cur,
+                """
+                INSERT INTO public.raw_syslogs (
+                    raw_id, raw_payload, received_at, ingest_source, correlation_scope, parse_status
+                ) VALUES %s
+                """,
+                raw_rows,
+                page_size=1000,
+            )
+            execute_values(
+                cur,
+                """
+                INSERT INTO public.events (
+                    id, received_at, creator_raw_id, event_time, time_status,
+                    correlation_scope, normalization_status, correlation_status,
+                    attributes, source_ip, hostname, facility, severity,
+                    vendor, program, mnemonic, category, message
+                ) VALUES %s
+                """,
+                event_rows,
+                page_size=1000,
+            )
+            execute_values(
+                cur,
+                """
+                UPDATE public.raw_syslogs AS r
+                SET parse_status = 'success',
+                    event_id = v.ev_id::uuid,
+                    event_received_at = v.rec_at
+                FROM (VALUES %s) AS v(ev_id, rec_at, raw_id)
+                WHERE r.raw_id = v.raw_id::uuid
+                """,
+                raw_update_rows,
+                page_size=1000,
+            )
+        conn.commit()
+
+        with conn.cursor() as cur:
+            cur.execute("ANALYZE public.events;")
+            cur.execute("SELECT version(), extversion FROM pg_extension WHERE extname = 'timescaledb';")
+            pg_version, ts_version = cur.fetchone()
+
+    monkeypatch.setenv("N42_DATABASE_DSN", timescaledb_dsn)
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    client = TestClient(create_app())
+
+    query_from = "2026-12-01T00:00:00Z"
+    query_to = "2026-12-02T00:00:00Z"
+
+    t0 = time.perf_counter()
+    page1 = client.get("/api/v1/events", params={"from": query_from, "to": query_to, "limit": 50})
+    p1_ms = (time.perf_counter() - t0) * 1000
+    assert page1.status_code == 200
+    assert len(page1.json()["items"]) == 50
+
+    t1 = time.perf_counter()
+    page2 = client.get(
+        "/api/v1/events",
+        params={"from": query_from, "to": query_to, "limit": 50, "cursor": page1.json()["next_cursor"]},
+    )
+    p2_ms = (time.perf_counter() - t1) * 1000
+    assert page2.status_code == 200
+    assert len(page2.json()["items"]) == 50
+
+    t2 = time.perf_counter()
+    filtered = client.get(
+        "/api/v1/events",
+        params={"from": query_from, "to": query_to, "hostname": "r-perf-05", "limit": 50},
+    )
+    flt_ms = (time.perf_counter() - t2) * 1000
+    assert filtered.status_code == 200
+    assert len(filtered.json()["items"]) == 50
+
+    print(
+        f"\n[N42-67 PERF] pg={pg_version.split()[1]} timescaledb={ts_version} "
+        f"rows={total_rows} page1_ms={p1_ms:.2f} page2_ms={p2_ms:.2f} hostname_filter_ms={flt_ms:.2f}"
+    )
+    assert p1_ms < 2000.0
+    assert p2_ms < 2000.0
+    assert flt_ms < 2000.0

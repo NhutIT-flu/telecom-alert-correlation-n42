@@ -14,9 +14,17 @@ from app.schemas.event_contract import (
     EventListResponse,
     EventLocatorQuery,
     EventView,
-    decode_cursor,
+    _parse_timezone_aware_datetime,
 )
-from app.store.event_read import EventReader, EventReadStore, EventStoreUnavailable
+from app.store.event_read import (
+    AmbiguousEventLocatorError,
+    CursorFilterMismatchError,
+    EventReader,
+    EventReadStore,
+    EventStoreUnavailable,
+    compute_filter_hash,
+    decode_event_cursor,
+)
 
 router = APIRouter(prefix="/v1/events", tags=["Events"])
 
@@ -83,8 +91,17 @@ def list_events(
 
     after = None
     if query.cursor is not None:
+        expected_fh = compute_filter_hash(query)
         try:
-            after = decode_cursor(query.cursor)
+            after = decode_event_cursor(query.cursor, expected_filter_hash=expected_fh)
+        except CursorFilterMismatchError:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "CURSOR_FILTER_MISMATCH",
+                    "message": "Pagination cursor does not match current query filters",
+                },
+            ) from None
         except ValueError:
             raise HTTPException(
                 status_code=422,
@@ -109,6 +126,10 @@ def get_event_by_locator(
         ...,
         description="Thời điểm xảy ra sự kiện (UTC) khớp cặp locator (id, event_timestamp)",
     ),
+    received_at: Optional[str] = Query(
+        default=None,
+        description="Thời điểm hệ thống nhận (UTC), dùng để phân biệt khi nhiều dòng trùng (id, event_timestamp)",
+    ),
 ) -> EventView:
     """Lấy đúng một sự kiện trong phạm vi `correlation_scope='live'` theo locator."""
     try:
@@ -116,8 +137,26 @@ def get_event_by_locator(
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=_validation_detail(exc)) from None
 
+    parsed_received_at = None
+    if received_at is not None:
+        try:
+            parsed_received_at = _parse_timezone_aware_datetime(received_at)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=[{"loc": ["query", "received_at"], "msg": str(exc), "type": "value_error"}],
+            ) from None
+
     try:
-        event = store.get_event_by_locator(id, locator.event_timestamp)
+        event = store.get_event_by_locator(id, locator.event_timestamp, received_at=parsed_received_at)
+    except AmbiguousEventLocatorError:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "AMBIGUOUS_EVENT_LOCATOR",
+                "message": "Multiple events match (id, event_timestamp); provide received_at",
+            },
+        ) from None
     except EventStoreUnavailable:
         raise _unavailable() from None
 
