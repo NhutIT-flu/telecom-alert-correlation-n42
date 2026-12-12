@@ -12,8 +12,16 @@ import pytest
 
 from app.api.events import event_store
 from app.main import create_app
-from app.schemas.event_contract import EventListQuery, EventListResponse, EventView, encode_cursor
-from app.store.event_read import EventReadStore, EventStoreUnavailable, _row_to_event_view
+from app.schemas.event_contract import EventListQuery, EventListResponse, EventView
+from app.store.event_read import (
+    AmbiguousEventLocatorError,
+    EventKeysetCursor,
+    EventReadStore,
+    EventStoreUnavailable,
+    _row_to_event_view,
+    compute_filter_hash,
+    encode_event_cursor,
+)
 
 
 def _make_db_row(
@@ -58,7 +66,7 @@ def _make_db_row(
 
 
 class InMemoryEventReadStore:
-    """In-memory test double mimicking Storage v2 query semantics."""
+    """In-memory test double mimicking Storage v2 query semantics (PK (id, received_at))."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -66,13 +74,14 @@ class InMemoryEventReadStore:
     def list_events(
         self,
         query: EventListQuery,
-        after: Optional[tuple[datetime, UUID]] = None,
+        after: Optional[EventKeysetCursor] = None,
     ) -> EventListResponse:
         matched = []
         for row in self.rows:
             if row["correlation_scope"] != "live":
                 continue
             eff = row["event_time"] if row["event_time"] is not None else row["received_at"]
+            rec = row["received_at"]
             if not (query.from_time <= eff <= query.to_time):
                 continue
             if query.hostname is not None and row["hostname"] != query.hostname:
@@ -81,26 +90,46 @@ class InMemoryEventReadStore:
                 continue
             if query.vendor is not None and row["vendor"] != query.vendor:
                 continue
-            if after is not None and not ((eff, row["id"]) < after):
+            if after is not None and not (
+                (eff, rec, row["id"]) < (after.effective_ts, after.received_at, after.event_id)
+            ):
                 continue
-            matched.append((eff, row["id"], row))
+            matched.append((eff, rec, row["id"], row))
 
-        matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        matched.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         has_more = len(matched) > query.limit
-        page_items = [_row_to_event_view(item[2]) for item in matched[: query.limit]]
+        page_items = [_row_to_event_view(item[3]) for item in matched[: query.limit]]
+        filter_hash = compute_filter_hash(query)
         next_cursor = (
-            encode_cursor(page_items[-1].event_timestamp, page_items[-1].id) if has_more and page_items else None
+            encode_event_cursor(
+                page_items[-1].event_timestamp,
+                page_items[-1].received_at,
+                page_items[-1].id,
+                filter_hash,
+            )
+            if has_more and page_items
+            else None
         )
         return EventListResponse(items=page_items, next_cursor=next_cursor, has_more=has_more, total_matched=None)
 
-    def get_event_by_locator(self, event_id: UUID, event_timestamp: datetime) -> Optional[EventView]:
+    def get_event_by_locator(
+        self,
+        event_id: UUID,
+        event_timestamp: datetime,
+        received_at: Optional[datetime] = None,
+    ) -> Optional[EventView]:
+        matches = []
         for row in self.rows:
             if row["correlation_scope"] != "live":
                 continue
             eff = row["event_time"] if row["event_time"] is not None else row["received_at"]
             if row["id"] == event_id and eff == event_timestamp:
-                return _row_to_event_view(row)
-        return None
+                if received_at is not None and row["received_at"] != received_at:
+                    continue
+                matches.append(row)
+        if received_at is None and len(matches) > 1:
+            raise AmbiguousEventLocatorError("Multiple events share (id, event_timestamp); provide received_at")
+        return _row_to_event_view(matches[0]) if matches else None
 
 
 @pytest.fixture
@@ -108,17 +137,29 @@ def sample_rows() -> list[dict[str, Any]]:
     t_same = datetime(2026, 12, 11, 8, 10, 0, tzinfo=timezone.utc)
     t_older = datetime(2026, 12, 11, 8, 5, 0, tzinfo=timezone.utc)
     t_fallback_rec = datetime(2026, 12, 11, 8, 7, 0, tzinfo=timezone.utc)
+    shared_id = UUID("00000000-0000-0000-0000-000000000003")
 
     return [
-        # Three live events sharing identical timestamp to test tie-breaker (id DESC)
+        # Two rows sharing BOTH id and event_time, differing only in received_at (allowed by PK (id, received_at))
         _make_db_row(
-            event_id=UUID("00000000-0000-0000-0000-000000000003"),
+            event_id=shared_id,
+            event_time=t_same,
+            received_at=t_same + timedelta(seconds=5),
+            hostname="r-core-01",
+            severity=3,
+            vendor="cisco",
+            message="Duplicate ID newer received_at",
+            attributes={"vendor_severity": 3, "interface": "Gi0/0/1", "state": "DOWN"},
+        ),
+        _make_db_row(
+            event_id=shared_id,
             event_time=t_same,
             received_at=t_same + timedelta(seconds=1),
             hostname="r-core-01",
             severity=3,
             vendor="cisco",
-            attributes={"vendor_severity": 3, "interface": "Gi0/0/1", "state": "DOWN"},
+            message="Duplicate ID older received_at",
+            attributes={"vendor_severity": 3, "interface": "Gi0/0/1", "state": "UP"},
         ),
         _make_db_row(
             event_id=UUID("00000000-0000-0000-0000-000000000002"),
@@ -190,26 +231,39 @@ def test_list_events_pagination_tie_breaker_and_no_raw_payload(client: TestClien
     page1 = page1_resp.json()
     assert page1["has_more"] is True
     assert page1["next_cursor"] is not None
-    assert [item["id"] for item in page1["items"]] == [
-        "00000000-0000-0000-0000-000000000003",
-        "00000000-0000-0000-0000-000000000002",
+    # Ordered by (effective_ts DESC, received_at DESC, id DESC) ->
+    # 1st: shared_id (rec +5s), 2nd: id=0001 (rec +3s), 3rd: id=0002 (rec +2s), 4th: shared_id (rec +1s)
+    assert [(item["id"], item["received_at"]) for item in page1["items"]] == [
+        ("00000000-0000-0000-0000-000000000003", "2026-12-11T08:10:05Z"),
+        ("00000000-0000-0000-0000-000000000001", "2026-12-11T08:10:03Z"),
     ]
     assert page1["items"][0]["interface"] == "Gi0/0/1"
     assert page1["items"][0]["state"] == "DOWN"
     assert page1["items"][0]["vendor_severity"] == 3
     assert "raw_payload" not in page1["items"][0]
 
-    # Page 2 continues at the 3rd event with identical timestamp (id=0001), then fallback event (0004)
     page2_resp = client.get("/api/v1/events", params={**params, "cursor": page1["next_cursor"]})
     assert page2_resp.status_code == 200
     page2 = page2_resp.json()
     assert page2["has_more"] is True
-    assert [item["id"] for item in page2["items"]] == [
-        "00000000-0000-0000-0000-000000000001",
-        "00000000-0000-0000-0000-000000000004",
+    assert [(item["id"], item["received_at"]) for item in page2["items"]] == [
+        ("00000000-0000-0000-0000-000000000002", "2026-12-11T08:10:02Z"),
+        ("00000000-0000-0000-0000-000000000003", "2026-12-11T08:10:01Z"),
     ]
+    assert page2["items"][1]["state"] == "UP"
+
+    page3_resp = client.get("/api/v1/events", params={**params, "cursor": page2["next_cursor"]})
+    assert page3_resp.status_code == 200
+    page3 = page3_resp.json()
+    assert page3["has_more"] is False
+    assert page3["next_cursor"] is None
+    assert [item["id"] for item in page3["items"]] == [
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000005",
+    ]
+
     # Verify NULL event_time fallback + nullable PRI mapping
-    fallback_item = page2["items"][1]
+    fallback_item = page3["items"][0]
     assert fallback_item["event_timestamp"] == "2026-12-11T08:07:00Z"
     assert fallback_item["timestamp_origin"] == "RECEIVED_FALLBACK"
     assert fallback_item["facility"] is None
@@ -217,18 +271,9 @@ def test_list_events_pagination_tie_breaker_and_no_raw_payload(client: TestClien
     assert fallback_item["severity_label"] == "UNKNOWN"
     assert fallback_item["parse_status"] == "partial"
 
-    # Last page
-    page3_resp = client.get("/api/v1/events", params={**params, "cursor": page2["next_cursor"]})
-    assert page3_resp.status_code == 200
-    page3 = page3_resp.json()
-    assert page3["has_more"] is False
-    assert page3["next_cursor"] is None
-    assert [item["id"] for item in page3["items"]] == ["00000000-0000-0000-0000-000000000005"]
-
-    # Replay scope event (0099) must never be returned across all pages
-    all_ids = [i["id"] for p in (page1, page2, page3) for i in p["items"]]
-    assert "00000000-0000-0000-0000-000000000099" not in all_ids
-    assert len(all_ids) == len(set(all_ids)) == 5
+    all_keys = [(i["id"], i["received_at"]) for p in (page1, page2, page3) for i in p["items"]]
+    assert all("00000000-0000-0000-0000-000000000099" != k[0] for k in all_keys)
+    assert len(all_keys) == len(set(all_keys)) == 6
 
 
 def test_list_events_empty_and_filters(client: TestClient) -> None:
@@ -245,34 +290,32 @@ def test_list_events_empty_and_filters(client: TestClient) -> None:
             "from": "2026-12-11T08:00:00Z",
             "to": "2026-12-11T09:00:00Z",
             "hostname": "r-core-01",
-            "severity": 3,
+            "severity": 2,
             "vendor": "cisco",
         },
     )
     assert filtered.status_code == 200
     items = filtered.json()["items"]
     assert len(items) == 1
-    assert items[0]["id"] == "00000000-0000-0000-0000-000000000003"
+    assert items[0]["id"] == "00000000-0000-0000-0000-000000000005"
 
 
-def test_list_events_valid_cursor_with_changed_filter(client: TestClient) -> None:
+def test_list_events_rejects_cursor_when_filters_change(client: TestClient) -> None:
     page1 = client.get(
         "/api/v1/events",
         params={"from": "2026-12-11T08:00:00Z", "to": "2026-12-11T09:00:00Z", "limit": 1},
     ).json()
-    # Apply valid cursor together with a stricter filter: returns safe filtered/empty result
-    changed = client.get(
-        "/api/v1/events",
-        params={
-            "from": "2026-12-11T08:00:00Z",
-            "to": "2026-12-11T09:00:00Z",
-            "hostname": "r-core-01",
-            "severity": 2,
-            "cursor": page1["next_cursor"],
-        },
-    )
-    assert changed.status_code == 200
-    assert [i["id"] for i in changed.json()["items"]] == ["00000000-0000-0000-0000-000000000005"]
+
+    # Changing hostname, severity, vendor, or time window while reusing old cursor -> 422 CURSOR_FILTER_MISMATCH
+    for mutated_params in [
+        {"from": "2026-12-11T08:00:00Z", "to": "2026-12-11T09:00:00Z", "hostname": "r-core-01"},
+        {"from": "2026-12-11T08:00:00Z", "to": "2026-12-11T09:00:00Z", "severity": 2},
+        {"from": "2026-12-11T08:00:00Z", "to": "2026-12-11T09:00:00Z", "vendor": "cisco"},
+        {"from": "2026-12-11T08:01:00Z", "to": "2026-12-11T09:00:00Z"},
+    ]:
+        resp = client.get("/api/v1/events", params={**mutated_params, "cursor": page1["next_cursor"]})
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == "CURSOR_FILTER_MISMATCH"
 
 
 @pytest.mark.parametrize(
@@ -294,7 +337,8 @@ def test_list_events_validation_errors(client: TestClient, params: dict[str, Any
     assert resp.status_code == 422
 
 
-def test_get_event_by_locator(client: TestClient) -> None:
+def test_get_event_by_locator_and_disambiguation(client: TestClient) -> None:
+    # Unique match without received_at succeeds
     resp = client.get(
         "/api/v1/events/00000000-0000-0000-0000-000000000004",
         params={"event_timestamp": "2026-12-11T08:07:00Z"},
@@ -305,6 +349,22 @@ def test_get_event_by_locator(client: TestClient) -> None:
     assert body["timestamp_origin"] == "RECEIVED_FALLBACK"
     assert "raw_payload" not in body
 
+    # Ambiguous (id, event_timestamp) without received_at -> 409 Conflict
+    ambig = client.get(
+        "/api/v1/events/00000000-0000-0000-0000-000000000003",
+        params={"event_timestamp": "2026-12-11T08:10:00Z"},
+    )
+    assert ambig.status_code == 409
+    assert ambig.json()["detail"]["code"] == "AMBIGUOUS_EVENT_LOCATOR"
+
+    # Disambiguated with received_at -> 200 exact row
+    exact_older = client.get(
+        "/api/v1/events/00000000-0000-0000-0000-000000000003",
+        params={"event_timestamp": "2026-12-11T08:10:00Z", "received_at": "2026-12-11T08:10:01Z"},
+    )
+    assert exact_older.status_code == 200
+    assert exact_older.json()["state"] == "UP"
+
     # Replay scope event must return 404
     replay_resp = client.get(
         "/api/v1/events/00000000-0000-0000-0000-000000000099",
@@ -312,12 +372,19 @@ def test_get_event_by_locator(client: TestClient) -> None:
     )
     assert replay_resp.status_code == 404
 
-    # Missing or naive event_timestamp -> 422
+    # Missing/naive event_timestamp or naive received_at -> 422
     assert client.get("/api/v1/events/00000000-0000-0000-0000-000000000004").status_code == 422
     assert (
         client.get(
             "/api/v1/events/00000000-0000-0000-0000-000000000004",
             params={"event_timestamp": "2026-12-11T08:07:00"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/v1/events/00000000-0000-0000-0000-000000000003",
+            params={"event_timestamp": "2026-12-11T08:10:00Z", "received_at": "2026-12-11T08:10:01"},
         ).status_code
         == 422
     )
@@ -339,7 +406,7 @@ def test_store_unavailable_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
         def list_events(self, query: EventListQuery, after=None):
             raise EventStoreUnavailable()
 
-        def get_event_by_locator(self, event_id: UUID, event_timestamp: datetime):
+        def get_event_by_locator(self, event_id: UUID, event_timestamp: datetime, received_at=None):
             raise EventStoreUnavailable()
 
     app.dependency_overrides[event_store] = lambda: FailingStore()
@@ -412,7 +479,7 @@ def test_event_read_store_sql_and_psycopg2_error(monkeypatch: pytest.MonkeyPatch
     sql, params = captured[0]
     assert "e.correlation_scope = 'live'" in sql
     assert "COALESCE(e.event_time, e.received_at) >=" in sql
-    assert "ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.id DESC" in sql
+    assert "ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC" in sql
     assert "raw_payload" not in sql
     assert params[-1] == 11
 
