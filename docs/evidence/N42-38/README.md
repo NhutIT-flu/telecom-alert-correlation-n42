@@ -1,5 +1,7 @@
 # N42-38 — DB rule revision reload
 
+> Review follow-up: xem [review-resolution.md](review-resolution.md) cho accepted publication bền vững, API opt-in và job DB theo SHA. Các số đo trong README này là lịch sử; không dùng chúng thay artifact CI của SHA bàn giao mới.
+
 > Cập nhật kiểm chứng: [xử lý bốn lỗi test](test-fixes.md) ghi kết quả mới nhất:
 > Python 3.12/Windows đạt 700 test, 0 lỗi, 5 skip Linux/bash; unittest 110 test OK.
 > Các lỗi trong phần "Kết quả cuối và gate toàn repo" bên dưới là lịch sử của lượt container trước.

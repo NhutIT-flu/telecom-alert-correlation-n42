@@ -1,0 +1,58 @@
+{
+  "case": "KB02-CISCO-XR-EXPLORATORY",
+  "scope": "local_replay_pending_sample_approval",
+  "sample": {
+    "name": "kb02-ios-xr.log",
+    "sha256": "b079adf8d575eefa0ddabb9bd377168076ed89422a355e1b04571f5a6c599d4f",
+    "lines": 1
+  },
+  "builds": {
+    "n42_11_generator_commit": "8432ecc57cae05074afd875b77030e5e0b83d860",
+    "n42_12_receiver_parser_base_commit": "45234a052338ea616a1f55e59c2ccf51c5f3dc21"
+  },
+  "environment": {
+    "os": "Windows",
+    "python": "3.12.10",
+    "transport": "loopback_only"
+  },
+  "file_replay": {
+    "run_id": "e8aa6997806d4da9bf3c6cc607faa610",
+    "started_at": "2026-12-10T03:52:05.646902+00:00",
+    "status": "completed",
+    "planned": 1,
+    "generated": 1,
+    "sent": 0,
+    "errors": 0,
+    "log_sha256": "b079adf8d575eefa0ddabb9bd377168076ed89422a355e1b04571f5a6c599d4f",
+    "exact_file_match": true
+  },
+  "udp_replay": {
+    "run_id": "d5ef26bcd67045cf99d703057acd4bbc",
+    "started_at": "2026-12-10T03:52:05.699038+00:00",
+    "status": "completed",
+    "planned": 1,
+    "generated": 1,
+    "sent": 1,
+    "errors": 0,
+    "log_sha256": "b079adf8d575eefa0ddabb9bd377168076ed89422a355e1b04571f5a6c599d4f"
+  },
+  "receiver": {
+    "received_datagrams": 1,
+    "raw_exact_match": true,
+    "payload_sha256": "7c4b33cd112ccbe6f64a0177c769ab2fcca028f9c8ea1126afa33e7bb17c83d7",
+    "channel": "udp",
+    "received_at": "2026-12-10T03:52:05.704015+00:00"
+  },
+  "parser": {
+    "status": "fallback",
+    "error": "missing_pri",
+    "vendor": "unknown",
+    "mnemonic": null,
+    "severity": null,
+    "raw_preserved": true,
+    "local_event_id": "485d8a9c-8ad8-4a19-a08e-daf24f39fc6f"
+  },
+  "incident": {
+    "status": "NOT RUN"
+  }
+}

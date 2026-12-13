@@ -3,7 +3,6 @@ from datetime import timedelta
 import pytest
 
 from app.services.result_committer import ResultCommitter
-from app.services.rule_registry import RegistryError
 from tests.test_postgres_correlation_integration import (
     T0,
     add_registry_rule,
@@ -131,7 +130,7 @@ def test_close_after_receipt_claim_replans_on_new_revision(isolated_db, monkeypa
     assert engine.store.load_pending_event(*first) is None
 
 
-def test_changed_layer_requires_mapping_while_old_alert_is_unclosed(isolated_db):
+def test_changed_layer_requires_mapping_while_old_alert_is_unclosed(isolated_db, caplog):
     db = isolated_db
     seed_alternating(db, [0, 5, 10, 15, 20, 25])
     engine = poller(db)
@@ -147,8 +146,19 @@ def test_changed_layer_requires_mapping_while_old_alert_is_unclosed(isolated_db)
             (T0 + timedelta(seconds=29),),
         )
     engine = restart(db, engine)
-    with pytest.raises(RegistryError, match="controlled owner migration"):
-        engine.store.load_rule_registry()
+    snapshot = engine.store.load_rule_registry()
+    # The incompatible candidate stays rejected, but restart must retain the
+    # durable accepted owner instead of stopping or adopting the changed layer.
+    enabled = [rule for rule in snapshot.rules if rule.enabled]
+    assert len(enabled) == 1
+    assert enabled[0].version == "1"
+    assert enabled[0].handler.interface_layer == "physical"
+    assert "controlled owner migration" in caplog.text
+    original = read_alerts(db)[0]
+    seed_rule_and_event(db, number=7, seconds=35, state="UP")
+    assert engine.run_once(T0 + timedelta(seconds=40)) == 1
+    assert len(read_alerts(db)) == 1
+    assert read_alerts(db)[0][:2] == original[:2]
 
 
 def test_late_rebuild_does_not_turn_borrowed_baseline_into_trigger(isolated_db):

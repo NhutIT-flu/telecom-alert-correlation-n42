@@ -32,6 +32,52 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   onClose,
 }) => {
   const [copied, setCopied] = React.useState<boolean>(false);
+  const dialogRef = React.useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = React.useRef<HTMLElement | null>(null);
+  const onCloseRef = React.useRef(onClose);
+
+  React.useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, [isOpen]);
 
   if (!isOpen || !event) {
     return null;
@@ -46,11 +92,18 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   };
 
   return (
-    <aside
-      role="region"
-      aria-label={`Bảng chi tiết sự kiện từ ${event.hostname}`}
-      className="w-full lg:w-[480px] xl:w-[540px] shrink-0 rounded-xl border border-slate-800 bg-slate-900/95 backdrop-blur-md shadow-2xl flex flex-col justify-between self-start sticky top-4 max-h-[calc(100vh-6rem)] overflow-hidden transition-all animate-fadeIn"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 animate-fadeIn"
+      onClick={onClose}
     >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Chi tiết sự kiện từ ${event.hostname}`}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl max-h-[90vh] rounded-xl border border-slate-800 bg-slate-900/95 shadow-2xl flex flex-col overflow-hidden"
+      >
       {/* Header panel */}
       <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
         <div className="space-y-1 overflow-hidden pr-2">
@@ -67,6 +120,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
         </div>
 
         <button
+          ref={closeButtonRef}
           type="button"
           onClick={onClose}
           aria-label="Đóng bảng chi tiết"
@@ -184,7 +238,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
 
       {/* Footer */}
       <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-500">
-        <span>Nhấn vào sự kiện khác để chuyển nhanh</span>
+        <span>Nhấn Esc hoặc click bên ngoài để đóng</span>
         <button
           type="button"
           onClick={onClose}
@@ -193,6 +247,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
           Đóng
         </button>
       </div>
-    </aside>
+      </div>
+    </div>
   );
 };

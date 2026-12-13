@@ -61,8 +61,8 @@ class CISmokeTests(unittest.TestCase):
             self.assertNotIn("not-exported", json.dumps(data))
 
     def test_aggregate_gate_requires_every_job_to_succeed(self):
-        names = ("quality", "security", "tests", "smoke")
-        for statuses in itertools.product(("success", "failure", "skipped", "cancelled", None), repeat=4):
+        names = ("quality", "security", "tests", "smoke", "rule-db")
+        for statuses in itertools.product(("success", "failure", "skipped", "cancelled", None), repeat=len(names)):
             results = {name: {"result": status} for name, status in zip(names, statuses)}
             with (
                 self.subTest(statuses=statuses),

@@ -31,13 +31,25 @@ CHECK_ACTIONS = {"check", "bgp_check"}
 RECOVERY_ACTIONS = {"recover", "bgp_recover"}
 SUPPORTED_ACTIONS = OUTPUT_ACTIONS | CHECK_ACTIONS | RECOVERY_ACTIONS
 BGP_ACTIONS = {action for action in SUPPORTED_ACTIONS if action.startswith("bgp_")}
-PROMPT = re.compile(rb"(?:^|[\r\n])RP/[A-Za-z0-9/]+:[\w.-]+(?:\(config[^\r\n)]*\))?#\s*$")
+TERMINAL_ESCAPE = rb"\x1b\[[0-?]*[ -/]*[@-~]"
+PROMPT_END = rb"(?:[\x08\x20\t\r\n]|" + TERMINAL_ESCAPE + rb")*$"
+PROMPT_START = rb"(?:^|[\r\n])(?:" + TERMINAL_ESCAPE + rb")*"
+PROMPT = re.compile(PROMPT_START + rb"RP/[A-Za-z0-9/]+:[\w.-]+(?:\(config[^\r\n)]*\))?#" + PROMPT_END)
+NXOS_PROMPT = re.compile(PROMPT_START + rb"[\w.-]+(?:\([^\r\n)]*\))*[#>]" + PROMPT_END)
+PAGER = re.compile(rb"(?i)(?:--\s*more\s*--|press (?:any key|space) to continue)")
+CONSOLE_CONFIG = re.compile(rb"\(config[^\r\n)]*\)[#>]" + PROMPT_END)
+VERSION_RESPONSE_TIMEOUT = 20
+PROMPT_REDRAW_TIMEOUT = 5
 LOGIN_PROMPTS = [
     PROMPT,
-    re.compile(rb"(?i)(?:^|[\r\n])Username:[ \t]*$"),
+    re.compile(rb"(?i)(?:^|[\r\n])(?:Username|(?:[\w.-]+\s+)?login):[ \t]*$"),
     re.compile(rb"(?i)(?:^|[\r\n])Password:[ \t]*$"),
     re.compile(rb"(?i)Press RETURN to get started\."),
 ]
+DEVICE_PROFILES = {
+    "xrv": {"vendor": "Cisco", "model": "XRv", "platform": "IOS XR"},
+    "nexus": {"vendor": "Cisco", "model": "Nexus", "platform": "NX-OS"},
+}
 ERROR = re.compile(r"(?im)^\s*(?:%\s*(?:Invalid|Failed|Error|Ambiguous|Incomplete)|!!%|.*commit.*failed)")
 TERMINAL = {"completed", "stopped", "failed", "restore_required"}
 CONNECTION_TTL_SECONDS = 30 * 60
@@ -81,8 +93,11 @@ def settings():
 
 
 def browser_settings(body):
-    if set(body) != {"vendor", "host", "port", "username", "password"} or body["vendor"] != "cisco":
-        raise ValueError("Hiện chỉ hỗ trợ kết nối Cisco IOS XR")
+    if set(body) - {"device_type"} != {"vendor", "host", "port", "username", "password"} or body["vendor"] != "cisco":
+        raise ValueError("Hiện chỉ hỗ trợ kết nối thiết bị Cisco")
+    device_type = body.get("device_type", "xrv")
+    if not isinstance(device_type, str) or device_type not in DEVICE_PROFILES:
+        raise ValueError("Chọn loại thiết bị Cisco XRv hoặc Nexus")
     host, port = body["host"], body["port"]
     if not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Cần địa chỉ IPv4 và cổng console hợp lệ")
@@ -112,6 +127,7 @@ def browser_settings(body):
         "username": body["username"],
         "password": body["password"],
         "syslog_tag": allowed[endpoint],
+        "device_type": device_type,
     }
 
 
@@ -140,41 +156,43 @@ class Console:
     def __enter__(self):
         self.conn = telnetlib.Telnet(self.config["host"], self.config["port"], timeout=5)
         try:
+            prompts = [*LOGIN_PROMPTS, NXOS_PROMPT]
             # Read any existing login prompt before sending a blank line to wake the console.
-            index, _, data = self.conn.expect(LOGIN_PROMPTS, timeout=0.5)
+            index, _, data = self.conn.expect(prompts, timeout=0.5)
             if index < 0:
                 self.conn.write(b"\r")
             deadline = time.monotonic() + 20
             username_sent = password_sent = return_sent = False
             while time.monotonic() < deadline:
-                if index == 0:
-                    if re.search(rb"\(config[^)]*\)#\s*$", data):
+                if index in (0, 4):
+                    if CONSOLE_CONFIG.search(data):
                         raise DeviceError("Console đang có phiên cấu hình; cần kiểm tra thủ công")
-                    self.command("terminal length 0")
-                    if "Cisco IOS XR" not in self.command("show version"):
-                        raise DeviceError("Không xác nhận được thiết bị Cisco IOS XR")
+                    prompt = PROMPT if index == 0 else NXOS_PROMPT
+                    if prompt is PROMPT:
+                        # Set the terminal length before requesting multiline IOS XR output.
+                        self.command("terminal length 0")
+                    self.verify_device(prompt)
                     return self
                 if index == 1:
                     if password_sent:
-                        raise DeviceError(
-                            "IOS XR quay lại Username sau khi nhận mật khẩu; kiểm tra thông tin đăng nhập"
-                        )
+                        raise DeviceError("Console yêu cầu đăng nhập lại; kiểm tra thông tin đăng nhập")
                     if not username_sent:
                         self.conn.write(self.config["username"].encode() + b"\r")
                         username_sent = True
                 elif index == 2:
                     if not username_sent:
                         raise DeviceError("Console đang dở bước nhập mật khẩu; hãy kết thúc phiên đăng nhập thủ công")
-                    if not password_sent:
-                        self.conn.write(self.config["password"].encode() + b"\r")
-                        password_sent = True
+                    if password_sent:
+                        raise DeviceError("Console yêu cầu lại mật khẩu; kiểm tra thông tin đăng nhập")
+                    self.conn.write(self.config["password"].encode() + b"\r")
+                    password_sent = True
                 elif index == 3 and not (return_sent or username_sent):
                     self.conn.write(b"\r")
                     return_sent = True
-                index, _, data = self.conn.expect(LOGIN_PROMPTS, timeout=max(0, deadline - time.monotonic()))
+                index, _, data = self.conn.expect(prompts, timeout=max(0, deadline - time.monotonic()))
                 if index < 0:
                     break
-            raise DeviceError("Console không trả dấu nhắc đăng nhập hoặc dấu nhắc IOS XR sau khi kết nối")
+            raise DeviceError("Console không trả dấu nhắc đăng nhập hoặc dấu nhắc thiết bị Cisco")
         except Exception:
             self.conn.close()
             raise
@@ -182,6 +200,63 @@ class Console:
     def __exit__(self, *_):
         if self.conn:
             self.conn.close()
+
+    def verify_device(self, prompt):
+        self.conn.write(b"show version\r")
+        deadline = time.monotonic() + VERSION_RESPONSE_TIMEOUT
+        pages = []
+        complete = False
+        for _ in range(40):
+            index, _, data = self.conn.expect([prompt, PAGER], timeout=max(0, deadline - time.monotonic()))
+            if index == 0 and not pages and prompt.fullmatch(data):
+                # The shared console can redraw its idle prompt before the command response.
+                continue
+            pages.append(data)
+            if index == 0:
+                complete = True
+                break
+            if index == -1:
+                break
+            self.conn.write(b" ")
+        else:
+            raise DeviceError("Kết quả `show version` quá dài để xác nhận thiết bị")
+
+        version = re.sub(TERMINAL_ESCAPE, b"", b"".join(pages))
+        if ERROR.search(version.decode("utf-8", errors="replace")):
+            raise DeviceError("Thiết bị từ chối lệnh `show version`; kiểm tra quyền của tài khoản console")
+        if re.search(rb"(?i)\bCisco\s+Nexus(?:[\s0-9-]|$)", version):
+            actual = "nexus"
+        elif re.search(rb"(?i)\bCisco IOS XR\b", version):
+            actual = "xrv"
+        else:
+            if not complete:
+                raise DeviceError(
+                    "Console chưa trả thông tin phiên bản; đóng console PNETLab đang mở rồi thử kết nối lại"
+                )
+            raise DeviceError("Không xác định được loại thiết bị từ `show version`; kiểm tra lại cổng console")
+        expected = self.config.get("device_type", "xrv")
+        if actual != expected:
+            connected_model = DEVICE_PROFILES[actual]["model"]
+            selected_model = DEVICE_PROFILES[expected]["model"]
+            raise DeviceError(
+                f"Cổng console đang nối đến Cisco {connected_model}. Nhập lại cổng của Cisco {selected_model}."
+            )
+        if actual == "xrv" and prompt is not PROMPT:
+            raise DeviceError("Thiết bị báo IOS XR nhưng dấu nhắc console không đúng định dạng IOS XR")
+        if not complete:
+            # Serial consoles may omit the final prompt while the node finishes booting or prints syslog.
+            # Once the platform is verified, Enter can redraw the prompt without changing the configuration.
+            self.conn.write(b"\r")
+            index, _, data = self.conn.expect([prompt, *LOGIN_PROMPTS[1:3]], timeout=PROMPT_REDRAW_TIMEOUT)
+            if index in (1, 2):
+                raise DeviceError("Console yêu cầu đăng nhập lại sau `show version`; thử kết nối lại")
+            if index != 0:
+                raise DeviceError(
+                    "Đã xác định đúng loại thiết bị nhưng console chưa sẵn sàng. "
+                    "Đợi node khởi động xong, đóng console PNETLab đang mở rồi thử lại."
+                )
+        if CONSOLE_CONFIG.search(data):
+            raise DeviceError("Console đang có phiên cấu hình; cần kiểm tra thủ công")
 
     def command(self, command):
         self.conn.write(command.encode("ascii") + b"\r")
@@ -337,7 +412,8 @@ class ControlJobs:
                     raise ValueError("Đã đạt số kết nối console tối đa")
             try:
                 with self.factory(config) as console:
-                    console.state()
+                    if config["device_type"] == "xrv":
+                        console.state()
             except Exception as exc:
                 raise ValueError(failure_reason(exc)[1]) from None
             with self.lock:
@@ -347,7 +423,11 @@ class ControlJobs:
                 timer.daemon = True
                 self.connections[connection_id] = (config, timer)
                 timer.start()
-        return {"connection_id": connection_id, "device": f'{config["host"]}:{config["port"]}'}
+        return {
+            "connection_id": connection_id,
+            "device": f'{config["host"]}:{config["port"]}',
+            "profile": DEVICE_PROFILES[config["device_type"]],
+        }
 
     def history(self, limit=30):
         records = []
@@ -370,8 +450,10 @@ class ControlJobs:
 
     def catalog(self, connection_id=None):
         syslog_tag = None
+        device_type = "xrv"
         try:
             config = self.connection_config(connection_id)
+            device_type = config.get("device_type", "xrv")
             syslog_tag = config.get("syslog_tag")
             device = f'{config["host"]}:{config["port"]}'
             ready, reason = True, ""
@@ -379,7 +461,7 @@ class ControlJobs:
             device, ready = "Chưa kết nối", False
             reason = str(exc) if connection_id is not None else "Điền thông tin console rồi chọn Kết nối router."
         try:
-            bgp = bgp_target() if ready else None
+            bgp = bgp_target() if ready and device_type == "xrv" else None
         except ValueError:
             bgp = None
         outputs = {}
@@ -396,10 +478,10 @@ class ControlJobs:
             "ready": ready,
             "reason": reason,
             "device": device,
-            "interface": INTERFACE,
+            "interface": INTERFACE if device_type == "xrv" else None,
             "bgp": bgp,
-            "profile": {"vendor": "Cisco", "model": "XRv", "platform": "IOS XR"},
-            "actions": sorted(SUPPORTED_ACTIONS),
+            "profile": DEVICE_PROFILES[device_type],
+            "actions": sorted(SUPPORTED_ACTIONS) if device_type == "xrv" else [],
             "outputs": outputs,
         }
 
@@ -453,6 +535,8 @@ class ControlJobs:
         bgp = bgp_target() if action in BGP_ACTIONS else None
         with self.lock:
             config = self.connection_config(connection_id)
+            if config.get("device_type", "xrv") != "xrv":
+                raise ValueError("Các thao tác KB-01 và KB-05 hiện chỉ hỗ trợ Cisco XRv")
             output_config = output_settings(
                 channel,
                 syslog_tag=config.get("syslog_tag"),

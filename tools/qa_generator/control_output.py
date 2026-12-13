@@ -206,13 +206,13 @@ def deliver(capture, transport, file_path, cancelled, expected_logs):
             if cancelled.is_set():
                 break
             try:
-                status = transport.send(capture.messages[message][1] if udp else message)
+                transport.send(capture.messages[message][1] if udp else message)
             except HTTPOutcomeUnknown:
                 result["unknown"] += 1
             except (OSError, RuntimeError, HTTPException):
                 result["failed"] += 1
             else:
-                result["sent" if udp else "accepted" if status == 201 else "failed"] += 1
+                result["sent" if udp else "accepted"] += 1
     elif messages:
         temp = file_path.with_suffix(".log.tmp")
         temp.write_text("\n".join(messages) + "\n", encoding="utf-8", newline="\n")

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_results(results):
     """Fail closed for missing, skipped, cancelled or failed prerequisite jobs."""
-    expected = {"quality", "security", "tests", "smoke"}
+    expected = {"quality", "security", "tests", "smoke", "rule-db"}
     if not isinstance(results, dict) or set(results) != expected:
         raise RuntimeError("Missing or unexpected CI job results")
     lines = []
@@ -36,7 +36,7 @@ def check_results(results):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
             output.write(summary)
     if failed:
-        raise RuntimeError("All four prerequisite jobs must succeed")
+        raise RuntimeError("All prerequisite jobs must succeed")
 
 
 def write_json(path, data):
