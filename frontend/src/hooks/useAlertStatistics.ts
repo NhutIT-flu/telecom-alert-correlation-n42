@@ -44,10 +44,13 @@ export function useAlertStatistics({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [resultKey, setResultKey] = useState<string | null>(null);
+  const [lastUpdatedKey, setLastUpdatedKey] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef<number>(0);
   const buildQueryRef = useRef(buildQuery);
+  const requestKey = `${sourceMode ?? 'default'}:${filterKey}`;
 
   useEffect(() => {
     buildQueryRef.current = buildQuery;
@@ -75,7 +78,10 @@ export function useAlertStatistics({
         );
         if (currentRequestId !== requestIdRef.current) return;
         setData(result);
-        setLastUpdated(new Date().toISOString());
+        setResultKey(requestKey);
+        const updatedAt = new Date().toISOString();
+        setLastUpdated(updatedAt);
+        setLastUpdatedKey(requestKey);
       } catch (err) {
         if (isAbortError(err)) return;
         if (currentRequestId !== requestIdRef.current) return;
@@ -84,13 +90,14 @@ export function useAlertStatistics({
             ? err.message
             : 'Không thể tải dữ liệu thống kê cảnh báo.';
         setError(message);
+        setResultKey(requestKey);
       } finally {
         if (currentRequestId === requestIdRef.current) {
           setIsLoading(false);
         }
       }
     },
-    [sourceMode],
+    [requestKey, sourceMode],
   );
 
   useEffect(() => {
@@ -117,10 +124,10 @@ export function useAlertStatistics({
   }, [filterKey, load, refreshIntervalMs]);
 
   return {
-    data,
-    isLoading,
-    error,
-    lastUpdated,
+    data: resultKey === requestKey ? data : null,
+    isLoading: isLoading || resultKey !== requestKey,
+    error: resultKey === requestKey ? error : null,
+    lastUpdated: lastUpdatedKey === requestKey ? lastUpdated : null,
     refetch: () => {
       void load(false);
     },
