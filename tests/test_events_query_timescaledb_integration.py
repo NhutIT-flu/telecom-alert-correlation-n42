@@ -107,6 +107,7 @@ def timescaledb_dsn() -> Iterator[str]:
         dsn = f"postgresql://n42:n42_test_password@127.0.0.1:{port}/n42"
         with psycopg2.connect(dsn) as conn:
             apply_init_ddl(conn, DDL_PATH)
+            apply_init_ddl(conn, INDEX_DDL_PATH)
         yield dsn
     finally:
         _docker("rm", "-f", container, check=False)
@@ -420,30 +421,17 @@ def test_events_query_performance_benchmark_timescaledb(
         {"from": query_from, "to": query_to, "hostname": "r-perf-05", "limit": 50}
     )
 
-    # Capture BEFORE plans (without 20261213_n42_67_events_query_index.sql)
-    pre_page1 = client.get("/api/v1/events", params={"from": query_from, "to": query_to, "limit": 50})
-    assert pre_page1.status_code == 200
-    pre_cursor_p2 = decode_event_cursor(
-        pre_page1.json()["next_cursor"],
-        expected_filter_hash=compute_filter_hash(q_page1),
-    )
+    # Capture BEFORE plans (previous bf44edb COALESCE SQL without effective_ts index)
     before_plans: dict[str, str] = {}
-    with psycopg2.connect(timescaledb_dsn) as conn:
-        with conn.cursor() as cur:
-            for label, q_obj, after_obj in [
-                ("page1", q_page1, None),
-                ("page2_cursor", q_page1, pre_cursor_p2),
-                ("hostname_filter", q_filtered, None),
-            ]:
-                exact_sql, exact_params = store._build_list_query(q_obj, after=after_obj)
-                cur.execute(f"EXPLAIN (ANALYZE, BUFFERS)\n{exact_sql}", exact_params)
-                before_plans[label] = "\n".join(row[0] for row in cur.fetchall())
-
-    # Apply N42-67 index migration and re-analyze
-    with psycopg2.connect(timescaledb_dsn) as conn:
-        apply_init_ddl(conn, INDEX_DDL_PATH)
-        with conn.cursor() as cur:
-            cur.execute("ANALYZE public.events;")
+    before_select = """
+        SELECT e.id, e.received_at, e.event_time, COALESCE(e.event_time, e.received_at) AS effective_ts,
+               e.time_status, e.normalization_status, e.source_ip, e.hostname, e.facility,
+               e.severity, e.vendor, e.program, e.mnemonic, e.category, e.message, e.attributes
+        FROM public.events e
+        WHERE e.correlation_scope = 'live'
+          AND COALESCE(e.event_time, e.received_at) >= %s
+          AND COALESCE(e.event_time, e.received_at) <= %s
+    """
 
     t0 = time.perf_counter()
     page1 = client.get("/api/v1/events", params={"from": query_from, "to": query_to, "limit": 50})
@@ -486,6 +474,20 @@ def test_events_query_performance_benchmark_timescaledb(
     after_plans: dict[str, str] = {}
     with psycopg2.connect(timescaledb_dsn) as conn:
         with conn.cursor() as cur:
+            cur.execute(
+                f"EXPLAIN (ANALYZE, BUFFERS)\n{before_select}\n"
+                "ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC LIMIT 51",
+                (query_from, query_to),
+            )
+            before_plans["page1"] = "\n".join(row[0] for row in cur.fetchall())
+            cur.execute(
+                f"EXPLAIN (ANALYZE, BUFFERS)\n{before_select}\n"
+                "AND (COALESCE(e.event_time, e.received_at), e.received_at, e.id) < (%s, %s, %s::uuid)\n"
+                "ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC LIMIT 51",
+                (query_from, query_to, cursor_p2.effective_ts, cursor_p2.received_at, str(cursor_p2.event_id)),
+            )
+            before_plans["page2_cursor"] = "\n".join(row[0] for row in cur.fetchall())
+
             for label, q_obj, after_obj in [
                 ("page1", q_page1, None),
                 ("page2_cursor", q_page1, cursor_p2),
@@ -495,11 +497,13 @@ def test_events_query_performance_benchmark_timescaledb(
                 cur.execute(f"EXPLAIN (ANALYZE, BUFFERS)\n{exact_sql}", exact_params)
                 after_plans[label] = "\n".join(row[0] for row in cur.fetchall())
 
-    assert "Index Scan" in after_plans["page1"]
+    assert "Merge Append" in after_plans["page1"]
     assert "idx_events_live_effective_ts_v2" in after_plans["page1"]
-    assert "Index Scan" in after_plans["page2_cursor"]
+    assert "Sort Method:" not in after_plans["page1"]
+    assert "Merge Append" in after_plans["page2_cursor"]
     assert "idx_events_live_effective_ts_v2" in after_plans["page2_cursor"]
-    assert "Index Scan" in after_plans["hostname_filter"] or "Bitmap Index Scan" in after_plans["hostname_filter"]
+    assert "Sort Method:" not in after_plans["page2_cursor"]
+    assert "Index Scan" in after_plans["hostname_filter"] or "Merge Append" in after_plans["hostname_filter"]
     assert "idx_events_live_hostname_effective_ts_v2" in after_plans["hostname_filter"]
 
     print(
@@ -510,9 +514,92 @@ def test_events_query_performance_benchmark_timescaledb(
         f"[AFTER page1]\n{after_plans['page1']}\n"
         f"[BEFORE page2_cursor]\n{before_plans['page2_cursor']}\n"
         f"[AFTER page2_cursor]\n{after_plans['page2_cursor']}\n"
-        f"[BEFORE hostname_filter]\n{before_plans['hostname_filter']}\n"
         f"[AFTER hostname_filter]\n{after_plans['hostname_filter']}"
     )
     assert p1_ms < 2000.0
     assert p2_ms < 2000.0
     assert flt_ms < 2000.0
+
+
+def test_events_query_cross_chunk_boundary_pagination(
+    timescaledb_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify cursor pagination across a TimescaleDB chunk boundary without duplicates or gaps."""
+    expected_rows: list[tuple[str, str]] = []
+    boundary_null_ids: set[str] = set()
+
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor() as cur:
+            # Chunk 1: 2026-11-10 (30 rows), including event_time IS NULL right at 23:59:59Z
+            for i in range(30):
+                ev_id = str(uuid.uuid4())
+                rec_at = (
+                    datetime(2026, 11, 10, 23, 59, 59, tzinfo=timezone.utc)
+                    if i == 29
+                    else datetime(2026, 11, 10, 12, i, 0, tzinfo=timezone.utc)
+                )
+                is_null = i == 29
+                if is_null:
+                    boundary_null_ids.add(ev_id)
+                _seed_event(
+                    cur,
+                    event_id=ev_id,
+                    received_at=rec_at,
+                    event_time=None if is_null else rec_at,
+                    time_status="unknown" if is_null else "parsed",
+                    normalization_status="partial" if is_null else "success",
+                )
+                expected_rows.append((ev_id, rec_at.isoformat().replace("+00:00", "Z")))
+
+            # Chunk 2: 2026-11-11 (30 rows), including event_time IS NULL right at 00:00:00Z
+            for i in range(30):
+                ev_id = str(uuid.uuid4())
+                rec_at = (
+                    datetime(2026, 11, 11, 0, 0, 0, tzinfo=timezone.utc)
+                    if i == 0
+                    else datetime(2026, 11, 11, 1, i, 0, tzinfo=timezone.utc)
+                )
+                is_null = i == 0
+                if is_null:
+                    boundary_null_ids.add(ev_id)
+                _seed_event(
+                    cur,
+                    event_id=ev_id,
+                    received_at=rec_at,
+                    event_time=None if is_null else rec_at,
+                    time_status="unknown" if is_null else "parsed",
+                    normalization_status="partial" if is_null else "success",
+                )
+                expected_rows.append((ev_id, rec_at.isoformat().replace("+00:00", "Z")))
+        conn.commit()
+
+    expected_rows.sort(key=lambda item: (item[1], item[1], item[0]), reverse=True)
+    assert len(expected_rows) == 60
+
+    monkeypatch.setenv("N42_DATABASE_DSN", timescaledb_dsn)
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    client = TestClient(create_app())
+
+    params = {"from": "2026-11-10T00:00:00Z", "to": "2026-11-11T23:59:59Z", "limit": 40}
+    p1 = client.get("/api/v1/events", params=params)
+    assert p1.status_code == 200
+    p1_data = p1.json()
+    assert p1_data["has_more"] is True
+    assert len(p1_data["items"]) == 40
+
+    p2 = client.get("/api/v1/events", params={**params, "cursor": p1_data["next_cursor"]})
+    assert p2.status_code == 200
+    p2_data = p2.json()
+    assert p2_data["has_more"] is False
+    assert p2_data["next_cursor"] is None
+    assert len(p2_data["items"]) == 20
+
+    actual_items = p1_data["items"] + p2_data["items"]
+    actual_rows = [(item["id"], item["received_at"]) for item in actual_items]
+    assert actual_rows == expected_rows
+
+    fallback_items = [item for item in actual_items if item["id"] in boundary_null_ids]
+    assert len(fallback_items) == 2
+    assert all(item["timestamp_origin"] == "RECEIVED_FALLBACK" for item in fallback_items)
+    assert all(item["event_timestamp"] == item["received_at"] for item in fallback_items)

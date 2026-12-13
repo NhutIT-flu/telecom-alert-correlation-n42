@@ -478,9 +478,9 @@ def test_event_read_store_sql_and_psycopg2_error(monkeypatch: pytest.MonkeyPatch
     assert len(captured) == 1
     sql, params = captured[0]
     assert "e.correlation_scope = 'live'" in sql
-    assert "COALESCE(e.event_time, e.received_at) >= %s" in sql
-    assert "COALESCE(e.event_time, e.received_at) <= %s" in sql
-    assert "ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC" in sql
+    assert "e.effective_ts >= %s" in sql
+    assert "e.effective_ts <= %s" in sql
+    assert "ORDER BY e.effective_ts DESC, e.received_at DESC, e.id DESC" in sql
     assert "raw_payload" not in sql
     assert params[-1] == 11
 

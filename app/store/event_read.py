@@ -33,7 +33,7 @@ _EVENT_SELECT_COLUMNS = """
     e.id,
     e.received_at,
     e.event_time,
-    COALESCE(e.event_time, e.received_at) AS effective_ts,
+    e.effective_ts,
     e.time_status,
     e.normalization_status,
     e.source_ip,
@@ -244,8 +244,8 @@ class EventReadStore:
     ) -> tuple[str, tuple[Any, ...]]:
         conditions = [
             "e.correlation_scope = 'live'",
-            "COALESCE(e.event_time, e.received_at) >= %s",
-            "COALESCE(e.event_time, e.received_at) <= %s",
+            "e.effective_ts >= %s",
+            "e.effective_ts <= %s",
         ]
         params: list[Any] = [query.from_time, query.to_time]
 
@@ -262,7 +262,7 @@ class EventReadStore:
             params.append(query.vendor)
 
         if after is not None:
-            conditions.append("(COALESCE(e.event_time, e.received_at), e.received_at, e.id) < (%s, %s, %s::uuid)")
+            conditions.append("(e.effective_ts, e.received_at, e.id) < (%s, %s, %s::uuid)")
             params.extend([after.effective_ts, after.received_at, str(after.event_id)])
 
         where_clause = " AND ".join(conditions)
@@ -270,7 +270,7 @@ class EventReadStore:
             SELECT {_EVENT_SELECT_COLUMNS}
             FROM public.events e
             WHERE {where_clause}
-            ORDER BY COALESCE(e.event_time, e.received_at) DESC, e.received_at DESC, e.id DESC
+            ORDER BY e.effective_ts DESC, e.received_at DESC, e.id DESC
             LIMIT %s
         """
         params.append(query.limit + 1)
@@ -317,7 +317,7 @@ class EventReadStore:
                 FROM public.events e
                 WHERE e.id = %s::uuid
                   AND e.received_at = %s
-                  AND COALESCE(e.event_time, e.received_at) = %s
+                  AND e.effective_ts = %s
                   AND e.correlation_scope = 'live'
                 LIMIT 1
             """
@@ -328,7 +328,7 @@ class EventReadStore:
             SELECT {_EVENT_SELECT_COLUMNS}
             FROM public.events e
             WHERE e.id = %s::uuid
-              AND COALESCE(e.event_time, e.received_at) = %s
+              AND e.effective_ts = %s
               AND e.correlation_scope = 'live'
             ORDER BY e.received_at DESC
             LIMIT 2
