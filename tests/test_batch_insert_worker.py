@@ -1616,6 +1616,15 @@ async def test_shutdown_during_dead_letter_recovery_commit_unknown_and_reconcile
         assert report.unpersisted_in_queue_count == 1
         assert report.unpersisted_count == 2
         assert worker.metrics.dead_letter_events_total == 0
+
+        # Gọi đối soát khi COMMIT cũ vẫn đang treo: không được kết luận rolled_back sớm
+        outcomes_while_hanging = await worker.reconcile_commit_unknown([target_raw_id])
+        assert outcomes_while_hanging == {target_raw_id: "commit_unknown"}
+        outcomes_bounded_wait = await worker.reconcile_commit_unknown([target_raw_id], wait_timeout=0.02)
+        assert outcomes_bounded_wait == {target_raw_id: "commit_unknown"}
+        assert str(target_raw_id) not in db.raw_syslogs
+        assert worker.metrics.dead_letter_events_total == 0
+        assert worker.get_dead_letter_record(target_raw_id) is not None
     finally:
         release_commit.set()
         await asyncio.sleep(0.05)
@@ -1625,7 +1634,14 @@ async def test_shutdown_during_dead_letter_recovery_commit_unknown_and_reconcile
     assert worker.metrics.dead_letter_events_total == 1
     assert worker.metrics.failed_events_total == 1
     assert worker.metrics.unpersisted_dead_letter_total == 0
+    assert target_raw_id not in worker._unpersisted_dead_letters
     assert db.raw_syslogs[str(target_raw_id)]["parse_status"] == "failed"
+
+    # Đối soát lại lần 2 phải idempotent, chỉ xác nhận cách ly đúng một lần
+    outcomes_repeat = await worker.reconcile_commit_unknown([target_raw_id])
+    assert outcomes_repeat == {target_raw_id: "failed"}
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.failed_events_total == 1
 
 
 @pytest.mark.asyncio
@@ -1696,6 +1712,10 @@ async def test_shutdown_during_dead_letter_recovery_commit_unknown_and_reconcile
         assert report.commit_unknown_ids[0][1] == str(target_raw_id)
         assert report.unpersisted_dead_letter_count == 0
         assert report.unpersisted_count == 0
+
+        # Trước khi lượt COMMIT kết thúc/rollback, đối soát phải giữ trạng thái commit_unknown
+        outcomes_while_hanging = await worker.reconcile_commit_unknown([target_raw_id])
+        assert outcomes_while_hanging == {target_raw_id: "commit_unknown"}
     finally:
         release_commit.set()
         await asyncio.sleep(0.05)
@@ -1704,8 +1724,17 @@ async def test_shutdown_during_dead_letter_recovery_commit_unknown_and_reconcile
     assert outcomes == {target_raw_id: "rolled_back"}
     assert worker.metrics.dead_letter_events_total == 0
     assert worker.metrics.unpersisted_dead_letter_total == 1
-    assert worker.get_dead_letter_record(target_raw_id) is not None
+    rec = worker.get_dead_letter_record(target_raw_id)
+    assert rec is not None
     assert str(target_raw_id) not in db.raw_syslogs
+
+    # Raw vẫn truy xuất được trong RAM để thu hồi / xử lý tiếp sau khi xác nhận rollback
+    saved: List[UUID] = []
+    drained = worker.drain_unpersisted_dead_letters(lambda r: saved.append(r.raw_id) is None, [target_raw_id])
+    assert len(drained) == 1
+    assert saved == [target_raw_id]
+    assert worker.metrics.acknowledged_unpersisted_dead_letter_total == 1
+    assert worker.metrics.unpersisted_dead_letter_total == 0
 
 
 @pytest.mark.asyncio
@@ -1862,3 +1891,64 @@ async def test_shutdown_applies_recovery_future_finishing_during_stop_wait() -> 
     assert worker.metrics.dead_letter_events_total == 1
     assert worker.metrics.failed_events_total == 1
     assert db.raw_syslogs[str(target_raw_id)]["parse_status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_commit_unknown_bounded_wait_and_normal_batch_idempotency() -> None:
+    import threading
+
+    db = FakeStorageV2Database()
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class BlockingTx2Connection(FakeConnection):
+        def commit(self) -> None:
+            if self.db.commit_calls + 1 == 2:
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+            shutdown_timeout_seconds=0.12,
+        ),
+        connection_factory=lambda _dsn: BlockingTx2Connection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.6.1", state="Down"))
+    await worker.start()
+    assert await asyncio.to_thread(commit_started.wait, 2.0)
+
+    report = await worker.stop()
+    assert report.commit_unknown_count == 1
+    target_raw_id = UUID(report.commit_unknown_ids[0][1])
+
+    # Khi COMMIT vẫn đang chạy, wait_timeout=0 trả ngay commit_unknown
+    assert await worker.reconcile_commit_unknown() == {target_raw_id: "commit_unknown"}
+
+    async def _release_soon() -> None:
+        await asyncio.sleep(0.05)
+        release_commit.set()
+
+    releaser = asyncio.create_task(_release_soon())
+    try:
+        outcomes = await worker.reconcile_commit_unknown(wait_timeout=1.5)
+    finally:
+        await releaser
+
+    assert outcomes == {target_raw_id: "success"}
+    assert worker.metrics.persisted_total == 1
+    assert worker.metrics.batches_committed_total == 1
+    assert len(db.events) == 1
+
+    # Gọi đối soát lặp lại phải idempotent, không cộng dồn bộ đếm
+    assert await worker.reconcile_commit_unknown([target_raw_id]) == {target_raw_id: "success"}
+    assert worker.metrics.persisted_total == 1
+    assert worker.metrics.batches_committed_total == 1

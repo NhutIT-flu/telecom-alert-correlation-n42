@@ -227,6 +227,7 @@ class BatchInsertWorker:
         self._inflight_batch: Optional[List[StorageV2BatchItem]] = None
         self._inflight_kind: Optional[str] = None
         self._inflight_source: Optional[str] = None
+        self._pending_commit_futures: Dict[UUID, asyncio.Future[Any]] = {}
         self._db_lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
         self._task: Optional[asyncio.Task[None]] = None
@@ -365,46 +366,14 @@ class BatchInsertWorker:
                 self._inflight_source = None
             elif self._inflight_future is not None:
                 # Hết deadline nhưng thread vẫn đang chạy COMMIT: giữ quyền sở hữu kết nối cho thread đó
-                if self._inflight_batch:
-                    inflight_raw_ids = {it.raw_id for it in self._inflight_batch}
-                    commit_unknown_ids = tuple(
-                        (str(item.event_id) if item.event_id is not None else None, str(item.raw_id))
-                        for item in self._inflight_batch
-                    )
-                owned_conn = self._conn
-                self._conn = None
-
-                def _cleanup_late_conn(fut: asyncio.Future[Any]) -> None:
-                    try:
-                        fut.exception()
-                    except Exception:
-                        pass
-                    close_db_connection_quietly(owned_conn)
-
-                self._inflight_future.add_done_callback(_cleanup_late_conn)
+                inflight_raw_ids, commit_unknown_ids = self._register_late_inflight_commit()
 
         # Chỉ flush phần còn lại nếu không có giao dịch đang treo và vẫn còn thời gian trong deadline
         if not commit_unknown_ids and time.monotonic() < deadline:
             flushed_batches += await self._drain_and_flush_on_shutdown(deadline=deadline)
             # Kiểm tra nếu chính lượt flush cuối bị treo quá deadline
             if self._inflight_future is not None and not self._inflight_future.done():
-                if self._inflight_batch:
-                    inflight_raw_ids = {it.raw_id for it in self._inflight_batch}
-                    commit_unknown_ids = tuple(
-                        (str(item.event_id) if item.event_id is not None else None, str(item.raw_id))
-                        for item in self._inflight_batch
-                    )
-                owned_conn = self._conn
-                self._conn = None
-
-                def _cleanup_late_flush_conn(fut: asyncio.Future[Any]) -> None:
-                    try:
-                        fut.exception()
-                    except Exception:
-                        pass
-                    close_db_connection_quietly(owned_conn)
-
-                self._inflight_future.add_done_callback(_cleanup_late_flush_conn)
+                inflight_raw_ids, commit_unknown_ids = self._register_late_inflight_commit()
 
         if not commit_unknown_ids:
             close_db_connection_quietly(self._conn)
@@ -779,6 +748,34 @@ class BatchInsertWorker:
             recovered_count += await self._offload_unpersisted_dead_letters_to_sink()
         return recovered_count
 
+    def _register_late_inflight_commit(self) -> Tuple[set[UUID], Tuple[Tuple[Optional[str], str], ...]]:
+        """Giữ quyền sở hữu kết nối và theo dõi future COMMIT còn chạy quá deadline."""
+        inflight_raw_ids: set[UUID] = set()
+        commit_unknown_ids: Tuple[Tuple[Optional[str], str], ...] = ()
+        inflight_fut = self._inflight_future
+        if inflight_fut is None:
+            return inflight_raw_ids, commit_unknown_ids
+        if self._inflight_batch:
+            inflight_raw_ids = {it.raw_id for it in self._inflight_batch}
+            commit_unknown_ids = tuple(
+                (str(item.event_id) if item.event_id is not None else None, str(item.raw_id))
+                for item in self._inflight_batch
+            )
+            for rid in inflight_raw_ids:
+                self._pending_commit_futures[rid] = inflight_fut
+        owned_conn = self._conn
+        self._conn = None
+
+        def _cleanup_late_conn(fut: asyncio.Future[Any]) -> None:
+            try:
+                fut.exception()
+            except Exception:
+                pass
+            close_db_connection_quietly(owned_conn)
+
+        inflight_fut.add_done_callback(_cleanup_late_conn)
+        return inflight_raw_ids, commit_unknown_ids
+
     def _reconcile_commit_unknown_sync(
         self,
         raw_ids: List[UUID],
@@ -786,8 +783,19 @@ class BatchInsertWorker:
         conn = self._ensure_conn()
         return self.store.get_raw_syslogs_states(conn, raw_ids)
 
-    async def reconcile_commit_unknown(self, raw_ids: Optional[Sequence[UUID]] = None) -> Dict[UUID, str]:
-        """Đối soát lại các raw_id chưa rõ kết quả COMMIT sau khi giao dịch DB hoàn tất hoặc rollback."""
+    async def reconcile_commit_unknown(
+        self,
+        raw_ids: Optional[Sequence[UUID]] = None,
+        *,
+        wait_timeout: float = 0.0,
+    ) -> Dict[UUID, str]:
+        """Đối soát lại các raw_id chưa rõ kết quả COMMIT sau khi lượt ghi DB cũ kết thúc.
+
+        Nếu lượt ghi cũ cho một raw_id vẫn đang chạy (chưa kết thúc sau wait_timeout nếu > 0),
+        giữ nguyên raw_id ở trạng thái ``commit_unknown`` thay vì kết luận rollback quá sớm.
+        """
+        if wait_timeout < 0:
+            raise ValueError(f"wait_timeout phải >= 0, nhận được: {wait_timeout}")
         if raw_ids is None:
             target_ids = [UUID(rid_str) for _eid, rid_str in self.metrics.commit_unknown_on_shutdown_ids]
         else:
@@ -795,18 +803,55 @@ class BatchInsertWorker:
         if not target_ids:
             return {}
 
+        def _get_pending_future(rid: UUID) -> Optional[asyncio.Future[Any]]:
+            fut = self._pending_commit_futures.get(rid)
+            if fut is not None:
+                return fut
+            if (
+                self._inflight_future is not None
+                and self._inflight_batch is not None
+                and any(it.raw_id == rid for it in self._inflight_batch)
+            ):
+                return self._inflight_future
+            return None
+
+        if wait_timeout > 0:
+            waiting_futs = {
+                fut for rid in target_ids if (fut := _get_pending_future(rid)) is not None and not fut.done()
+            }
+            if waiting_futs:
+                await asyncio.wait(waiting_futs, timeout=wait_timeout)
+
+        outcomes: Dict[UUID, str] = {}
+        ready_ids: List[UUID] = []
+        for rid in target_ids:
+            fut = _get_pending_future(rid)
+            if fut is not None and not fut.done():
+                outcomes[rid] = "commit_unknown"
+                continue
+            self._pending_commit_futures.pop(rid, None)
+            ready_ids.append(rid)
+
+        if self._inflight_future is not None and self._inflight_future.done():
+            self._inflight_future = None
+            self._inflight_batch = None
+            self._inflight_kind = None
+            self._inflight_source = None
+
+        if not ready_ids:
+            return outcomes
+
         async with self._db_lock:
-            states = await asyncio.to_thread(self._reconcile_commit_unknown_sync, target_ids)
+            states = await asyncio.to_thread(self._reconcile_commit_unknown_sync, ready_ids)
             if not self._running:
                 close_db_connection_quietly(self._conn)
                 self._conn = None
 
-        outcomes: Dict[UUID, str] = {}
         confirmed_dead_items: List[StorageV2BatchItem] = []
         reconciled_results: List[BatchPersistResult] = []
         reconciled_buffer_ids: set[UUID] = set()
 
-        for rid in target_ids:
+        for rid in ready_ids:
             state = states.get(rid)
             if state is None:
                 outcomes[rid] = "rolled_back"
@@ -834,21 +879,25 @@ class BatchInsertWorker:
                 continue
             if status in FINALIZED_RAW_STATUSES:
                 outcomes[rid] = status
-                locators = (
-                    ((existing_event_id, existing_received_at, rid),)
-                    if existing_event_id is not None and existing_received_at is not None
-                    else ()
-                )
-                reconciled_results.append(
-                    BatchPersistResult(
-                        persisted_locators=locators,
-                        failed_raw_ids=(),
-                        newly_committed_events=0,
-                        newly_committed_fallbacks=0,
-                        reconciled_duplicates=1,
+                in_dead_letters = rid in self._unpersisted_dead_letters
+                in_buffer = any(it.raw_id == rid for it in self._buffer)
+                if in_dead_letters or in_buffer:
+                    locators = (
+                        ((existing_event_id, existing_received_at, rid),)
+                        if existing_event_id is not None and existing_received_at is not None
+                        else ()
                     )
-                )
-                reconciled_buffer_ids.add(rid)
+                    reconciled_results.append(
+                        BatchPersistResult(
+                            persisted_locators=locators,
+                            failed_raw_ids=(),
+                            newly_committed_events=0,
+                            newly_committed_fallbacks=0,
+                            reconciled_duplicates=1,
+                        )
+                    )
+                    if in_buffer:
+                        reconciled_buffer_ids.add(rid)
             else:
                 outcomes[rid] = status
 
