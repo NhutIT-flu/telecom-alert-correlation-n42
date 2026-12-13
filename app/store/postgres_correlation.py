@@ -517,9 +517,7 @@ class PostgresCorrelationStore:
                 snapshot = self._registry_snapshot
                 candidate = self._rule_registry
             cancelled = set()
-            if receipt is None and not rejected and any(
-                rule.handler_key == "bgp_peer_down" for rule in snapshot.rules
-            ):
+            if receipt is None and not rejected and any(rule.handler_key == "bgp_peer_down" for rule in snapshot.rules):
                 from app.store.bgp_batch import cancel_replaced_candidates
 
                 cancelled = cancel_replaced_candidates(self, cursor, snapshot)
