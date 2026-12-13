@@ -135,7 +135,14 @@ function formatApiErrorMessage(err: unknown): string {
       return 'Kết nối tới máy chủ truy vấn bị quá thời gian (Timeout). Vui lòng thử lại.';
     }
     const status = err.response?.status;
+    const detailCode = (err.response?.data as { detail?: { code?: string } } | undefined)?.detail?.code;
+    if (status === 409 || detailCode === 'AMBIGUOUS_EVENT_LOCATOR') {
+      return 'Có nhiều sự kiện trùng (id, event_timestamp); cần bổ sung received_at để định vị chính xác (HTTP 409).';
+    }
     if (status === 422) {
+      if (detailCode === 'CURSOR_FILTER_MISMATCH') {
+        return 'Con trỏ phân trang không khớp bộ lọc hiện tại (422 CURSOR_FILTER_MISMATCH). Vui lòng tải lại từ trang đầu.';
+      }
       return 'Tham số truy vấn không hợp lệ theo hợp đồng API (lỗi 422 — kiểm tra định dạng thời gian UTC).';
     }
     if (status === 503) {
@@ -236,27 +243,35 @@ export const alertService = {
   },
 
   /**
-   * Lấy chi tiết một sự kiện theo cặp khóa tổ hợp (id, event_timestamp)
-   * GET /api/v1/events/{id}?event_timestamp=...
+   * Lấy chi tiết một sự kiện theo khóa định danh (id, event_timestamp, received_at)
+   * GET /api/v1/events/{id}?event_timestamp=...&received_at=...
    */
   async getEventByLocator(
     id: string,
     eventTimestamp: string,
+    receivedAt?: string | null,
     signal?: AbortSignal
   ): Promise<AlertEvent> {
     if (USE_MOCK) {
-      const found = FIXTURE_EVENTS_V1.find((e) => e.id === id);
+      const found = FIXTURE_EVENTS_V1.find(
+        (e) => e.id === id && (!receivedAt || e.received_at === receivedAt)
+      );
       if (!found) {
         throw new Error('Không tìm thấy sự kiện trong dữ liệu mẫu.');
       }
       return found;
     }
 
+    const params: Record<string, string> = { event_timestamp: eventTimestamp };
+    if (receivedAt) {
+      params.received_at = receivedAt;
+    }
+
     try {
       const response = await apiClient.get<EventView>(
         `/v1/events/${encodeURIComponent(id)}`,
         {
-          params: { event_timestamp: eventTimestamp },
+          params,
           signal,
         }
       );

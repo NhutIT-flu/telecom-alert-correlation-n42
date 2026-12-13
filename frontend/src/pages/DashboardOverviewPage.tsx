@@ -439,10 +439,12 @@ export const DashboardOverviewPage: React.FC = () => {
                   </thead>
                   <tbody className="divide-y divide-slate-800 font-sans">
                     {events.map((evt) => {
-                      const isSelected = selectedEventForDrawer?.id === evt.id;
+                      const isSelected =
+                        selectedEventForDrawer?.id === evt.id &&
+                        (selectedEventForDrawer?.received_at ?? '') === (evt.received_at ?? '');
                       return (
                         <tr
-                          key={`${evt.id}-${evt.event_timestamp}`}
+                          key={`${evt.id}-${evt.received_at ?? evt.event_timestamp}`}
                           tabIndex={0}
                           role="button"
                           aria-label={`Xem chi tiết cảnh báo từ ${evt.hostname}`}
