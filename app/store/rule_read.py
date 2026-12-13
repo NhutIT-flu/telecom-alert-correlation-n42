@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from threading import Lock
+from time import monotonic
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -18,14 +19,33 @@ class RuleReadStore:
         self._pool = None
         self._pool_lock = Lock()
         self._closed = False
+        self._initializing = False
+        self._retry_at = 0.0
 
     def _get_pool(self):
         with self._pool_lock:
             if self._closed:
                 raise PoolError("rule read store is closed")
-            if self._pool is None:
-                self._pool = ThreadedConnectionPool(1, 5, self.dsn, connect_timeout=3)
-            return self._pool
+            if self._pool is not None:
+                return self._pool
+            if self._initializing or monotonic() < self._retry_at:
+                raise PoolError("rule read pool temporarily unavailable")
+            self._initializing = True
+        # Network I/O must not hold the state lock: concurrent readers fail fast.
+        try:
+            pool = ThreadedConnectionPool(1, 5, self.dsn, connect_timeout=3)
+        except BaseException:
+            with self._pool_lock:
+                self._initializing = False
+                self._retry_at = monotonic() + 3.0
+            raise
+        with self._pool_lock:
+            self._initializing = False
+            if self._closed:
+                pool.closeall()
+                raise PoolError("rule read store is closed")
+            self._pool = pool
+            return pool
 
     def close(self):
         with self._pool_lock:

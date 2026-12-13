@@ -101,6 +101,7 @@ def test_broken_connection_is_discarded_and_next_read_reconnects(read_store):
 
 def test_pool_exhaustion_is_bounded_and_connections_return_afterward(read_store, monkeypatch):
     store, _, _ = read_store
+    store._get_pool()  # Exercise capacity after cold initialization has completed.
     ready, release, lock = Event(), Event(), Lock()
     borrowers = []
 
@@ -131,6 +132,8 @@ def test_lifespan_reuses_pool_and_initial_connect_failure_remains_retryable(read
     _, connections, dsn = read_store
     connect = psycopg2.connect
     attempts = []
+    clock = [100.0]
+    monkeypatch.setattr(rule_read, "monotonic", lambda: clock[0])
 
     def fail_once(*args, **kwargs):
         attempts.append(1)
@@ -149,6 +152,9 @@ def test_lifespan_reuses_pool_and_initial_connect_failure_remains_retryable(read
         assert not attempts
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/v1/rules").status_code == 503
+        assert client.get("/api/v1/rules").status_code == 503
+        assert len(attempts) == 1
+        clock[0] += 3.0
         assert client.get("/api/v1/rules").status_code == 200
         assert client.get("/api/v1/rules/interface_link_flap/revisions").status_code == 200
         assert len(attempts) == 2
@@ -190,3 +196,80 @@ def test_revision_page_preserves_limit_plus_one_and_c_collation(read_store, isol
     assert [row["version"] for row in second] == ["10", "2"]
     last = store.revisions("interface_link_flap", 1, ["2", second[1]["id"]])
     assert last == []
+
+
+def test_concurrent_cold_reads_fail_fast_then_cool_down_and_recover(monkeypatch):
+    entered, release = Event(), Event()
+    clock = [100.0]
+    attempts = []
+    recovered_pool = object()
+
+    def create_pool(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            entered.set()
+            assert release.wait(10)
+            raise psycopg2.OperationalError("synthetic unavailable")
+        return recovered_pool
+
+    monkeypatch.setattr(rule_read, "ThreadedConnectionPool", create_pool)
+    monkeypatch.setattr(rule_read, "monotonic", lambda: clock[0])
+    store = rule_read.RuleReadStore("unused")
+
+    def unavailable():
+        with pytest.raises(rule_read.RuleStoreUnavailable):
+            store.rules(50, None)
+
+    with ThreadPoolExecutor(max_workers=11) as executor:
+        first = executor.submit(unavailable)
+        try:
+            assert entered.wait(5)
+            followers = [executor.submit(unavailable) for _ in range(10)]
+            # These must finish while the initiating connection is still blocked.
+            for job in followers:
+                job.result(timeout=2)
+            assert len(attempts) == 1
+        finally:
+            release.set()
+        first.result(timeout=5)
+        for _ in range(10):
+            unavailable()
+        clock[0] += 2.99
+        unavailable()
+        assert len(attempts) == 1
+        clock[0] += 0.01
+        pools = [executor.submit(store._get_pool) for _ in range(10)]
+        assert all(job.result(timeout=2) is recovered_pool for job in pools)
+        assert len(attempts) == 2
+
+
+def test_shutdown_during_pool_initialization_closes_late_pool(monkeypatch):
+    entered, release = Event(), Event()
+
+    class LatePool:
+        closed = False
+
+        def closeall(self):
+            self.closed = True
+
+    pool = LatePool()
+
+    def create_pool(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return pool
+
+    monkeypatch.setattr(rule_read, "ThreadedConnectionPool", create_pool)
+    store = rule_read.RuleReadStore("unused")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(store.rules, 50, None)
+        try:
+            assert entered.wait(5)
+            executor.submit(store.close).result(timeout=2)
+        finally:
+            release.set()
+        with pytest.raises(rule_read.RuleStoreUnavailable):
+            first.result(timeout=5)
+    assert pool.closed
+    with pytest.raises(rule_read.RuleStoreUnavailable):
+        store.rules(50, None)
