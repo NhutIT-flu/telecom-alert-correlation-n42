@@ -1,0 +1,1206 @@
+{
+  "status": "READY_FOR_RULE_HANDOFF_EXTERNAL_GATES_PENDING",
+  "bgp_enabled": false,
+  "open_rule_implementation_or_resource_work": [],
+  "original_tasks": 85,
+  "task_status_counts": {
+    "ADMIN_NOT_REQUESTED": 1,
+    "DONE_RULE_SCOPE": 63,
+    "EXTERNAL_GATE_PENDING": 10,
+    "PARTIAL_EXTERNAL": 11
+  },
+  "tests": 524,
+  "evidence": "RULE_RESOURCE_HANDOVER.md",
+  "tasks": [
+    {
+      "feature": "003-link-flap",
+      "task": "T001",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Xác minh checkout ứng dụng, Python 3.12/pytest và ghi đường dẫn/branch thực tế theo plan trong `telecom-alert-correlation-n42/pyproject.toml`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T002",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Đối chiếu contract/quickstart của feature với code hiện có, ghi các quyết định khác biệt trước khi sửa trong `telecom-alert-correlation-n42/README.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T003",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Định nghĩa revision LinkFlap theo link-flap.md; giữ disabled đến khi registry 002 kiểm tra thành công trong `telecom-alert-correlation-n42/app/services/rules.yaml`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T004",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US1] Viết pytest cho acceptance scenarios của US1: Đưa các chuỗi xen kẽ cho A/Gi0/0, A/Gi0/1 và B/Gi0/0; đối chiếu định danh, thời điểm đạt ngưỡng và bằng chứng. trong `telecom-alert-correlation-n42/tests/test_link_flap_detection.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T005",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US1] Đếm chuyển UP/DOWN theo thiết bị/interface/layer vật lý và ngưỡng cửa sổ cấu hình trong `telecom-alert-correlation-n42/app/handlers/link_flap.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T006",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US1] Tích hợp US1 với contract và dữ liệu liên quan; chạy pytest của US1, sửa sai khác trong `telecom-alert-correlation-n42/tests/test_link_flap_detection.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T007",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US2] Viết pytest cho acceptance scenarios của US2: Hoán vị thứ tự nhận trong và ngoài khoảng chờ 3 giây; thử chèn giữa chuỗi, thay baseline và cần thêm lịch sử. Thử ACTIVATE cũ mất đủ 5 chuyển sau tính bù: giữ episode/alert ID, trả trigger đổi hiệu lực và cờ review, không tự RECOVER/CLOSE; tính bù sau đủ 5 chuyển hợp lệ mới đề nghị gỡ cờ trong `telecom-alert-correlation-n42/tests/test_link_flap_late.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T008",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US2] Tính bù log trễ với baseline/lookback và audit kết quả thay đổi trong `telecom-alert-correlation-n42/app/handlers/link_flap.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T009",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US2] Tích hợp US2 với contract và dữ liệu liên quan; chạy pytest của US2, sửa sai khác trong `telecom-alert-correlation-n42/tests/test_link_flap_late.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T010",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US3] Viết pytest cho acceptance scenarios của US3: Mở cảnh báo rồi để yên 60 giây với mỗi trạng thái cuối, thêm log đúng hạn và mô phỏng pipeline không an toàn. trong `telecom-alert-correlation-n42/tests/test_link_flap_recovery.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T011",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US3] Kết thúc bằng deadline có coverage và trả end_state UP/DOWN rõ ràng trong `telecom-alert-correlation-n42/app/handlers/link_flap.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T012",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US3] Tích hợp US3 với contract và dữ liệu liên quan; chạy pytest của US3, sửa sai khác trong `telecom-alert-correlation-n42/tests/test_link_flap_recovery.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T013",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US5] Viết pytest cho acceptance scenarios của US5: Cho gap 30–100, cold-load recovered và kích hoạt revision mới khi alert cũ chưa đóng. trong `telecom-alert-correlation-n42/tests/test_link_flap_restart.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T014",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US5] Giữ kết luận khi mất quan sát, cold-load state và tiếp tục deadline đúng trong `telecom-alert-correlation-n42/app/handlers/link_flap.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T015",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US5] Tích hợp US5 với contract và dữ liệu liên quan; chạy pytest của US5, sửa sai khác trong `telecom-alert-correlation-n42/tests/test_link_flap_restart.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T016",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US4] Viết pytest cho acceptance scenarios của US4: Có ba chuyển tại 5,10,20 rồi im lặng; dọn, nạp lại với UP tại 90, thử lỗi lưu và gián đoạn sau chuyển thứ tư. trong `telecom-alert-correlation-n42/tests/test_link_flap_cleanup.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T017",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US4] Prune cửa sổ và cho phép eviction an toàn khi state còn khôi phục được trong `telecom-alert-correlation-n42/app/handlers/link_flap.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T018",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US4] Tích hợp US4 với contract và dữ liệu liên quan; chạy pytest của US4, sửa sai khác trong `telecom-alert-correlation-n42/tests/test_link_flap_cleanup.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T019",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "latency nhận→chốt→hiển thị/đường tích hợp timestamp",
+      "title": "Dùng harness T040–T041 của 002 với workload LinkFlap 1.000 interface UP 5 giây/DOWN 3 giây: đối chiếu 900.000 chuyển/giờ và bằng chứng/kết quả; đo tải đều/dồn, tối đa 5.000 mốc ngưỡng, riêng toàn state/lưu trữ, received→đủ chốt và đủ chốt→hiển thị với p95/p99; ghi rõ phần chưa đo được nếu contract nhóm giám sát chưa có timestamp trong `telecom-alert-correlation-n42/tests/performance/test_link_flap_load.py`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T020",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Chạy toàn bộ pytest, đối chiếu LF21–LF26 và quickstart.md của feature trong `telecom-alert-correlation-n42/tests/`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T021",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Ghi kết quả nghiệm thu, giới hạn lab và quyết định chưa chốt vào tài liệu chạy ứng dụng trong `telecom-alert-correlation-n42/README.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T022",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Chuyển logic LinkFlap hiện nằm trong `app/workers/correlation.py` và `app/store/postgres_correlation.py` thành handler thuần theo năm thao tác của engine 002, đăng ký qua registry/scheduler/lifecycle chung, giữ YAML disabled đến khi contract 001/002 được kiểm chứng; chạy kịch bản phát sinh/quiet per FR-027–029, plan: handler integration (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T023",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Hoàn tất tính bù cho late event đang bị BLOCKED_REBUILD: nạp history/baseline đủ giới hạn, xét mọi endpoint, sửa hiệu lực evidence với before/after audit, giữ ID và review khi ACTIVATE cũ mất căn cứ, ghi closed conflict riêng; kiểm LF late/correction tại `app/handlers/link_flap.py` và `tests/test_link_flap_late.py` per FR-010–012, FR-019–021, FR-031, SC-003 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T024",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Định nghĩa prune/can_evict LinkFlap tách biệt, giữ nóng nhóm active và dữ liệu/baseline cần cho tính bù, chỉ evict recovered khi đủ checkpoint/idle/generation; bỏ FIFO eviction có thể loại active và kiểm cold-load/retry tại `app/handlers/link_flap.py` và `tests/test_link_flap_cleanup.py` per FR-023–026, Constitution IX (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T025",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Kết nối gap epoch/safe_since và owner revision của engine 002 vào episode LinkFlap; sau gap không dựng lại được đếm lại đủ 60 giây an toàn, cold-load recovered giữ boundary và không mở alert song song khi đổi revision; kiểm LF21–LF26 tại `tests/test_link_flap_restart.py` per FR-014, FR-030, FR-032, SC-009 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T026",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "nghiệm thu hai đoạn latency/full pipeline",
+      "title": "Chạy acceptance đầy đủ cho nhóm/layer, late event, quiet, restart và LF21–LF26; xây workload 1.000 interface/900.000 chuyển mỗi giờ tải đều/dồn, đo bộ đệm ngưỡng, toàn state/lưu trữ và hai đoạn latency với expected/actual tại `tests/test_link_flap_*.py` và `tests/performance/test_link_flap_load.py` per SC-001–009, T019–T021 (missing).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T027",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "MEDIUM Đối chiếu LF01–LF26 và FR-001–032 với code/test, bổ sung ca còn thiếu; chạy handler LinkFlap thật trên workload typed input 1000 nhóm/900000 chuyển ở event-time một giờ, giữ đủ baseline, count/quiet và báo tài nguyên mô phỏng riêng; không gọi đây là benchmark parser/DB/hiển thị. Ghi mapping/evidence vào telecom-alert-correlation-n42/docs/evidence/N42-65/RULE_COMPLETENESS.md và kiểm thử trong tests/performance/ per SC-001–009, T019/T026, Constitution X (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "task": "T028",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Đo tài nguyên rule thực trên Python3.12 (cache/state/RAM/serialized checkpoint/JSONB/evidence/rebuild), kiểm numerical bounds, chốt checklist từng task theo scope và giữ BGP disabled; evidence tại telecom-alert-correlation-n42/docs/evidence/N42-65/RULE_RESOURCE_HANDOVER.md.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T001",
+      "status": "ADMIN_NOT_REQUESTED",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "checkout/commit/PR riêng theo quy trình; user cho phép tiếp tục workspace hiện hành",
+      "title": "Kiểm tra branch/status repository ứng dụng, bảo toàn thay đổi chưa commit; chuẩn bị checkout N42-65 từ nhánh đích đã cập nhật theo quy trình, ghi branch/commit/Python3.12 vào `telecom-alert-correlation-n42/docs/N42-65_EXECUTION.md`; không triển khai BGP trên nhánh N42-33 đang có thay đổi của người khác.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T002",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Đồng bộ KB-05 và TC-COR-009 từ 3 DOWN/5 phút sang Cisco hold30/Major, gap cần DOWN mới, mọi reason cùng chính sách; cập nhật `telecom-alert-correlation-n42/docs/scenarios/KB-05-bgp-neighbor-down.md`, `telecom-alert-correlation-n42/docs/TEST_CASE_SPECIFICATION.md`, `telecom-alert-correlation-n42/docs/REQUIREMENTS_TRACEABILITY_MATRIX.md`; ghi liên kết/điều kiện xác nhận N42-65/N42-62 và owner BE2/BE3/QA trong `telecom-alert-correlation-n42/docs/N42-65_EXECUTION.md`, chỉ ghi kết quả Jira nếu thực sự có quyền cập nhật và được thực hiện.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T003",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Kiểm kê dependency/module thực tế so với plan, ghi lệnh môi trường và chiến lược DB lab/replay trong `telecom-alert-correlation-n42/docs/N42-65_EXECUTION.md`; dùng dependencies của `telecom-alert-correlation-n42/requirements.txt` và driver/repository chung002, không thêm worker/DB driver/BGP database riêng hoặc kết nối thiết bị production.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T004",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "xác nhận bàn giao liên nhóm",
+      "title": "Đối chiếu và xác nhận bàn giao các phần002 registry/dispatcher, worker, event-time scheduler, history, atomic result committer và Lifecycle actor/CLOSE; ghi capability thực có, test evidence và dependency còn thiếu vào `telecom-alert-correlation-n42/docs/N42-65_DEPENDENCIES.md`; nếu thiếu thì chặn story tích hợp và hoàn tất task tương ứng của002 thay vì viết bản riêng trong004. Gate này chỉ yêu cầu core002 có sẵn; extension coverage ACTIVATE được hoàn tất trong Foundation ngay sau task này, không chờ US3.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T005",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Viết và chạy test guard ACTIVATE/RECOVER ở `telecom-alert-correlation-n42/tests/test_timer_guard_activation.py`, rồi mở rộng context/guard tại các module chung `telecom-alert-correlation-n42/app/services/coverage.py` và `telecom-alert-correlation-n42/app/services/input_guard.py` với owner001/002: guard cho time-based ACTIVATE lẫn RECOVER, cung cấp gap refs/epoch/safe_since/clock/frontier và xét trước event/timer sau khi source safe; không giả healthy thành coverage hoặc phát syslog health giả, không release guard chỉ vì processed/thời gian qua.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T006",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco corpus/manifest",
+      "title": "Thu corpus Cisco IOS XRv lab sạch và lập `telecom-alert-correlation-n42/tests/fixtures/bgp/manifest.json`, `telecom-alert-correlation-n42/tests/fixtures/bgp/cisco_xrv.jsonl`, `telecom-alert-correlation-n42/tests/fixtures/bgp/expected.json`; ghi image/OS version thực tế, timezone/year/clock policy, inventory/instance, logging config, hash và nhãn DOWN/Up/notification-only/topology/partial; không bịa phiên bản hoặc dùng mẫu Juniper làm bằng chứng Cisco.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T007",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco raw parser tests",
+      "title": "Viết kiểm thử schema/adapter dựa corpus ở `telecom-alert-correlation-n42/tests/test_bgp_input_contract.py`: giữ envelope001; trích đúng identity/time/state/reason, giữ unknown/partial và provenance. Kiểm tra `routing_instance` \"String không rỗng, tối đa255 ký tự\", `session_state` \"DOWN hoặc ESTABLISHED\", peer_as \"Integer1–4294967295 tùy chọn, không nhận bool\", IP canonical; thiếu lý do không loại DOWN, chưa xác minh default instance không tự điền. Test diagnostic linked/unlinked, link mơ hồ/khác scope/target chưa commit, reason-only không tăng số DOWN/đợt và không sửa event đã commit.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T008",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco adapter/parser",
+      "title": "Triển khai adapter profile Cisco BGP trong `telecom-alert-correlation-n42/app/services/cisco_bgp_adapter.py` và tích hợp dispatch ở `telecom-alert-correlation-n42/app/services/parser.py` với BE2; chỉ ánh xạ session-level DOWN/Up có chứng cứ, giữ old/raw reason, phân loại administrative_shutdown/user_reset/hold_timer_expired/unknown. Idle/Connect/Active/OpenSent/OpenConfirm, topology removed và reason-only không tự tạo DOWN; không sửa DTO AlertEvent để lách schema hoặc sửa event đã commit. Xuất observation hoặc bgp_session_diagnostic theo schema001; diagnostic chỉ liên kết duy nhất bằng token/sequence nhân quả đã xác minh và cùng identity/scope, không ghép theo peer/time đơn thuần; thiếu link giữ unlinked. Chạy T007 và ghi profile hỗ trợ.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T009",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "producer/normalizer/raw-first publisher",
+      "title": "Tích hợp adapter với producer/typed projection qua module chung `telecom-alert-correlation-n42/app/store/normalized_event_publisher.py` và `telecom-alert-correlation-n42/app/models/normalized_event.py`: raw-first, events.attributes→fields, normalization_schema_version/parser_revision, nguồn parsed/inferred verified, scope được cấp đúng và locator `(event_id,received_at)`; phối hợp BE2, tái dùng publisher hiện hữu nếu đã bàn giao và ghi mapping file trong dependency record. Kiểm tra nhiều raw xác nhận trùng chỉ tạo một event; không enrich muộn bằng cách sửa sự kiện đã commit.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T010",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "raw publisher integration; schema/locator đã kiểm",
+      "title": "Xác nhận schema trên DB lab mới tạo bằng `telecom-alert-correlation-n42/docker/init-db.sql` và quyền/writer hai trạng thái đúng theo Lifecycle. Kiểm thử raw→event đã commit và bằng chứng FK locator trong `telecom-alert-correlation-n42/tests/test_bgp_input_persistence.py`. Lưu kết quả/gate T004–T010 vào `telecom-alert-correlation-n42/docs/N42-65_DEPENDENCIES.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T011",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US1] Viết kiểm thử metadata/config trong `telecom-alert-correlation-n42/tests/test_bgp_rule_config.py`: `rule_key=bgp_peer_down`, handler_revision/version1, subscription/group/recovery đúng, `enabled=false`, alert_severity3/Major; \"hold_down_seconds là integer1–86400; revision đầu chọn30\", từ chối boolean/field lạ/enum sai hoặc bật khi profile/handler chưa đạt gate.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T012",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US1] Viết test state/deadline B01–B07 trong `telecom-alert-correlation-n42/tests/test_bgp_peer_down.py`, đủ biên29/30/31, một DOWN không cần baseline, DOWN lặp không dời hạn, reason-only không sinh đợt, timer lặp và input sâu không bị mutation. Cả bốn nhóm reason cho cùng kết quả Major.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T013",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US1] Tạo schema cấu hình/state BGP tại `telecom-alert-correlation-n42/app/models/bgp_rule.py` và thêm union trong `telecom-alert-correlation-n42/app/models/rule_config.py`: bám nguyên constraints T011, phase \"UNKNOWN / ESTABLISHED / WAITING / UNCERTAIN / ACTIVE\", candidate \"NULL hoặc started_at, start_locator, deadline, coverage_epoch, down_report_count\", timestamp UTC, locator đủ hai phần. `next_check_at` phải bằng deadline khi WAITING và NULL ở phase khác; không lưu ACK/CLOSE như nguồn chuẩn. Restore lỗi không được khởi tạo rỗng.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T014",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US1] Triển khai initial_state/evaluate/on_time thuần trong `telecom-alert-correlation-n42/app/handlers/bgp_peer_down.py`: dùng5 thao tác002, DOWN đầu→WAITING, DOWN lặp→bổ sung không reset, Established trước/đúng hạn hủy, timer đủ chốt→ACTIVATE effective_at=deadline; outcomes bgp_down_persistent/bgp_session_established, không IO hoặc timer riêng.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T015",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US1] Đăng ký metadata/schema BGP qua registry chung `telecom-alert-correlation-n42/app/services/rule_registry.py` và thêm draft disabled tại `telecom-alert-correlation-n42/app/services/rules.yaml`; giữ một snapshot nguồn cấu hình bất biến, không thay mẫu BGP Flapping thành rule mới hoặc bật profile chưa kiểm chứng. Hợp tác owner002 cho phần registry còn thiếu ở T004.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T016",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US1] Tích hợp handler với scheduler chung tại `telecom-alert-correlation-n42/app/services/source_scheduler.py` để timer d<t trước event t, d==t xét mọi event trước timer, reorder3 chỉ một lần; kiểm tra B05 giữ cả ACTIVATE30 và RECOVER31 khi backlog chứ không chỉ snapshot cuối, không tạo syslog giả cho timer.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T017",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco raw US1 integration",
+      "title": "[US1] Chạy T011–T016 và bộ Cisco raw B01–B07 qua parser→events→worker trong `telecom-alert-correlation-n42/tests/test_bgp_peer_down_integration.py`; đối chiếu Major numeric3, deadline/effective/recorded, append evidence và số đợt. Nếu backend002 chưa thực sự chạy thì ghi BLOCKED, không thay toàn luồng bằng mock để báo đạt.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T018",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US2] Viết test Lifecycle B08–B12 trong `telecom-alert-correlation-n42/tests/test_bgp_peer_down_lifecycle.py`: ACK+RECOVER đồng thời, CLOSE active, client giả recovered, UI recovered cũ sau tái phát, actor thiếu quyền, CLOSE/ACTIVATE hai thứ tự commit và retry closed không thêm history; áp FR-063/C13 của002.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T019",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US2] Viết test vai evidence/counters trong `telecom-alert-correlation-n42/tests/test_bgp_evidence.py`: trigger/supporting_down/recovery theo locator, down_report_count tách qualified_episode_count và event_count; Established không tăng số DOWN, append không tăng số đợt, cảnh báo gom nhiều đợt trước CLOSE. event_count là tổng locator lịch sử≥1 không giảm khi invalidate; current_evidence_count/current_trigger_count nguyên≥0 có thể0. Diagnostic supporting_reason không đổi down/episode count hoặc tái kích hoạt recovered.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T020",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US2] Hoàn thiện recovery/tái phát tại `telecom-alert-correlation-n42/app/handlers/bgp_peer_down.py`: ACTIVE+Established→RECOVER, giữ quyền Lifecycle; DOWN sau recovery chờ30 mới ACTIVATE, DOWN khi active chỉ append evidence. Diagnostic linked chỉ append supporting_reason vào đúng episode; NONE/evidence_ids cho recovered chưa closed không làm ACTIVATE, unlinked không tạo group, closed chỉ diagnostic ngoài snapshot. Không tự hồi phục từ im lặng/gap/prune hoặc tự đọc workflow từ checkpoint.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T021",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US2] Tích hợp facts BGP vào writer chung `telecom-alert-correlation-n42/app/services/result_committer.py`: kiểm tra owner/snapshot DB và serialize bằng khóa/version cùng đường CLOSE; lưu evidence từng event/đợt, history effective/recorded và counters có schema trong snapshot chung, đủ locator, commit cùng checkpoint/progress. Candidate trước kích hoạt phải nạp đủ evidence có giới hạn, không cắt bằng chứng để tạo kết quả chưa đủ.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T022",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco raw lifecycle integration",
+      "title": "[US2] Chạy T018–T021 trên PostgreSQL lab và bổ sung raw→alert B08–B12 vào `telecom-alert-correlation-n42/tests/test_bgp_peer_down_integration.py`; đối chiếu CLOSE do actor hợp lệ chỉ khi recovered đã commit, giữ ACK khi tái phát và closed bất biến; lưu evidence thực vào `telecom-alert-correlation-n42/docs/evidence/N42-65/lifecycle.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T023",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US3] Viết test gap/backlog/health epoch B13–B16/B18/B28 trong `telecom-alert-correlation-n42/tests/test_bgp_coverage.py`: stale chỉ trì hoãn, gap không dựng được hủy candidate deadline, DOWN mới theo event_time sau safe_since lập hạn mới, gap dựng đủ xét lại hạn gốc, alert active không tự recover.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T024",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US3] Viết test eligibility/ordering B17/B23 trong `telecom-alert-correlation-n42/tests/test_bgp_disposition.py`: thiếu time/identity, source inferred chưa verified, nhiều trạng thái cùng timestamp thiếu sequence, nhóm/device/source/scope guard hẹp nhất; không dùng UUID/receive order để chọn trạng thái.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T025",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US3] Triển khai WAITING→UNCERTAIN có deadline NULL và fresh-DOWN tại `telecom-alert-correlation-n42/app/handlers/bgp_peer_down.py`; kiểm tra epoch trước evaluate/on_time, DOWN trước/trong gap không lập hạn mới, Established sau gap kết thúc candidate cũ, active giữ tín hiệu/ACK/ID. Lưu thay đổi context/deadline và diagnostic qua checkpoint chung, không chỉ RAM.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T026",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "raw/coverage publisher integration",
+      "title": "[US3] Chạy T023–T025 và thêm raw/coverage B13–B18/B28 vào `telecom-alert-correlation-n42/tests/test_bgp_peer_down_integration.py`, kiểm tra guard bền vững sau restart và pipeline chờ parse không bị xem là im lặng an toàn; lưu expected/actual trong `telecom-alert-correlation-n42/docs/evidence/N42-65/coverage.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T027",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US4] Viết test B19–B21/B24 trong `telecom-alert-correlation-n42/tests/test_bgp_peer_down_history.py`: late Established20 vô hiệu activation30, review có đủ bằng chứng tích cực được hệ thống resolve tại frontier F≥30 rồi recovered/CLOSE hợp lệ; incomplete/ambiguity/DOWN mới hơn giữ review và chặn CLOSE; retry resolution không trùng history; baseline cũ có thể đổi facts, DOWN20 không tái phát sau recovery40, thiếu context/closed conflict; test request không tiến triển, giới hạn3 vòng/20.000 observations/query2s theo002 và không apply state tạm.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T028",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US4] Viết test PostgreSQL B22/B26/B27 trong `telecom-alert-correlation-n42/tests/test_bgp_restart_revision.py`: retry event/hạn10 lần, crash trước/sau commit trước cache swap, registry receipt cũ, candidate cũ hủy có audit/generation, DOWN mới sau activated_at, alert cũ recovered/cold giữ owner, rollback candidate switch không làm hai timer cùng hiệu lực.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T029",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US4] Viết test prune/restore/evict B25 trong `telecom-alert-correlation-n42/tests/test_bgp_cleanup.py`: giữ nóng WAITING/ACTIVE; UNKNOWN/ESTABLISHED/UNCERTAIN chỉ evict khi đủ guard/cold-load, checkpoint lỗi không state rỗng, updated generation hủy eviction, không xóa evidence hoặc đổi workflow.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T030",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US4] Khai báo history_policy và bổ sung rebuild trong `telecom-alert-correlation-n42/app/handlers/bgp_peer_down.py`, tích hợp fetch qua `telecom-alert-correlation-n42/app/services/correlation_history.py`: anchor trước late event và episode bị ảnh hưởng, coverage/revision/recovery/closed boundaries đến frontier; không lấy hold30 làm horizon, không bỏ chỉ vì timestamp cũ, không append history vào checkpoint đã chứa nó. Kế thừa3 rounds/20.000 observations/query2s, budget payload262.144byte; NEEDS_HISTORY/INCOMPLETE theo002, diagnostic/guard phải bền vững.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T031",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US4] Hoàn thiện reconciliation correction trong `telecom-alert-correlation-n42/app/services/result_committer.py`: so facts cuối, cập nhật hiệu lực evidence và counters/history before/after trong một transaction; activation bị vô hiệu mà chưa có kết thúc hợp lệ giữ ID/cờ review kể cả trigger hiện hành0, không RECOVER20 trước activation hợp lệ; triển khai thao tác nội bộ RESOLVE_EVIDENCE_REVIEW theo Lifecycle: READY/complete, Established cuối cùng, coverage đủ đến F≥activation, không DOWN mới hơn/guard/backlog/ambiguity; recovered hiệu lựcF, source=correction, giữ ACK/ID và audit riêng, không RECOVER20. Không đủ điều kiện giữ review; không sửa closed hay gỡ review bằng ACK/CLOSE thông thường. event_count giữ lịch sử, hai số current trong snapshot version1 được đối soát kể cả0.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T032",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US4] Tích hợp thay revision và cold-load qua module chung `telecom-alert-correlation-n42/app/services/rule_registry.py` và `telecom-alert-correlation-n42/app/services/group_owner.py`: tìm alert owner từ DB kể cả recovered/cold; candidate chưa alert bị hủy dưới lock/generation với audit khi enable revision thay thế hoặc restart chuyển registry, cần DOWN mới sau activated_at. Nếu không bảo đảm nguyên tử thì từ chối enable; không hot-reload ngoài khả năng002. Hoàn thiện prune/evict handler trong `telecom-alert-correlation-n42/app/handlers/bgp_peer_down.py` theo T029.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T033",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[US4] Chạy T027–T032 và tích hợp B19–B22/B24–B27 trong `telecom-alert-correlation-n42/tests/test_bgp_peer_down_integration.py`; đối chiếu event/evidence/history/checkpoint/progress toàn transaction, replay dùng evaluation_start_at thay live activated_at, ghi bằng chứng tại `telecom-alert-correlation-n42/docs/evidence/N42-65/history-restart.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T034",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "source profile chứng nhận multi-local-endpoint/topology",
+      "title": "[P] [US5] Viết test identity/replay B23 tại `telecom-alert-correlation-n42/tests/test_bgp_identity.py`: IP canonical IPv4/IPv6, cùng peer khác device/instance/scope, default chỉ có căn cứ, không đổi alias/case instance, link-local/nhiều local endpoint chưa đủ identity bị chặn; mỗi session-level event không bị nhân thành các address-family topology.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T035",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "[P] [US5] Viết test kết quả/read-model tại `telecom-alert-correlation-n42/tests/test_bgp_alert_view.py`: phiên, Major snapshot, revision, DOWN đầu/hạn/recorded/recovery, reason nguyên bản/unknown, gap/review và counters đúng; liên kết trigger/supporting/recovery đủ locator, không hiển thị trigger lịch sử mất hiệu lực như hiện hành hoặc kết luận bảo trì/mất lưu lượng.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T036",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "adapter/normalizer của owner001/BE2",
+      "title": "[US5] Ràng buộc normalized fields/grouping qua `telecom-alert-correlation-n42/app/services/correlation_input.py` và adapter `telecom-alert-correlation-n42/app/services/cisco_bgp_adapter.py` với owner001/BE2: group_values chỉ device_id/routing_instance/peer_ip, scope/revision ở envelope, reason không bắt buộc, unsupported profile giữ diagnostic; kiểm tra T034 và regression interface001 không đổi nghĩa.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T037",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "endpoint/query consumer của nhóm giám sát; snapshot/shape đã bàn giao",
+      "title": "[US5] Cung cấp BGP read-model qua repository/query chung `telecom-alert-correlation-n42/app/store/alert_repository.py` và contract tích hợp giám sát: đủ trường T035, evidence hiện hành/lịch sử tách biệt, counters không đồng nhất với raw count, chỉ kết quả commit; không tự thêm UI/API điều khiển router. Ghi shape bàn giao trong `telecom-alert-correlation-n42/docs/N42-65_HANDOVER.md` để owner giám sát tích hợp endpoint chung hiện hành.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T038",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco raw reviewer acceptance",
+      "title": "[US5] Chạy T034–T037 và nghiệm thu Cisco raw→parser→event→engine→alert/evidence/history bằng `telecom-alert-correlation-n42/tests/test_bgp_peer_down_integration.py`; reviewer đối chiếu một đợt dưới hạn và hai đợt đủ hạn, reason-only/partial, live/replay và truy ngược locator; lưu manifest/hash/expected/actual tại `telecom-alert-correlation-n42/docs/evidence/N42-65/end-to-end.md`.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T039",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "raw→display latency/backlog/WAL toàn pipeline",
+      "title": "Đo workload plan/quickstart bằng harness002 với1000 phiên,1000 DOWN đồng thời, hồi phục trước/đúng/sau hạn, tải đều/burst10 phút trong `telecom-alert-correlation-n42/tests/performance/test_bgp_load.py`; đối soát toàn bộ event/episode/pending, đo received→đủ chốt/đủ chốt→hiển thị, deadline lag, RSS/CPU/payload/DB/WAL/backlog và limit/rebuild, so p95≤2s/p99≤5s sau chốt như mục tiêu thử chưa SLA. Không bỏ dữ liệu/evict active để làm đẹp kết quả.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T040",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "Cisco full-chain acceptance; hồi quy rule đã qua",
+      "title": "Chạy hồi quy001/002/003 cùng toàn bộ B01–B30 và các test004 trong `telecom-alert-correlation-n42/tests/`; kiểm tra lệnh quickstart thật, template config/schema, rollback, CLOSE/replay và giới hạn; ghi mọi NOT RUN/BLOCKED hoặc lỗi chưa sửa vào `telecom-alert-correlation-n42/docs/N42-65_EXECUTION.md`, không đồng nhất test tài liệu với runtime PASS.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T041",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "xác nhận BE2/QA và Jira theo quyền",
+      "title": "Hoàn thiện `telecom-alert-correlation-n42/docs/N42-65_HANDOVER.md` với fixture/config/commit/environment hash, alert/event/history locator, TP/FP/FN, limitations và kết quả đo; cập nhật KB-05/TC-COR-009/RTM bằng bằng chứng đã chạy, xác nhận bàn giao BE2/BE3/QA và trạng thái Jira thực tế theo quyền, không tự ghi Done khi chưa đủ quy trình.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T042",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Rà gate bật Cisco profile, tính bất biến revision, compatibility và đường rollback về snapshot trước tại `telecom-alert-correlation-n42/app/services/rules.yaml` và `telecom-alert-correlation-n42/docs/N42-65_HANDOVER.md`; chỉ công bố revision mới sau điều kiện T004–T041 có bằng chứng và review theo quy trình. Nếu chưa đủ giữ disabled và ghi blocker; không coi enable là mặc định của việc hoàn thành code.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T043",
+      "status": "PARTIAL_EXTERNAL",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "xác nhận bàn giao liên nhóm",
+      "title": "CRITICAL Đồng bộ KB-05, TC-COR-009, RTM và hồ sơ N42-65 sang hold-down 30 giây/Major/gap cần DOWN mới; kiểm và ghi dependency 001/002, schema/lifecycle/owner BE2–BE3–QA trước tích hợp tại `docs/N42-65_EXECUTION.md` và `docs/N42-65_DEPENDENCIES.md` per FR-018, plan: implementation gate (missing).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T044",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco corpus/adapter/publisher",
+      "title": "CRITICAL Thu corpus Cisco IOS XRv lab đã làm sạch và triển khai adapter/publisher raw-first cho DOWN/Established, identity/time/locator/reason có căn cứ; giữ diagnostic reason-only/partial và không tự suy default instance tại `app/services/cisco_bgp_adapter.py`, `app/models/normalized_event.py`, `tests/fixtures/bgp/` per FR-003–005, FR-017, SC-005 (missing).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T045",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Tạo schema config/state BGP versioned và handler thuần trên registry chung: DOWN đầu đặt hạn 30 giây, DOWN lặp giữ hạn, Established trước/đúng hạn hủy, timer an toàn mới ACTIVATE Major; kiểm B01–B07 và giữ rule disabled trước gate tại `app/models/bgp_rule.py`, `app/handlers/bgp_peer_down.py`, `app/services/rules.yaml` per FR-001–002, FR-006, SC-001 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T046",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Mở rộng coverage/guard chung cho ACTIVATE và RECOVER, trộn deadline d<t trước event t và event d==t trước timer; gap không dựng được hủy candidate cũ, chỉ DOWN mới sau safe_since đặt hạn mới, kiểm B13–B18/B28 tại `app/services/coverage.py`, `app/services/source_scheduler.py`, `tests/test_bgp_coverage.py` per FR-007–008, SC-003 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T047",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Tích hợp Established recovery và DOWN tái phát qua Lifecycle/result committer chung, giữ ID/ACK trước CLOSE và closed bất biến; kiểm CLOSE active/recovered do client tự khai/đồng thời cùng retry tại `app/handlers/bgp_peer_down.py`, `app/services/result_committer.py`, `tests/test_bgp_peer_down_lifecycle.py` per FR-009–010, SC-002, Constitution VIII (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T048",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Thêm bounded history/rebuild, correction và RESOLVE_EVIDENCE_REVIEW ở frontier đủ căn cứ; giữ alert/ID khi activation cũ mất chứng cứ, không tự RECOVER/CLOSE hoặc sửa closed, bảo toàn retry/restart/revision owner tại `app/services/correlation_history.py`, `app/handlers/bgp_peer_down.py`, `tests/test_bgp_peer_down_history.py` per FR-011–012, FR-015–016, SC-004 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T049",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Lưu evidence/counters theo locator và cung cấp BGP read-model gồm peer/instance, reason nguyên bản, severity/revision, DOWN đầu/hạn/recovery, gap và current/historical evidence tách riêng; kiểm B23 và reviewer view tại `app/services/result_committer.py`, `app/store/alert_repository.py`, `tests/test_bgp_alert_view.py` per FR-013–014, SC-006 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T050",
+      "status": "EXTERNAL_GATE_PENDING",
+      "rule_scope_applicable": false,
+      "rule_portion_complete": null,
+      "pending": "Cisco full-chain acceptance/latency/DB/WAL",
+      "title": "Nghiệm thu Cisco raw→parser→event→engine→alert/evidence/history/recovery bằng PostgreSQL lab, chạy B01–B30 và hồi quy 001–003; đo 1.000 phiên với burst, hai đoạn latency/CPU/RSS/DB/backlog, ghi expected/actual và blocker vào hồ sơ N42-65 trước xem xét bật rule per FR-017–018, SC-001–006, plan: acceptance gate (missing).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T051",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "CRITICAL Giữ toàn bộ đợt hợp lệ mới hơn khi correction vô hiệu activation cũ; reconcile evidence/episode/signal qua writer chung, không xóa facts hợp lệ hoặc tự recovery trước activation; thêm regression typed history và PostgreSQL trong app/services/bgp_history.py, app/store/bgp_results.py, tests/test_bgp_history_runtime.py, tests/test_bgp_postgres.py per FR-011–012, FR-015, B19/B29, Constitution VI–VIII (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T052",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "HIGH Hoàn thiện prune cache BGP, giữ anchor/counter và yêu cầu history khi đã cắt refs; diagnostic vượt cache vẫn tiến triển mà không mất evidence/retry semantics; kiểm thử waiting/active/recovered trong app/models/bgp_rule.py, app/handlers/bgp_peer_down.py và tests/test_bgp_history_runtime.py per FR-004/014–016, B07/B24/B30, Constitution IX (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T053",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "HIGH Hủy candidate BGP chưa có owner ngay tại reload/publication revision thay thế, dưới lock/generation có diagnostic và invalidation cache; giữ owner cũ chưa closed và yêu cầu DOWN mới đúng activation floor; regression PostgreSQL B26/B27 trong app/store/bgp_batch.py, app/store/postgres_correlation.py, app/workers/correlation_batch.py, tests/test_bgp_postgres.py per FR-002/015, plan: revision replacement (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T054",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "HIGH Bổ sung snapshot BGP dùng writer/read-model chung: session, revision/Major, DOWN đầu/hạn, effective/recorded/recovery, reason nguyên bản và coverage/uncertainty; giữ snapshot có phiên bản/counters tách lịch sử, không thêm endpoint UI ngoài scope trong app/store/bgp_results.py và tests/test_bgp_postgres.py per FR-013–014, SC-006, B23/B29 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T055",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "HIGH Kiểm tra identity BGP ở input/handler: link-local hoặc nhiều local endpoints không phân biệt được bằng revision1 phải diagnostic/guard; kiểm IPv4/IPv6 canonical, instance/scope/group/time và reason không loại DOWN hợp lệ trong app/services/correlation_input.py, tests/test_bgp_peer_down_core.py và tests/test_bgp_history_runtime.py per FR-003–005, SC-005, B23 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T056",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "MEDIUM Hoàn thiện acceptance matrix B01–B30 cho phần rule, bổ sung restore/cleanup/revision/diagnostic và workload 1000 phiên typed input, chạy hồi quy 001–003/004 trên DB riêng; ghi mapping testcase/evidence và các dependency ngoài scope đang chờ trong docs/evidence/N42-65/RULE_COMPLETENESS.md per SC-001–006, B01–B30 (verified rule scope; see handover).",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "task": "T057",
+      "status": "DONE_RULE_SCOPE",
+      "rule_scope_applicable": true,
+      "rule_portion_complete": true,
+      "pending": "",
+      "title": "Đo tài nguyên rule thực trên Python3.12 (cache/state/RAM/serialized checkpoint/JSONB/evidence/rebuild), kiểm numerical bounds, chốt checklist từng task theo scope và giữ BGP disabled; evidence tại telecom-alert-correlation-n42/docs/evidence/N42-65/RULE_RESOURCE_HANDOVER.md.",
+      "evidence": [
+        "resource-rule-regression-py312.xml",
+        "rule-spec-traceability.json",
+        "RULE_RESOURCE_HANDOVER.md"
+      ]
+    }
+  ]
+}

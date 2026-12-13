@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import os
 from typing import Literal, Optional, cast
@@ -23,6 +24,8 @@ from app.receiver.server import (
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
 )
+
+from app.services.rule_bootstrap import bootstrap_rules_from_environment
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +68,7 @@ def _configure_app_logging() -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     _configure_app_logging()
+    await asyncio.to_thread(bootstrap_rules_from_environment)
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None

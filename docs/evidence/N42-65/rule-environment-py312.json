@@ -1,0 +1,80 @@
+{
+  "python": "3.12.16",
+  "executable": "C:\\Projects\\vnpt\\.test-envs\\n42-py312\\Scripts\\python.exe",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "postgresql": "16.15",
+  "packages": {
+    "fastapi": {
+      "required": "0.162.4",
+      "actual": "0.162.4",
+      "matches": true
+    },
+    "starlette": {
+      "required": "0.52.1",
+      "actual": "0.52.1",
+      "matches": true
+    },
+    "httpx": {
+      "required": "0.28.1",
+      "actual": "0.28.1",
+      "matches": true
+    },
+    "uvicorn": {
+      "required": "0.54.0",
+      "actual": "0.54.0",
+      "matches": true
+    },
+    "pydantic": {
+      "required": "2.14.3",
+      "actual": "2.14.3",
+      "matches": true
+    },
+    "python-multipart": {
+      "required": "0.0.20",
+      "actual": "0.0.20",
+      "matches": true
+    },
+    "psycopg2-binary": {
+      "required": "2.9.10",
+      "actual": "2.9.10",
+      "matches": true
+    },
+    "pytest": {
+      "required": "9.2.0",
+      "actual": "9.2.0",
+      "matches": true
+    },
+    "pytest-asyncio": {
+      "required": "1.4.1.post1",
+      "actual": "1.4.1.post1",
+      "matches": true
+    },
+    "pytest-cov": {
+      "required": "7.1.0",
+      "actual": "7.1.0",
+      "matches": true
+    },
+    "testcontainers": {
+      "required": "4.9.0",
+      "actual": "4.9.0",
+      "matches": true
+    },
+    "flake8": {
+      "required": "7.5.0",
+      "actual": "7.5.0",
+      "matches": true
+    },
+    "black": {
+      "required": "26.10.1",
+      "actual": "26.10.1",
+      "matches": true
+    }
+  },
+  "lab_check": {
+    "readonly": true,
+    "bgp_enabled": false,
+    "revisions": [
+      "1"
+    ]
+  }
+}

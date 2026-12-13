@@ -67,6 +67,7 @@ def start_database():
         }
         if schema_override is None:
             mounts[DDL_DIR] = "/opt/n42/migrations"
+            mounts[ROOT / "docker" / "default-rules.sql"] = "/opt/n42/default-rules.sql"
         else:
             # pytest's temporary directory can be mode 0700 on Linux.
             mounts[schema_override] = f"/opt/n42/migrations/{SCHEMA.name}"

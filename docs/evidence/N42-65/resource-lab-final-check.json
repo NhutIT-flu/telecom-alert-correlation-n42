@@ -1,0 +1,17 @@
+{
+  "readonly_lab_check": true,
+  "bgp_enabled": false,
+  "bgp_revisions": [
+    "1"
+  ],
+  "registry_activation_supported": false,
+  "python": "3.12.16",
+  "postgresql": "16.15",
+  "dependencies": {
+    "pytest": "9.2.0",
+    "pydantic": "2.14.3",
+    "psycopg2-binary": "2.9.10",
+    "black": "26.10.1",
+    "flake8": "7.5.0"
+  }
+}

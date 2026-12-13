@@ -482,7 +482,14 @@ class BatchTransaction:
             (str(rule_id), self.store.scope, self.store._group_values(group)),
         )
         row = self.cursor.fetchone()
-        state = restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
+        from app.services.handler_contract import GroupIdentity
+
+        if isinstance(group, GroupIdentity):
+            from app.store.bgp_batch import restore_bgp_checkpoint
+
+            state = restore_bgp_checkpoint(row)
+        else:
+            state = restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
         self.states[group] = state
         return state
 

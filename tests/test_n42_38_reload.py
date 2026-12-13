@@ -150,7 +150,12 @@ def test_read_repository_and_pagination_from_db(isolated_db):
     db = isolated_db
     seed_rule_and_event(db)
     add_registry_rule(db)
-    store = RuleReadStore(db.dsn)
+    # psycopg2 masks passwords in connection.dsn. Reconnect to the disposable
+    # database with the original test credential, never the masked display DSN.
+    import os
+    from psycopg2.extensions import make_dsn
+
+    store = RuleReadStore(make_dsn(os.environ["N42_TEST_DB_DSN"], dbname=db.get_dsn_parameters()["dbname"]))
     first = store.rules(1, None)
     assert len(first) == 2
     assert first[0]["enabled_revision"] == "1"

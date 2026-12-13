@@ -49,6 +49,7 @@ class HandlerRegistration:
     definition_schema: type[BaseModel]
     build: Callable[[BaseModel], Handler]
     supports_recovery: bool = False
+    activation_supported: bool = True
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,13 @@ class RuleRegistry:
                 if key in identities and identities[key] != row.id:
                     raise RegistryError("conflicting ids for one rule/version")
                 identities[key] = row.id
+                binding = self._bindings.get((row.handler_key, row.handler_revision))
+                if binding is not None and not binding.activation_supported:
+                    binding.definition_schema.model_validate(row.definition)
+                    if row.alert_severity != 3 or row.enabled or row.activated_at is not None:
+                        raise RegistryError(
+                            "BGP revision must remain an unpublished Major draft until runtime gates pass"
+                        )
                 # Drafts are retained for review, never made executable. A required
                 # checkpoint/receipt revision must be published even if disabled.
                 if not row.enabled and row.activated_at is None:
@@ -267,4 +275,17 @@ def _build_link_flap(definition: LinkFlapDefinition) -> LinkFlapHandler:
 
 
 def default_registrations() -> tuple[HandlerRegistration, ...]:
-    return (HandlerRegistration("link_flap", "1", LinkFlapDefinition, _build_link_flap, supports_recovery=True),)
+    from app.handlers.bgp_peer_down import BgpPeerDownHandler
+    from app.models.bgp_rule import BgpDefinition
+
+    return (
+        HandlerRegistration("link_flap", "1", LinkFlapDefinition, _build_link_flap, supports_recovery=True),
+        HandlerRegistration(
+            "bgp_peer_down",
+            "1",
+            BgpDefinition,
+            lambda definition: BgpPeerDownHandler(definition.parameters.hold_down_seconds),
+            supports_recovery=True,
+            activation_supported=False,
+        ),
+    )

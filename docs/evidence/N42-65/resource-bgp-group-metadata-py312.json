@@ -1,0 +1,5 @@
+{
+  "groups": 1000,
+  "key_map_graph_bytes_isolated_nonadditive": 480213,
+  "scope": "actual GroupIdentity objects/key map with None placeholders; not BgpState or contexts; do not add isolated graph totals"
+}

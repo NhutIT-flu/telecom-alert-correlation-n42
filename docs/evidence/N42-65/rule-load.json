@@ -1,0 +1,28 @@
+{
+  "scope": "offline rule handlers; normalized input and simulated coverage; no DB or production latency claim",
+  "steady": {
+    "groups": 1000,
+    "transitions": 900000,
+    "source_seconds": 3600,
+    "activated_groups": 1000,
+    "recovered_groups": 1000,
+    "max_cached_observations_per_group": 32,
+    "elapsed_seconds": 301.172
+  },
+  "burst": {
+    "groups": 1000,
+    "transitions": 900000,
+    "source_seconds": 3600,
+    "activated_groups": 1000,
+    "recovered_groups": 1000,
+    "max_cached_observations_per_group": 32,
+    "elapsed_seconds": 285.03
+  },
+  "bgp": {
+    "sessions": 1000,
+    "qualified_episodes": 10000,
+    "recoveries": 10000,
+    "source_seconds": 600,
+    "elapsed_seconds": 5.163
+  }
+}

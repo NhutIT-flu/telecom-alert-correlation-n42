@@ -1,0 +1,29 @@
+{
+  "python": "3.12.16",
+  "scope": "actual replay fact/locator payloads; disposable JSONB/TOAST; excludes alerts/history row metadata, indexes, retained raw/events and WAL; fact plan differs from bounded checkpoint and receipt",
+  "whole_probe_peak_working_set_bytes": 97746944,
+  "results": [
+    {
+      "history_observations": 600,
+      "facts": 2,
+      "evidence_locators": 600,
+      "fact_graph_bytes": 373754,
+      "serialized_plan_json_bytes": 57912,
+      "maximum_single_fact_json_bytes": 57656,
+      "jsonb_plan_column_bytes_total": 8977,
+      "jsonb_plan_column_bytes_max": 8685,
+      "temporary_heap_and_toast_bytes": 65536
+    },
+    {
+      "history_observations": 20000,
+      "facts": 2,
+      "evidence_locators": 20000,
+      "fact_graph_bytes": 12401722,
+      "serialized_plan_json_bytes": 1920312,
+      "maximum_single_fact_json_bytes": 1920056,
+      "jsonb_plan_column_bytes_total": 211918,
+      "jsonb_plan_column_bytes_max": 211626,
+      "temporary_heap_and_toast_bytes": 270336
+    }
+  ]
+}

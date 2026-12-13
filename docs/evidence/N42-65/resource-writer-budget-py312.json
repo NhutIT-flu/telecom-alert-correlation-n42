@@ -1,0 +1,25 @@
+{
+  "budget_bytes": 262144,
+  "scope": "real production codecs with default json.dumps writer formatting",
+  "results": [
+    {
+      "rule": "link_flap",
+      "phase_seconds": -1.5,
+      "compact_json_bytes": 5955,
+      "writer_json_bytes": 6229
+    },
+    {
+      "rule": "link_flap",
+      "phase_seconds": 0,
+      "compact_json_bytes": 5500,
+      "writer_json_bytes": 5774
+    },
+    {
+      "rule": "bgp_peer_down",
+      "generation": 512,
+      "observations": 512,
+      "compact_json_bytes": 89780,
+      "writer_json_bytes": 94430
+    }
+  ]
+}
