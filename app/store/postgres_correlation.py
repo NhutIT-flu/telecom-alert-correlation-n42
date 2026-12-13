@@ -515,8 +515,7 @@ class PostgresCorrelationStore:
             saved = publication(snapshot)
             if rejected and self._registry_snapshot is not None and saved == publication(self._registry_snapshot):
                 snapshot = self._registry_snapshot
-                candidate = self._rule_registry
-                
+                candidate = self._rule_registry     
             cancelled = set()
             if receipt is None and not rejected and any(
                 rule.handler_key == "bgp_peer_down" for rule in snapshot.rules
