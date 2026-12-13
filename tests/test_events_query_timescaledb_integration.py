@@ -29,6 +29,7 @@ from app.store.event_read import EventReadStore, compute_filter_hash, decode_eve
 
 ROOT = Path(__file__).resolve().parents[1]
 DDL_PATH = ROOT / "docker" / "migrations" / "20261201_n42_storage_v2_fresh.sql"
+INDEX_DDL_PATH = ROOT / "docker" / "migrations" / "20261213_n42_67_events_query_index.sql"
 COMPOSE_IMAGE = re.search(
     r"^\s+image: (timescale/timescaledb:\S+)$",
     (ROOT / "docker-compose.yml").read_text(encoding="utf-8"),
@@ -311,7 +312,7 @@ def test_events_query_performance_benchmark_timescaledb(
     timescaledb_dsn: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Measure query latency across 5,000 Storage v2 rows on real TimescaleDB (TC-PERF-008)."""
+    """Measure multi-chunk query latency & BEFORE/AFTER EXPLAIN plans across 5,000 rows (TC-PERF-008)."""
     total_rows = 5000
     base_ts = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
 
@@ -323,7 +324,12 @@ def test_events_query_performance_benchmark_timescaledb(
             for idx in range(total_rows):
                 ev_id = str(uuid.uuid4())
                 raw_id = str(uuid.uuid4())
-                rec_at = base_ts + timedelta(seconds=idx * 10)
+                # 1-minute spacing spans ~3.47 days -> 4+ distinct 1-day TimescaleDB chunks
+                rec_at = base_ts + timedelta(minutes=idx)
+                is_fallback = idx % 10 == 0
+                ev_time = None if is_fallback else rec_at
+                t_status = "unknown" if is_fallback else "parsed"
+                norm_status = "partial" if is_fallback else "success"
                 host = f"r-perf-{idx % 20:02d}"
                 raw_rows.append((raw_id, f"<187>perf log {idx}", rec_at, "udp", "live", "pending"))
                 event_rows.append(
@@ -331,10 +337,10 @@ def test_events_query_performance_benchmark_timescaledb(
                         ev_id,
                         rec_at,
                         raw_id,
-                        rec_at,
-                        "parsed",
+                        ev_time,
+                        t_status,
                         "live",
-                        "success",
+                        norm_status,
                         "pending",
                         "{}",
                         "192.0.2.50",
@@ -348,7 +354,7 @@ def test_events_query_performance_benchmark_timescaledb(
                         f"Perf message {idx}",
                     )
                 )
-                raw_update_rows.append((ev_id, rec_at, raw_id))
+                raw_update_rows.append((norm_status, ev_id, rec_at, raw_id))
 
             execute_values(
                 cur,
@@ -377,10 +383,10 @@ def test_events_query_performance_benchmark_timescaledb(
                 cur,
                 """
                 UPDATE public.raw_syslogs AS r
-                SET parse_status = 'success',
+                SET parse_status = v.norm_status,
                     event_id = v.ev_id::uuid,
                     event_received_at = v.rec_at
-                FROM (VALUES %s) AS v(ev_id, rec_at, raw_id)
+                FROM (VALUES %s) AS v(norm_status, ev_id, rec_at, raw_id)
                 WHERE r.raw_id = v.raw_id::uuid
                 """,
                 raw_update_rows,
@@ -392,19 +398,59 @@ def test_events_query_performance_benchmark_timescaledb(
             cur.execute("ANALYZE public.events;")
             cur.execute("SELECT version(), extversion FROM pg_extension WHERE extname = 'timescaledb';")
             pg_version, ts_version = cur.fetchone()
+            cur.execute("""
+                SELECT chunk_name
+                FROM timescaledb_information.chunks
+                WHERE hypertable_schema = 'public' AND hypertable_name = 'events'
+                ORDER BY range_start;
+                """)
+            chunk_names = [row[0] for row in cur.fetchall()]
+            assert len(chunk_names) >= 4
 
     monkeypatch.setenv("N42_DATABASE_DSN", timescaledb_dsn)
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
     client = TestClient(create_app())
 
     query_from = "2026-12-01T00:00:00Z"
-    query_to = "2026-12-02T00:00:00Z"
+    query_to = "2026-12-05T00:00:00Z"
+
+    store = EventReadStore(timescaledb_dsn)
+    q_page1 = EventListQuery.model_validate({"from": query_from, "to": query_to, "limit": 50})
+    q_filtered = EventListQuery.model_validate(
+        {"from": query_from, "to": query_to, "hostname": "r-perf-05", "limit": 50}
+    )
+
+    # Capture BEFORE plans (without 20261213_n42_67_events_query_index.sql)
+    pre_page1 = client.get("/api/v1/events", params={"from": query_from, "to": query_to, "limit": 50})
+    assert pre_page1.status_code == 200
+    pre_cursor_p2 = decode_event_cursor(
+        pre_page1.json()["next_cursor"],
+        expected_filter_hash=compute_filter_hash(q_page1),
+    )
+    before_plans: dict[str, str] = {}
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        with conn.cursor() as cur:
+            for label, q_obj, after_obj in [
+                ("page1", q_page1, None),
+                ("page2_cursor", q_page1, pre_cursor_p2),
+                ("hostname_filter", q_filtered, None),
+            ]:
+                exact_sql, exact_params = store._build_list_query(q_obj, after=after_obj)
+                cur.execute(f"EXPLAIN (ANALYZE, BUFFERS)\n{exact_sql}", exact_params)
+                before_plans[label] = "\n".join(row[0] for row in cur.fetchall())
+
+    # Apply N42-67 index migration and re-analyze
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        apply_init_ddl(conn, INDEX_DDL_PATH)
+        with conn.cursor() as cur:
+            cur.execute("ANALYZE public.events;")
 
     t0 = time.perf_counter()
     page1 = client.get("/api/v1/events", params={"from": query_from, "to": query_to, "limit": 50})
     p1_ms = (time.perf_counter() - t0) * 1000
     assert page1.status_code == 200
-    assert len(page1.json()["items"]) == 50
+    p1_items = page1.json()["items"]
+    assert len(p1_items) == 50
 
     t1 = time.perf_counter()
     page2 = client.get(
@@ -413,7 +459,16 @@ def test_events_query_performance_benchmark_timescaledb(
     )
     p2_ms = (time.perf_counter() - t1) * 1000
     assert page2.status_code == 200
-    assert len(page2.json()["items"]) == 50
+    p2_items = page2.json()["items"]
+    assert len(p2_items) == 50
+
+    # Verify strict ordering, zero duplicates/gaps, and RECEIVED_FALLBACK presence across pages
+    combined = p1_items + p2_items
+    keys = [(item["id"], item["received_at"]) for item in combined]
+    assert len(keys) == len(set(keys)) == 100
+    sort_tuples = [(item["event_timestamp"], item["received_at"], item["id"]) for item in combined]
+    assert sort_tuples == sorted(sort_tuples, reverse=True)
+    assert any(item["timestamp_origin"] == "RECEIVED_FALLBACK" for item in combined)
 
     t2 = time.perf_counter()
     filtered = client.get(
@@ -424,17 +479,11 @@ def test_events_query_performance_benchmark_timescaledb(
     assert filtered.status_code == 200
     assert len(filtered.json()["items"]) == 50
 
-    store = EventReadStore(timescaledb_dsn)
-    q_page1 = EventListQuery.model_validate({"from": query_from, "to": query_to, "limit": 50})
     cursor_p2 = decode_event_cursor(
         page1.json()["next_cursor"],
         expected_filter_hash=compute_filter_hash(q_page1),
     )
-    q_filtered = EventListQuery.model_validate(
-        {"from": query_from, "to": query_to, "hostname": "r-perf-05", "limit": 50}
-    )
-
-    plans: dict[str, str] = {}
+    after_plans: dict[str, str] = {}
     with psycopg2.connect(timescaledb_dsn) as conn:
         with conn.cursor() as cur:
             for label, q_obj, after_obj in [
@@ -444,17 +493,25 @@ def test_events_query_performance_benchmark_timescaledb(
             ]:
                 exact_sql, exact_params = store._build_list_query(q_obj, after=after_obj)
                 cur.execute(f"EXPLAIN (ANALYZE, BUFFERS)\n{exact_sql}", exact_params)
-                plans[label] = "\n".join(row[0] for row in cur.fetchall())
+                after_plans[label] = "\n".join(row[0] for row in cur.fetchall())
 
-    assert "Index Scan" in plans["hostname_filter"] or "Bitmap Index Scan" in plans["hostname_filter"]
-    assert "idx_events_hostname_time_v2" in plans["hostname_filter"]
+    assert "Index Scan" in after_plans["page1"]
+    assert "idx_events_live_effective_ts_v2" in after_plans["page1"]
+    assert "Index Scan" in after_plans["page2_cursor"]
+    assert "idx_events_live_effective_ts_v2" in after_plans["page2_cursor"]
+    assert "Index Scan" in after_plans["hostname_filter"] or "Bitmap Index Scan" in after_plans["hostname_filter"]
+    assert "idx_events_live_hostname_effective_ts_v2" in after_plans["hostname_filter"]
 
     print(
         f"\n[N42-67 PERF] pg={pg_version.split()[1]} timescaledb={ts_version} "
-        f"rows={total_rows} page1_ms={p1_ms:.2f} page2_ms={p2_ms:.2f} hostname_filter_ms={flt_ms:.2f}\n"
-        f"[N42-67 EXPLAIN page1]\n{plans['page1']}\n"
-        f"[N42-67 EXPLAIN page2_cursor]\n{plans['page2_cursor']}\n"
-        f"[N42-67 EXPLAIN hostname_filter]\n{plans['hostname_filter']}"
+        f"chunks={len(chunk_names)} ({','.join(chunk_names)}) rows={total_rows} "
+        f"page1_ms={p1_ms:.2f} page2_ms={p2_ms:.2f} hostname_filter_ms={flt_ms:.2f}\n"
+        f"[BEFORE page1]\n{before_plans['page1']}\n"
+        f"[AFTER page1]\n{after_plans['page1']}\n"
+        f"[BEFORE page2_cursor]\n{before_plans['page2_cursor']}\n"
+        f"[AFTER page2_cursor]\n{after_plans['page2_cursor']}\n"
+        f"[BEFORE hostname_filter]\n{before_plans['hostname_filter']}\n"
+        f"[AFTER hostname_filter]\n{after_plans['hostname_filter']}"
     )
     assert p1_ms < 2000.0
     assert p2_ms < 2000.0
