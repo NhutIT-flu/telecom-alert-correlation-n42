@@ -48,6 +48,19 @@ function isAbortError(err: unknown): boolean {
   return false;
 }
 
+function isCursorFilterMismatchError(err: unknown): boolean {
+  let current: unknown = err;
+  while (current instanceof Error) {
+    if (current instanceof AxiosError) {
+      const detailCode = (current.response?.data as { detail?: { code?: string } } | undefined)
+        ?.detail?.code;
+      if (detailCode === 'CURSOR_FILTER_MISMATCH') return true;
+    }
+    current = (current as Error & { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 /**
  * Custom Hook quản lý vòng đời truy vấn & phân trang Cursor cho bảng cảnh báo (Module M7).
  *
@@ -153,6 +166,17 @@ export function useAlertEvents(
         if (controller.signal.aborted || isAbortError(err) || currentId !== requestIdRef.current) {
           return;
         }
+
+        // Cursor không còn hợp lệ với bộ lọc hiện tại: giữ bộ lọc, bỏ lịch sử trang
+        // và tải lại trang đầu thay vì retry cùng cursor đã bị API từ chối.
+        if (currentCursor !== null && isCursorFilterMismatchError(err)) {
+          setCurrentCursor(null);
+          setCursorStack([]);
+          setError(null);
+          setLoading(true);
+          return;
+        }
+
         const message =
           err instanceof Error ? err.message : 'Lỗi không xác định khi truy vấn sự kiện.';
         setError(message);
