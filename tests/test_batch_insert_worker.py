@@ -15,7 +15,7 @@ import pytest
 from app.models.raw_event import RawEvent
 from app.store.batch_writer import map_alert_event_to_storage_v2
 from app.store.correlation_events import project_pending_event
-from app.workers.batch_insert import BatchInsertWorker, BatchWriterConfig
+from app.workers.batch_insert import DEFAULT_DEAD_LETTER_FALLBACK_PATH, BatchInsertWorker, BatchWriterConfig
 
 
 class FakeStorageV2Database:
@@ -295,6 +295,8 @@ def test_batch_writer_config_validation() -> None:
         BatchWriterConfig(dsn="postgresql://u:p@localhost/n42", max_retries=-1)
     with pytest.raises(ValueError):
         BatchWriterConfig(dsn="postgresql://u:p@localhost/n42", retry_backoff_seconds=-0.1)
+    with pytest.raises(ValueError):
+        BatchWriterConfig(dsn="postgresql://u:p@localhost/n42", dead_letter_fallback_path="   ")
 
 
 @pytest.mark.asyncio
@@ -461,6 +463,7 @@ async def test_app_lifespan_starts_and_stops_batch_writer(monkeypatch: pytest.Mo
         assert resp.status_code == 200
         assert hasattr(main_mod.app.state, "batch_writer")
         assert main_mod.app.state.batch_writer.is_running is True
+        assert main_mod.app.state.batch_writer.config.dead_letter_fallback_path == DEFAULT_DEAD_LETTER_FALLBACK_PATH
     assert main_mod.app.state.batch_writer.is_running is False
 
 
@@ -1325,11 +1328,35 @@ async def test_ram_quarantine_full_backpressure_and_drain_recovery_unblocks_vali
     assert queue.qsize() == 1
     assert worker.metrics.persisted_total == 0
 
-    drained = worker.drain_unpersisted_dead_letters()
+    first_rec = worker.unpersisted_dead_letters[0]
+    assert worker.get_dead_letter_record(first_rec.raw_id) == first_rec
+
+    # Lần lưu bằng chứng đầu tiên thất bại: raw vẫn truy xuất được và bộ đếm xác nhận giữ nguyên
+    def _failing_evidence_save(_rec: Any) -> None:
+        raise OSError("Simulated evidence storage failure")
+
+    with pytest.raises(OSError, match="Simulated evidence storage failure"):
+        worker.drain_unpersisted_dead_letters(_failing_evidence_save)
+
+    assert worker.is_quarantine_full is True
+    assert worker.metrics.acknowledged_unpersisted_dead_letter_total == 0
+    assert worker.metrics.unpersisted_dead_letter_total == 1
+    assert worker.get_dead_letter_record(first_rec.raw_id) == first_rec
+
+    # Lần lưu thành công qua thu hồi 2 pha: giải phóng chỗ, worker chạy tiếp và ghi đúng 1 event hợp lệ
+    saved_evidence: List[Tuple[UUID, str, str]] = []
+
+    def _succeeding_evidence_save(rec: Any) -> None:
+        saved_evidence.append((rec.raw_id, rec.raw_payload, rec.reason))
+
+    drained = worker.drain_unpersisted_dead_letters(_succeeding_evidence_save)
     assert len(drained) == 1
-    assert drained[0].storage == "memory_unpersisted"
+    assert len(saved_evidence) == 1
+    assert drained[0].raw_id == first_rec.raw_id
+    assert drained[0].storage == "manual_acknowledged"
     assert drained[0].raw_payload
     assert "Simulated permanent DataError before Tx1" in drained[0].reason
+    assert worker.get_dead_letter_record(first_rec.raw_id) == drained[0]
 
     for _ in range(50):
         if worker.metrics.persisted_total >= 1:
@@ -1423,3 +1450,415 @@ async def test_ram_quarantine_full_recovers_to_db_and_unblocks_valid_event() -> 
     assert saved_event["source_ip"] == "10.6.0.93"
     failed_rows = [r for r in db.raw_syslogs.values() if r["parse_status"] == "failed"]
     assert len(failed_rows) == 2
+
+
+def test_app_lifespan_ram_quarantine_full_jsonl_sink_failure_then_recovery_unblocks_valid_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+    from app.store.batch_writer import TimescaleBatchEventStore
+    import app.workers.batch_insert as bi
+
+    db = FakeStorageV2Database()
+
+    class AlwaysFailQuarantineForBadStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            bad_ips = {"10.6.1.1", "10.6.1.2"}
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") in bad_ips for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            raise ValueError("Simulated permanent DataError during DB quarantine")
+
+    blocker = tmp_path / "dlq_slot"
+    blocker.write_text("block directory creation", encoding="utf-8")
+    dlq_path = blocker / "dead_letters.jsonl"
+
+    monkeypatch.setattr(bi, "open_db_connection", lambda _dsn: FakeConnection(db))
+    monkeypatch.setattr(bi, "TimescaleBatchEventStore", AlwaysFailQuarantineForBadStore)
+
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
+    monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+    monkeypatch.setenv("N42_UDP_PORT", "0")
+    monkeypatch.setenv("N42_ENABLE_UDP_CONSUMER", "false")
+    monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "false")
+    monkeypatch.setenv("N42_ENABLE_BATCH_WRITER", "true")
+    monkeypatch.setenv("N42_BATCH_WRITER_SOURCE", "udp")
+    monkeypatch.setenv("N42_DATABASE_DSN", "postgresql://fake:fake@127.0.0.1:5432/n42")
+    monkeypatch.setenv("N42_BATCH_SIZE", "1")
+    monkeypatch.setenv("N42_BATCH_MAX_BUFFER_SIZE", "1")
+    monkeypatch.setenv("N42_BATCH_FLUSH_INTERVAL", "0.03")
+    monkeypatch.setenv("N42_BATCH_MAX_RETRIES", "0")
+    monkeypatch.setenv("N42_BATCH_RETRY_BACKOFF", "0")
+    monkeypatch.setenv("N42_BATCH_DEAD_LETTER_FALLBACK_PATH", str(dlq_path))
+
+    with TestClient(main_mod.app):
+        writer = main_mod.app.state.batch_writer
+        assert writer.config.dead_letter_fallback_path == str(dlq_path)
+
+        writer.queue.put_nowait(_make_cisco_raw(source_ip="10.6.1.1", state="Down"))
+        writer.queue.put_nowait(_make_cisco_raw(source_ip="10.6.1.2", state="Down"))
+        writer.queue.put_nowait(_make_cisco_raw(source_ip="10.6.1.3", state="Up"))
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not writer.is_quarantine_full:
+            time.sleep(0.02)
+
+        assert writer.is_quarantine_full is True
+        assert writer.metrics.acknowledged_unpersisted_dead_letter_total == 0
+        assert writer.metrics.unpersisted_dead_letter_total == 1
+        assert writer.metrics.persisted_total == 0
+        assert writer.queue.qsize() == 1
+        first_rec = writer.unpersisted_dead_letters[0]
+        assert writer.get_dead_letter_record(first_rec.raw_id) == first_rec
+
+        # Mở đường ghi sink bền vững: worker tự lưu JSONL, giải phóng chỗ và xử lý bản tin hợp lệ
+        blocker.unlink()
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and (
+            writer.metrics.acknowledged_unpersisted_dead_letter_total < 2 or writer.metrics.persisted_total < 1
+        ):
+            time.sleep(0.02)
+
+    assert writer.metrics.ram_quarantine_full is False
+    assert writer.metrics.acknowledged_unpersisted_dead_letter_total == 2
+    assert writer.metrics.unpersisted_dead_letter_total == 0
+    assert writer.metrics.persisted_total == 1
+    assert len(db.events) == 1
+    saved_event = next(iter(db.events.values()))
+    assert saved_event["source_ip"] == "10.6.1.3"
+
+    assert dlq_path.exists()
+    lines = [json.loads(line) for line in dlq_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert {entry["source_metadata"]["source_ip"] for entry in lines} == {"10.6.1.1", "10.6.1.2"}
+    assert all("Simulated permanent DataError before Tx1" in entry["reason"] for entry in lines)
+    assert all(entry["storage"] == "file_jsonl" for entry in lines)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_dead_letter_recovery_commit_unknown_and_reconcile_commit() -> None:
+    import threading
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+    allow_db_quarantine = False
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class BlockingRecoveryQuarantineStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            bad_ips = {"10.6.2.1", "10.6.2.2"}
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") in bad_ips for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            if not allow_db_quarantine:
+                raise ValueError("Simulated temporary DB quarantine block")
+            return super().quarantine_raw_syslog(conn, item, reason)
+
+    class BlockingRecoveryCommitConnection(FakeConnection):
+        def commit(self) -> None:
+            if any(row.get("parse_status") == "failed" for row in self.staged_raw.values()):
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            max_buffer_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+            shutdown_timeout_seconds=0.12,
+        ),
+        store=BlockingRecoveryQuarantineStore(),
+        connection_factory=lambda _dsn: BlockingRecoveryCommitConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.2.1", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.2.2", state="Down"))
+    await queue.put(_make_cisco_raw(source_ip="10.6.2.3", state="Up"))
+    await worker.start()
+
+    for _ in range(50):
+        if worker.is_quarantine_full:
+            break
+        await asyncio.sleep(0.02)
+
+    assert worker.is_quarantine_full is True
+    target_raw_id = worker.unpersisted_dead_letters[0].raw_id
+
+    allow_db_quarantine = True
+    assert await asyncio.to_thread(commit_started.wait, 2.0)
+
+    started_stop = time.monotonic()
+    report = await worker.stop()
+    elapsed = time.monotonic() - started_stop
+
+    try:
+        assert elapsed < 0.5
+        assert report.commit_unknown_count == 1
+        assert len(report.commit_unknown_ids) == 1
+        assert report.commit_unknown_ids[0][1] == str(target_raw_id)
+        # Không đếm trùng raw_id đang chờ COMMIT vào nhóm giữ tạm trong RAM
+        assert report.unpersisted_dead_letter_count == 0
+        assert report.unpersisted_dead_letter_ids == ()
+        assert report.unpersisted_in_buffer_count == 1
+        assert report.unpersisted_in_queue_count == 1
+        assert report.unpersisted_count == 2
+        assert worker.metrics.dead_letter_events_total == 0
+    finally:
+        release_commit.set()
+        await asyncio.sleep(0.05)
+
+    outcomes = await worker.reconcile_commit_unknown([target_raw_id])
+    assert outcomes == {target_raw_id: "failed"}
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.failed_events_total == 1
+    assert worker.metrics.unpersisted_dead_letter_total == 0
+    assert db.raw_syslogs[str(target_raw_id)]["parse_status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_dead_letter_recovery_commit_unknown_and_reconcile_rollback() -> None:
+    import threading
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+    allow_db_quarantine = False
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class BlockingRecoveryQuarantineStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") == "10.6.3.1" for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            if not allow_db_quarantine:
+                raise ValueError("Simulated temporary DB quarantine block")
+            return super().quarantine_raw_syslog(conn, item, reason)
+
+    class RollbackRecoveryCommitConnection(FakeConnection):
+        def commit(self) -> None:
+            if any(row.get("parse_status") == "failed" for row in self.staged_raw.values()):
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+                self.rollback()
+                raise ConnectionError("Simulated rollback on late recovery commit")
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            max_buffer_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+            shutdown_timeout_seconds=0.12,
+        ),
+        store=BlockingRecoveryQuarantineStore(),
+        connection_factory=lambda _dsn: RollbackRecoveryCommitConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.3.1", state="Down"))
+    await worker.start()
+
+    for _ in range(50):
+        if worker.metrics.unpersisted_dead_letter_total == 1:
+            break
+        await asyncio.sleep(0.02)
+
+    target_raw_id = worker.unpersisted_dead_letters[0].raw_id
+    allow_db_quarantine = True
+    assert await asyncio.to_thread(commit_started.wait, 2.0)
+
+    started_stop = time.monotonic()
+    report = await worker.stop()
+    elapsed = time.monotonic() - started_stop
+
+    try:
+        assert elapsed < 0.5
+        assert report.commit_unknown_count == 1
+        assert report.commit_unknown_ids[0][1] == str(target_raw_id)
+        assert report.unpersisted_dead_letter_count == 0
+        assert report.unpersisted_count == 0
+    finally:
+        release_commit.set()
+        await asyncio.sleep(0.05)
+
+    outcomes = await worker.reconcile_commit_unknown([target_raw_id])
+    assert outcomes == {target_raw_id: "rolled_back"}
+    assert worker.metrics.dead_letter_events_total == 0
+    assert worker.metrics.unpersisted_dead_letter_total == 1
+    assert worker.get_dead_letter_record(target_raw_id) is not None
+    assert str(target_raw_id) not in db.raw_syslogs
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_dead_letter_recovery_commits_within_deadline_updates_report() -> None:
+    import threading
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+    allow_db_quarantine = False
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class RecoverableStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") == "10.6.4.1" for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            if not allow_db_quarantine:
+                raise ValueError("Simulated temporary DB quarantine block")
+            return super().quarantine_raw_syslog(conn, item, reason)
+
+    class TimelyRecoveryCommitConnection(FakeConnection):
+        def commit(self) -> None:
+            if any(row.get("parse_status") == "failed" for row in self.staged_raw.values()):
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            max_buffer_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+            shutdown_timeout_seconds=0.8,
+        ),
+        store=RecoverableStore(),
+        connection_factory=lambda _dsn: TimelyRecoveryCommitConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.4.1", state="Down"))
+    await worker.start()
+
+    for _ in range(50):
+        if worker.metrics.unpersisted_dead_letter_total == 1:
+            break
+        await asyncio.sleep(0.02)
+
+    target_raw_id = worker.unpersisted_dead_letters[0].raw_id
+    allow_db_quarantine = True
+    assert await asyncio.to_thread(commit_started.wait, 2.0)
+
+    async def _release_soon() -> None:
+        await asyncio.sleep(0.06)
+        release_commit.set()
+
+    releaser = asyncio.create_task(_release_soon())
+    report = await worker.stop()
+    await releaser
+
+    assert report.commit_unknown_count == 0
+    assert report.commit_unknown_ids == ()
+    assert report.unpersisted_dead_letter_count == 0
+    assert report.unpersisted_count == 0
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.failed_events_total == 1
+    assert worker.metrics.unpersisted_dead_letter_total == 0
+    assert db.raw_syslogs[str(target_raw_id)]["parse_status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_applies_recovery_future_finishing_during_stop_wait() -> None:
+    import threading
+    from app.store.batch_writer import TimescaleBatchEventStore
+
+    db = FakeStorageV2Database()
+    allow_db_quarantine = False
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+
+    class RecoverableStore(TimescaleBatchEventStore):
+        def persist_batch(self, conn: Any, items: Any) -> Any:
+            if any((it.raw_row["source_metadata"] or {}).get("source_ip") == "10.6.5.1" for it in items):
+                raise ValueError("Simulated permanent DataError before Tx1")
+            return super().persist_batch(conn, items)
+
+        def quarantine_raw_syslog(self, conn: Any, item: Any, reason: str) -> str:
+            if not allow_db_quarantine:
+                raise ValueError("Simulated temporary DB quarantine block")
+            return super().quarantine_raw_syslog(conn, item, reason)
+
+    class TimelyRecoveryCommitConnection(FakeConnection):
+        def commit(self) -> None:
+            if any(row.get("parse_status") == "failed" for row in self.staged_raw.values()):
+                commit_started.set()
+                release_commit.wait(timeout=5.0)
+            super().commit()
+
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    worker = BatchInsertWorker(
+        queue=queue,
+        config=BatchWriterConfig(
+            dsn="postgresql://fake",
+            batch_size=1,
+            max_buffer_size=1,
+            flush_interval_seconds=0.03,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+            shutdown_timeout_seconds=0.8,
+        ),
+        store=RecoverableStore(),
+        connection_factory=lambda _dsn: TimelyRecoveryCommitConnection(db),
+    )
+
+    await queue.put(_make_cisco_raw(source_ip="10.6.5.1", state="Down"))
+    await worker.start()
+
+    for _ in range(50):
+        if worker.metrics.unpersisted_dead_letter_total == 1:
+            break
+        await asyncio.sleep(0.02)
+
+    target_raw_id = worker.unpersisted_dead_letters[0].raw_id
+    allow_db_quarantine = True
+    assert await asyncio.to_thread(commit_started.wait, 2.0)
+
+    # Mô phỏng trường hợp task nền đã bị hủy ngay trước khi thread phục hồi hoàn tất kịp deadline
+    assert worker._task is not None
+    worker._task.cancel()
+    try:
+        await worker._task
+    except asyncio.CancelledError:
+        pass
+    worker._task = None
+    assert worker._inflight_future is not None
+
+    async def _release_soon() -> None:
+        await asyncio.sleep(0.05)
+        release_commit.set()
+
+    releaser = asyncio.create_task(_release_soon())
+    report = await worker.stop()
+    await releaser
+
+    assert report.commit_unknown_count == 0
+    assert report.unpersisted_dead_letter_count == 0
+    assert report.unpersisted_count == 0
+    assert worker.metrics.dead_letter_events_total == 1
+    assert worker.metrics.failed_events_total == 1
+    assert db.raw_syslogs[str(target_raw_id)]["parse_status"] == "failed"

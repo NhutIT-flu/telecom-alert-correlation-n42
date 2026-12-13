@@ -13,9 +13,13 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, tzinfo
+import json
 import logging
+import os
+from pathlib import Path
+import threading
 import time
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import UUID
 
 import psycopg2
@@ -36,6 +40,8 @@ from app.store.batch_writer import (
 logger = logging.getLogger(__name__)
 
 ConnectionFactory = Callable[[str], Any]
+DeadLetterSink = Callable[["DeadLetterRecord"], Any]
+DEFAULT_DEAD_LETTER_FALLBACK_PATH = "logs/n42_batch_dead_letters.jsonl"
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,7 @@ class BatchWriterConfig:
     shutdown_timeout_seconds: float = 10.0
     max_tracked_locators: int = 10_000
     max_buffer_size: Optional[int] = None
+    dead_letter_fallback_path: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.dsn or not self.dsn.strip():
@@ -69,6 +76,8 @@ class BatchWriterConfig:
             raise ValueError(f"max_tracked_locators phải >= 0, nhận được: {self.max_tracked_locators}")
         if self.max_buffer_size is not None and self.max_buffer_size < self.batch_size:
             raise ValueError(f"max_buffer_size ({self.max_buffer_size}) phải >= batch_size ({self.batch_size})")
+        if self.dead_letter_fallback_path is not None and not self.dead_letter_fallback_path.strip():
+            raise ValueError("dead_letter_fallback_path không được để trống")
 
     @property
     def effective_max_buffer_size(self) -> int:
@@ -185,12 +194,15 @@ class BatchInsertWorker:
         store: Optional[TimescaleBatchEventStore] = None,
         connection_factory: Optional[ConnectionFactory] = None,
         source_timezone: Optional[tzinfo] = None,
+        dead_letter_sink: Optional[DeadLetterSink] = None,
     ) -> None:
         self.queue = queue
         self.config = config
         self.store = store or TimescaleBatchEventStore()
         self._connection_factory: ConnectionFactory = connection_factory or open_db_connection
         self.source_timezone = source_timezone
+        self._dead_letter_sink = dead_letter_sink
+        self._sink_lock = threading.Lock()
         self.metrics = BatchWriterMetrics()
 
         self._persisted_locators: Deque[Tuple[UUID, datetime, UUID]] = deque(
@@ -213,6 +225,8 @@ class BatchInsertWorker:
         self._conn: Optional[Any] = None
         self._inflight_future: Optional[asyncio.Future[Any]] = None
         self._inflight_batch: Optional[List[StorageV2BatchItem]] = None
+        self._inflight_kind: Optional[str] = None
+        self._inflight_source: Optional[str] = None
         self._db_lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
         self._task: Optional[asyncio.Task[None]] = None
@@ -316,14 +330,39 @@ class BatchInsertWorker:
                 # Thread đã kết thúc kịp deadline: thu nhận kết quả nếu chưa được áp dụng
                 if not self._inflight_future.cancelled() and self._inflight_future.exception() is None:
                     result = self._inflight_future.result()
-                    if isinstance(result, BatchPersistResult) and self._inflight_batch is not None:
+                    if self._inflight_kind == "recover_dead_letters" and isinstance(result, tuple) and len(result) == 2:
+                        recovered_to_db, reconciled_results = result
+                        self._apply_dead_letter_recovery_result(recovered_to_db, reconciled_results)
+                    elif (
+                        self._inflight_kind == "isolate_permanent_errors"
+                        and isinstance(result, tuple)
+                        and len(result) == 4
+                    ):
+                        persisted_list, confirmed_failed, memory_quarantined, _unresolved = result
+                        resolved_ids = self._apply_isolation_result(
+                            persisted_list, confirmed_failed, memory_quarantined
+                        )
+                        if resolved_ids:
+                            for rid in resolved_ids:
+                                self._counted_failed_raw_ids.discard(rid)
+                            self._buffer = [it for it in self._buffer if it.raw_id not in resolved_ids]
+                    elif isinstance(result, BatchPersistResult) and self._inflight_batch is not None:
                         inflight_ids = {it.raw_id for it in self._inflight_batch}
-                        if any(it.raw_id in inflight_ids for it in self._buffer):
+                        if self._inflight_source == "recover_pending":
+                            before_persisted = self.metrics.persisted_total
+                            self._apply_committed_result(result)
+                            persisted_delta = self.metrics.persisted_total - before_persisted
+                            if persisted_delta > 0:
+                                self.metrics.recovered_pending_total += persisted_delta
+                            flushed_batches += 1
+                        elif any(it.raw_id in inflight_ids for it in self._buffer):
                             self._apply_committed_result(result)
                             self._buffer = [it for it in self._buffer if it.raw_id not in inflight_ids]
                             flushed_batches += 1
                 self._inflight_future = None
                 self._inflight_batch = None
+                self._inflight_kind = None
+                self._inflight_source = None
             elif self._inflight_future is not None:
                 # Hết deadline nhưng thread vẫn đang chạy COMMIT: giữ quyền sở hữu kết nối cho thread đó
                 if self._inflight_batch:
@@ -377,7 +416,9 @@ class BatchInsertWorker:
         )
         unpersisted_in_buffer_count = len(unpersisted_ids)
         unpersisted_in_queue_count = self.queue.qsize()
-        unpersisted_dead_letter_ids = tuple((None, str(rid)) for rid in self._unpersisted_dead_letters)
+        unpersisted_dead_letter_ids = tuple(
+            (None, str(rid)) for rid in self._unpersisted_dead_letters if rid not in inflight_raw_ids
+        )
         unpersisted_dead_letter_count = len(unpersisted_dead_letter_ids)
         unpersisted_count = unpersisted_in_buffer_count + unpersisted_in_queue_count + unpersisted_dead_letter_count
         commit_unknown_count = len(commit_unknown_ids)
@@ -478,7 +519,7 @@ class BatchInsertWorker:
                 batch_items.append(self._prepare_item(raw, raw_id=rec.raw_id))
 
             before_persisted = self.metrics.persisted_total
-            committed, resolved_ids = await self._persist_with_retry(batch_items)
+            committed, resolved_ids = await self._persist_with_retry(batch_items, inflight_source="recover_pending")
             persisted_delta = self.metrics.persisted_total - before_persisted
             if persisted_delta > 0:
                 recovered += persisted_delta
@@ -519,27 +560,108 @@ class BatchInsertWorker:
                     task.cancel()
             raise
 
-    def drain_unpersisted_dead_letters(self, raw_ids: Optional[List[UUID]] = None) -> Tuple[DeadLetterRecord, ...]:
-        """Rút và xác nhận đã thu hồi bằng chứng các bản ghi giữ tạm trong RAM để giải phóng chỗ."""
+    def _has_durable_dead_letter_sink(self) -> bool:
+        """Cho biết worker có nơi lưu cách ly bền vững ngoài DB (callback hoặc file JSONL) hay không."""
+        return self._dead_letter_sink is not None or bool(self.config.dead_letter_fallback_path)
+
+    def _write_dead_letter_jsonl_sync(self, record: DeadLetterRecord) -> None:
+        """Ghi bền vững một bản ghi dead-letter ra file JSONL và ép đồng bộ xuống đĩa."""
+        path_str = self.config.dead_letter_fallback_path
+        if not path_str:
+            raise RuntimeError("dead_letter_fallback_path chưa được cấu hình")
+        target = Path(path_str)
+        payload = {
+            "raw_id": str(record.raw_id),
+            "raw_payload": record.raw_payload,
+            "reason": record.reason,
+            "received_at": record.received_at.isoformat(),
+            "ingest_source": record.ingest_source,
+            "source_metadata": record.source_metadata,
+            "quarantined_at": record.quarantined_at.isoformat(),
+            "storage": "file_jsonl",
+        }
+        line = json.dumps(payload, ensure_ascii=False) + "\n"
+        with self._sink_lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+    def _persist_dead_letter_to_sink_sync(self, record: DeadLetterRecord) -> Tuple[bool, str]:
+        """Lưu bản ghi cách ly ra sink bền vững ngoài DB; trả về (thành công, tên kho lưu)."""
+        if self._dead_letter_sink is not None:
+            ok = self._dead_letter_sink(record)
+            return (ok is not False), "durable_sink"
+        self._write_dead_letter_jsonl_sync(record)
+        return True, "file_jsonl"
+
+    def acknowledge_unpersisted_dead_letters(
+        self,
+        raw_ids: Optional[Sequence[UUID]] = None,
+        *,
+        storage: str = "manual_acknowledged",
+    ) -> Tuple[DeadLetterRecord, ...]:
+        """Xác nhận đã lưu bền vững và giải phóng các bản ghi giữ tạm trong RAM khỏi vùng cách ly."""
         if raw_ids is None:
             target_ids = list(self._unpersisted_dead_letters.keys())
         else:
             target_ids = [rid for rid in raw_ids if rid in self._unpersisted_dead_letters]
 
-        drained: List[DeadLetterRecord] = []
+        acked: List[DeadLetterRecord] = []
         for rid in target_ids:
             rec = self._unpersisted_dead_letters.pop(rid, None)
             self._unpersisted_dead_batch_items.pop(rid, None)
             if rec is not None:
-                drained.append(rec)
+                archived = DeadLetterRecord(
+                    raw_id=rec.raw_id,
+                    raw_payload=rec.raw_payload,
+                    reason=rec.reason,
+                    received_at=rec.received_at,
+                    ingest_source=rec.ingest_source,
+                    source_metadata=dict(rec.source_metadata),
+                    quarantined_at=rec.quarantined_at,
+                    storage=storage,
+                )
+                acked.append(archived)
+                if self.config.max_tracked_locators > 0:
+                    self._dead_letter_ids.append((None, str(rec.raw_id)))
+                    self._dead_letter_records.append(archived)
 
-        if drained:
-            self.metrics.acknowledged_unpersisted_dead_letter_total += len(drained)
+        if acked:
+            self.metrics.acknowledged_unpersisted_dead_letter_total += len(acked)
             self.metrics.unpersisted_dead_letter_total = len(self._unpersisted_dead_letters)
             if len(self._unpersisted_dead_letters) < self.config.effective_max_buffer_size:
                 self.metrics.ram_quarantine_full = False
                 self._recovery_event.set()
-        return tuple(drained)
+        return tuple(acked)
+
+    def drain_unpersisted_dead_letters(
+        self,
+        persist_fn: Callable[[DeadLetterRecord], Any],
+        raw_ids: Optional[Sequence[UUID]] = None,
+        *,
+        storage: str = "manual_acknowledged",
+    ) -> Tuple[DeadLetterRecord, ...]:
+        """Thu hồi 2 pha: gọi persist_fn lưu bằng chứng trước, chỉ xóa khỏi RAM và xác nhận khi lưu thành công."""
+        if raw_ids is None:
+            target_ids = list(self._unpersisted_dead_letters.keys())
+        else:
+            target_ids = [rid for rid in raw_ids if rid in self._unpersisted_dead_letters]
+
+        saved_ids: List[UUID] = []
+        try:
+            for rid in target_ids:
+                rec = self.get_dead_letter_record(rid)
+                if rec is None or rid not in self._unpersisted_dead_letters:
+                    continue
+                result = persist_fn(rec)
+                if result is False:
+                    break
+                saved_ids.append(rid)
+        finally:
+            acked = self.acknowledge_unpersisted_dead_letters(saved_ids, storage=storage) if saved_ids else ()
+        return acked
 
     def _recover_unpersisted_dead_letters_sync(
         self,
@@ -562,61 +684,183 @@ class BatchInsertWorker:
             except Exception as exc:
                 if _is_permanent_data_error(exc):
                     continue
-                close_db_connection_quietly(self._conn)
-                self._conn = None
+                if self._conn is conn:
+                    self._conn = None
+                close_db_connection_quietly(conn)
                 break
         return recovered_to_db, reconciled_results
 
-    async def recover_unpersisted_dead_letters(self) -> int:
-        """Cố gắng lưu bền vững các bản ghi giữ tạm trong RAM lên DB và giải phóng chỗ khi thành công."""
-        if not self._unpersisted_dead_batch_items:
+    def _apply_dead_letter_recovery_result(
+        self,
+        recovered_to_db: List[StorageV2BatchItem],
+        reconciled_results: List[BatchPersistResult],
+    ) -> int:
+        """Áp dụng kết quả phục hồi dead-letter từ DB vào bộ đệm RAM và bộ đếm một cách idempotent."""
+        recovered_count = 0
+        newly_confirmed_dead_letters: List[StorageV2BatchItem] = []
+        for item in recovered_to_db:
+            popped = self._unpersisted_dead_letters.pop(item.raw_id, None)
+            self._unpersisted_dead_batch_items.pop(item.raw_id, None)
+            if popped is not None:
+                newly_confirmed_dead_letters.append(item)
+                recovered_count += 1
+        for res in reconciled_results:
+            self._apply_committed_result(res)
+            for _eid, _rec, raw_id in res.persisted_locators:
+                if self._unpersisted_dead_letters.pop(raw_id, None) is not None:
+                    recovered_count += 1
+                self._unpersisted_dead_batch_items.pop(raw_id, None)
+            for raw_id in res.failed_raw_ids:
+                if self._unpersisted_dead_letters.pop(raw_id, None) is not None:
+                    recovered_count += 1
+                self._unpersisted_dead_batch_items.pop(raw_id, None)
+
+        if newly_confirmed_dead_letters:
+            self._record_dead_letter(newly_confirmed_dead_letters)
+            self.metrics.batches_failed_total += 1
+            self.metrics.failed_events_total += len(newly_confirmed_dead_letters)
+
+        self.metrics.unpersisted_dead_letter_total = len(self._unpersisted_dead_letters)
+        if len(self._unpersisted_dead_letters) < self.config.effective_max_buffer_size:
+            if self.metrics.ram_quarantine_full:
+                self.metrics.ram_quarantine_full = False
+                self._recovery_event.set()
+        return recovered_count
+
+    async def _offload_unpersisted_dead_letters_to_sink(self) -> int:
+        """Chuyển các bản ghi cách ly RAM sang nơi lưu bền vững ngoài DB; chỉ xóa khỏi RAM sau khi ghi thành công."""
+        if not self._unpersisted_dead_letters or not self._has_durable_dead_letter_sink():
             return 0
+        offloaded = 0
+        records = list(self._unpersisted_dead_letters.values())
+        for rec in records:
+            if self._stop_event.is_set():
+                break
+            try:
+                ok, storage_label = await asyncio.to_thread(self._persist_dead_letter_to_sink_sync, rec)
+            except Exception as exc:
+                self.last_error = str(exc)
+                logger.error("Ghi bản ghi cách ly raw_id=%s sang nơi lưu bền vững thất bại: %s", rec.raw_id, exc)
+                break
+            if not ok:
+                self.last_error = "Dead-letter sink từ chối lưu bản ghi cách ly"
+                logger.error("Dead-letter sink từ chối lưu raw_id=%s; giữ nguyên trong RAM", rec.raw_id)
+                break
+            self.acknowledge_unpersisted_dead_letters([rec.raw_id], storage=storage_label)
+            offloaded += 1
+        return offloaded
+
+    async def recover_unpersisted_dead_letters(self) -> int:
+        """Cố gắng lưu bền vững các bản ghi giữ tạm trong RAM lên DB hoặc sink ngoài DB và giải phóng chỗ."""
+        if not self._unpersisted_dead_letters:
+            return 0
+        recovered_count = 0
         snapshot = [
             (item, self._unpersisted_dead_letters[rid].reason)
             for rid, item in self._unpersisted_dead_batch_items.items()
             if rid in self._unpersisted_dead_letters
         ]
-        if not snapshot:
-            return 0
+        if snapshot:
+            async with self._db_lock:
+                try:
+                    recovered_to_db, reconciled_results = await self._run_db_call(
+                        self._recover_unpersisted_dead_letters_sync,
+                        snapshot,
+                        batch_for_tracking=[item for item, _ in snapshot],
+                        inflight_kind="recover_dead_letters",
+                    )
+                    recovered_count += self._apply_dead_letter_recovery_result(recovered_to_db, reconciled_results)
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    close_db_connection_quietly(self._conn)
+                    self._conn = None
+
+        if self._unpersisted_dead_letters and self._has_durable_dead_letter_sink() and not self._stop_event.is_set():
+            recovered_count += await self._offload_unpersisted_dead_letters_to_sink()
+        return recovered_count
+
+    def _reconcile_commit_unknown_sync(
+        self,
+        raw_ids: List[UUID],
+    ) -> Dict[UUID, Tuple[str, Optional[UUID], Optional[datetime]]]:
+        conn = self._ensure_conn()
+        return self.store.get_raw_syslogs_states(conn, raw_ids)
+
+    async def reconcile_commit_unknown(self, raw_ids: Optional[Sequence[UUID]] = None) -> Dict[UUID, str]:
+        """Đối soát lại các raw_id chưa rõ kết quả COMMIT sau khi giao dịch DB hoàn tất hoặc rollback."""
+        if raw_ids is None:
+            target_ids = [UUID(rid_str) for _eid, rid_str in self.metrics.commit_unknown_on_shutdown_ids]
+        else:
+            target_ids = list(raw_ids)
+        if not target_ids:
+            return {}
+
         async with self._db_lock:
-            try:
-                recovered_to_db, reconciled_results = await self._run_db_call(
-                    self._recover_unpersisted_dead_letters_sync,
-                    snapshot,
-                )
-            except Exception as exc:
-                self.last_error = str(exc)
+            states = await asyncio.to_thread(self._reconcile_commit_unknown_sync, target_ids)
+            if not self._running:
                 close_db_connection_quietly(self._conn)
                 self._conn = None
-                return 0
 
-            recovered_count = 0
-            for item in recovered_to_db:
-                self._unpersisted_dead_letters.pop(item.raw_id, None)
-                self._unpersisted_dead_batch_items.pop(item.raw_id, None)
-                recovered_count += 1
-            for res in reconciled_results:
-                self._apply_committed_result(res)
-                for _eid, _rec, raw_id in res.persisted_locators:
-                    self._unpersisted_dead_letters.pop(raw_id, None)
-                    self._unpersisted_dead_batch_items.pop(raw_id, None)
-                    recovered_count += 1
-                for raw_id in res.failed_raw_ids:
-                    self._unpersisted_dead_letters.pop(raw_id, None)
-                    self._unpersisted_dead_batch_items.pop(raw_id, None)
-                    recovered_count += 1
+        outcomes: Dict[UUID, str] = {}
+        confirmed_dead_items: List[StorageV2BatchItem] = []
+        reconciled_results: List[BatchPersistResult] = []
+        reconciled_buffer_ids: set[UUID] = set()
 
-            if recovered_to_db:
-                self._record_dead_letter(recovered_to_db)
-                self.metrics.batches_failed_total += 1
-                self.metrics.failed_events_total += len(recovered_to_db)
+        for rid in target_ids:
+            state = states.get(rid)
+            if state is None:
+                outcomes[rid] = "rolled_back"
+                continue
+            status, existing_event_id, existing_received_at = state
+            if status == "pending":
+                outcomes[rid] = "pending"
+                continue
+            if status == "failed":
+                outcomes[rid] = "failed"
+                if rid in self._unpersisted_dead_letters:
+                    rec = self._unpersisted_dead_letters[rid]
+                    item = self._unpersisted_dead_batch_items.get(rid)
+                    if item is not None:
+                        self._isolation_evidence[rid] = (rec.reason, "db_raw_syslogs")
+                        confirmed_dead_items.append(item)
+                else:
+                    buf_item = next((it for it in self._buffer if it.raw_id == rid), None)
+                    if buf_item is not None:
+                        self._isolation_evidence.setdefault(rid, ("permanent_data_error", "db_raw_syslogs"))
+                        self._record_dead_letter([buf_item])
+                        self.metrics.batches_failed_total += 1
+                        self.metrics.failed_events_total += 1
+                        reconciled_buffer_ids.add(rid)
+                continue
+            if status in FINALIZED_RAW_STATUSES:
+                outcomes[rid] = status
+                locators = (
+                    ((existing_event_id, existing_received_at, rid),)
+                    if existing_event_id is not None and existing_received_at is not None
+                    else ()
+                )
+                reconciled_results.append(
+                    BatchPersistResult(
+                        persisted_locators=locators,
+                        failed_raw_ids=(),
+                        newly_committed_events=0,
+                        newly_committed_fallbacks=0,
+                        reconciled_duplicates=1,
+                    )
+                )
+                reconciled_buffer_ids.add(rid)
+            else:
+                outcomes[rid] = status
 
-            self.metrics.unpersisted_dead_letter_total = len(self._unpersisted_dead_letters)
-            if len(self._unpersisted_dead_letters) < self.config.effective_max_buffer_size:
-                if self.metrics.ram_quarantine_full:
-                    self.metrics.ram_quarantine_full = False
-                    self._recovery_event.set()
-            return recovered_count
+        if confirmed_dead_items or reconciled_results:
+            self._apply_dead_letter_recovery_result(confirmed_dead_items, reconciled_results)
+
+        if reconciled_buffer_ids:
+            self._buffer = [it for it in self._buffer if it.raw_id not in reconciled_buffer_ids]
+            self.metrics.in_memory_pending = len(self._buffer)
+
+        self.metrics.unpersisted_dead_letter_total = len(self._unpersisted_dead_letters)
+        return outcomes
 
     async def _run_loop(self) -> None:
         """Vòng lặp chính: phục hồi raw pending liên tục khi còn backlog, gom lô và xả xuống DB."""
@@ -878,12 +1122,14 @@ class BatchInsertWorker:
                     self._isolation_evidence[item.raw_id] = (reason, "memory_unpersisted")
                     memory_quarantined_items.append(item)
                     return True
-                close_db_connection_quietly(self._conn)
-                self._conn = None
+                if self._conn is conn:
+                    self._conn = None
+                close_db_connection_quietly(conn)
                 return False
         except Exception:
-            close_db_connection_quietly(self._conn)
-            self._conn = None
+            if self._conn is conn:
+                self._conn = None
+            close_db_connection_quietly(conn)
             return False
 
     def _isolate_and_mark_permanent_errors_sync(
@@ -922,8 +1168,9 @@ class BatchInsertWorker:
                         unresolved_items.extend(batch[idx:])
                         break
                 else:
-                    close_db_connection_quietly(self._conn)
-                    self._conn = None
+                    if self._conn is conn:
+                        self._conn = None
+                    close_db_connection_quietly(conn)
                     unresolved_items.extend(batch[idx:])
                     break
 
@@ -935,11 +1182,15 @@ class BatchInsertWorker:
         *args: Any,
         batch_for_tracking: Optional[List[StorageV2BatchItem]] = None,
         deadline: Optional[float] = None,
+        inflight_kind: Optional[str] = None,
+        inflight_source: Optional[str] = None,
     ) -> Any:
         """Chạy thao tác DB trên thread riêng, tôn trọng deadline và giữ quyền sở hữu kết nối nếu quá hạn."""
         if deadline is not None and time.monotonic() >= deadline:
             raise asyncio.TimeoutError("Shutdown deadline exceeded before DB call")
         self._inflight_batch = batch_for_tracking
+        self._inflight_kind = inflight_kind
+        self._inflight_source = inflight_source
         fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
         self._inflight_future = fut
         try:
@@ -951,12 +1202,45 @@ class BatchInsertWorker:
             if fut.done():
                 self._inflight_future = None
                 self._inflight_batch = None
+                self._inflight_kind = None
+                self._inflight_source = None
+
+    def _apply_isolation_result(
+        self,
+        persisted_list: List[BatchPersistResult],
+        confirmed_failed: List[StorageV2BatchItem],
+        memory_quarantined: List[StorageV2BatchItem],
+    ) -> set[UUID]:
+        """Áp dụng kết quả cô lập lỗi dữ liệu cố định vào metrics và vùng cách ly."""
+        resolved_ids: set[UUID] = set()
+        for res in persisted_list:
+            self._apply_committed_result(res)
+            for _eid, _rec, raw_id in res.persisted_locators:
+                resolved_ids.add(raw_id)
+            for raw_id in res.failed_raw_ids:
+                resolved_ids.add(raw_id)
+        if confirmed_failed:
+            self._record_dead_letter(confirmed_failed)
+            self.metrics.batches_failed_total += 1
+            self.metrics.failed_events_total += len(confirmed_failed)
+            for it in confirmed_failed:
+                resolved_ids.add(it.raw_id)
+        if memory_quarantined:
+            self._record_unpersisted_dead_letters(memory_quarantined)
+            for it in memory_quarantined:
+                resolved_ids.add(it.raw_id)
+        if self._quarantine_overflow_pending:
+            self.metrics.ram_quarantine_full = True
+            self.last_error = "RAM quarantine buffer is full; waiting for recovery or drain"
+            self._quarantine_overflow_pending = False
+        return resolved_ids
 
     async def _persist_with_retry(
         self,
         batch: List[StorageV2BatchItem],
         *,
         deadline: Optional[float] = None,
+        inflight_source: Optional[str] = None,
     ) -> Tuple[bool, set[UUID]]:
         """Ghi một lô với cơ chế retry và đối soát ID.
 
@@ -975,6 +1259,8 @@ class BatchInsertWorker:
                         batch,
                         batch_for_tracking=batch,
                         deadline=deadline,
+                        inflight_kind="persist_batch",
+                        inflight_source=inflight_source,
                     )
                     self._apply_committed_result(result)
                     self.last_error = None
@@ -997,28 +1283,12 @@ class BatchInsertWorker:
                                 exc,
                                 batch_for_tracking=batch,
                                 deadline=deadline,
+                                inflight_kind="isolate_permanent_errors",
+                                inflight_source=inflight_source,
                             )
-                            resolved_ids: set[UUID] = set()
-                            for res in persisted_list:
-                                self._apply_committed_result(res)
-                                for _eid, _rec, raw_id in res.persisted_locators:
-                                    resolved_ids.add(raw_id)
-                                for raw_id in res.failed_raw_ids:
-                                    resolved_ids.add(raw_id)
-                            if confirmed_failed:
-                                self._record_dead_letter(confirmed_failed)
-                                self.metrics.batches_failed_total += 1
-                                self.metrics.failed_events_total += len(confirmed_failed)
-                                for it in confirmed_failed:
-                                    resolved_ids.add(it.raw_id)
-                            if memory_quarantined:
-                                self._record_unpersisted_dead_letters(memory_quarantined)
-                                for it in memory_quarantined:
-                                    resolved_ids.add(it.raw_id)
-                            if self._quarantine_overflow_pending:
-                                self.metrics.ram_quarantine_full = True
-                                self.last_error = "RAM quarantine buffer is full; waiting for recovery or drain"
-                                self._quarantine_overflow_pending = False
+                            resolved_ids = self._apply_isolation_result(
+                                persisted_list, confirmed_failed, memory_quarantined
+                            )
                             return False, resolved_ids
                         except asyncio.TimeoutError:
                             self.last_error = "Shutdown deadline exceeded during error isolation"
