@@ -1,9 +1,11 @@
 """Rule configuration reads; DB enabled state is not a worker acknowledgment."""
 
+import asyncio
+from contextlib import asynccontextmanager
 import os
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.schemas.rule_read import RulePage, RuleRevision, RuleSummary, decode_cursor, encode_cursor
 from app.store.rule_read import RuleReadStore, RuleStoreUnavailable
@@ -15,11 +17,24 @@ def unavailable():
     return HTTPException(503, detail={"code": "RULE_STORE_UNAVAILABLE"})
 
 
-def rule_store():
+@asynccontextmanager
+async def rule_read_lifespan(application):
     dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
-    if not dsn:
+    store = RuleReadStore(dsn) if dsn and dsn.strip() else None
+    application.state.rule_read_store = store
+    try:
+        yield
+    finally:
+        application.state.rule_read_store = None
+        if store is not None:
+            await asyncio.to_thread(store.close)
+
+
+def rule_store(request: Request):
+    store = getattr(request.app.state, "rule_read_store", None)
+    if store is None:
         raise unavailable()
-    return RuleReadStore(dsn)
+    return store
 
 
 Store = Annotated[RuleReadStore, Depends(rule_store)]

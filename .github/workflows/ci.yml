@@ -156,7 +156,7 @@ jobs:
       - uses: ./.github/actions/setup-python-ci
       - name: Run rule reload, receipt, restart and owner tests against PostgreSQL
         run: |
-          python -m pytest tests/test_n42_38_reload.py tests/test_revision_owner.py tests/test_postgres_correlation_integration.py tests/test_worker_retry.py tests/test_worker_restart.py -q --junitxml=reports/rule-db.xml
+          python -m pytest tests/test_n42_38_reload.py tests/test_rule_read_pool.py tests/test_revision_owner.py tests/test_postgres_correlation_integration.py tests/test_worker_retry.py tests/test_worker_restart.py -q --junitxml=reports/rule-db.xml
           python - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse("reports/rule-db.xml").getroot()
