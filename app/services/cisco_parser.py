@@ -59,9 +59,21 @@ SEVERITY_NUMBER_TO_NORMALIZED: dict[int, NormalizedSeverityType] = {
 # Regex kiểm tra PRI hợp lệ (0 hoặc 1-191, không leading zero)
 RE_PRI_PREFIX = re.compile(r"^<(?P<pri_str>[^>]*)>(?P<rest>.*)$", re.DOTALL)
 RE_VALID_PRI = re.compile(r"^(?:0|[1-9]\d{0,2})$")
+RE_CISCO_SEQ_PREFIX = re.compile(r"^\d+:\s*(?P<rest>.*)$", re.DOTALL)
 
 # Regex nhận diện định dạng ngoài phạm vi Cisco (ví dụ Fortinet KV hoặc chữ ký Juniper Junos)
 RE_FORTINET_KV = re.compile(r"^date=\d{4}-\d{2}-\d{2}\s+time=\d{2}:\d{2}:\d{2}\b")
+RE_JUNIPER_PROC_MARKER = re.compile(
+    r"\b(?:mib2d|rpd|chassisd|dcd|l2ald|ppmd|mgd)\[\d+\]:",
+    re.IGNORECASE,
+)
+RE_JUNIPER_STRUCTURED_MARKER = re.compile(
+    r"(?:\b(?:mib2d|rpd|chassisd|dcd|l2ald|ppmd|mgd)\[\d+\]:"
+    r"|\bSNMP_TRAP_LINK_(?:DOWN|UP)\b"
+    r"|\bif(?:Admin|Oper)Status\s+(?:up|down|testing|unknown|dormant|notPresent|lowerLayerDown)(?:\(\d+\))?\b"
+    r"|\bifName\s+[A-Za-z]{2,4}-\d+/\d+)",
+    re.IGNORECASE,
+)
 RE_JUNIPER_MARKER = re.compile(
     r"(?:\b(?:mib2d|rpd|chassisd|dcd|l2ald|ppmd|mgd)\[\d+\]:"
     r"|\bifAdminStatus\b|\bifOperStatus\b|\bSNMP_TRAP_LINK_(?:DOWN|UP)\b|\bBGP_PEER_DOWN\b)",
@@ -71,9 +83,14 @@ NON_CISCO_SYSLOG_FACILITIES = frozenset(
     {"DAEMON", "KERN", "USER", "AUTH", "AUTHPRIV", "CRON", "LPR", "MAIL", "NEWS", "UUCP"}
 )
 
+_IPV6_HOST_PATTERN = (
+    r"\[?(?:(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}" r"|(?:[0-9A-Fa-f]{0,4}:){2,6}\d{1,3}(?:\.\d{1,3}){3})\]?"
+)
+_HOST_PATTERN = rf"(?:[A-Za-z0-9_.-]+|{_IPV6_HOST_PATTERN})"
+
 # Regex Cisco IOS XR header: [hostname] <LC|RP|SP|RSP|DRP>/r/s/CPUx:<timestamp> <rest>
 RE_IOS_XR_CARD = re.compile(
-    r"^(?:(?P<host>[A-Za-z0-9_.-]+)\s+)?"
+    rf"^(?:(?P<host>{_HOST_PATTERN})\s+)?"
     r"(?P<card>(?:LC|RP|SP|RSP|DRP)/\d+/[A-Za-z0-9]+/CPU\d+):"
     r"(?P<after_card>.*)$",
     re.DOTALL,
@@ -81,18 +98,18 @@ RE_IOS_XR_CARD = re.compile(
 
 # Regex Cisco IOS XR process tag trước phần thân %FACILITY-N-MNEMONIC
 RE_IOS_XR_PROC = re.compile(
-    r"^(?:(?P<host>[A-Za-z0-9_.-]+)\s+)?" r"(?P<proc>[A-Za-z0-9_.-]+)(?:\[(?P<pid>\d+)\])?:\s*(?P<body>%.*)$",
+    rf"^(?:(?P<host>{_HOST_PATTERN})\s+)?" r"(?P<proc>[A-Za-z0-9_.-]+)(?:\[(?P<pid>\d+)\])?\s*:\s*(?P<body>%.*)$",
     re.DOTALL,
 )
 
-# Regex thời gian dạng Syslog (hỗ trợ thiếu năm, có năm, mili giây, offset +07 / +07:00 / UTC / Z)
+# Regex thời gian dạng Syslog (hỗ trợ */., thiếu/có năm, tối đa 9 số thập phân giây, offset +07/+07:00/UTC/Z)
 RE_SYSLOG_TS = re.compile(
-    r"^(?P<month>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
+    r"^[*.]?(?P<month>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
     r"(?:(?P<year>\d{4})\s+)?"
     r"(?P<hour>\d{2}):(?P<min>\d{2}):(?P<sec>\d{2})"
-    r"(?:\.(?P<frac>\d{1,6}))?"
+    r"(?:\.(?P<frac>\d{1,9}))?"
     r"(?:\s+(?P<tz>[+-]\d{2}(?::?\d{2})?|UTC|GMT|Z))?"
-    r"(?:\s*:)?\s*(?P<rest>.*)$",
+    r"(?:\s*:(?=\s))?\s*(?P<rest>.*)$",
     re.DOTALL,
 )
 
@@ -100,34 +117,36 @@ RE_SYSLOG_TS = re.compile(
 RE_ISO_TS = re.compile(
     r"^(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T"
     r"(?P<hour>\d{2}):(?P<min>\d{2}):(?P<sec>\d{2})"
-    r"(?:\.(?P<frac>\d{1,6}))?"
+    r"(?:\.(?P<frac>\d{1,9}))?"
     r"(?P<tz>Z|[+-]\d{2}(?::?\d{2})?)?"
-    r"\s+(?P<rest>.*)$",
+    r"(?:\s*:(?=\s))?\s+(?P<rest>.*)$",
     re.DOTALL,
 )
 
 # Regex tách hostname (tùy chọn) + thông báo %FACILITY-N-MNEMONIC cho Cisco IOS/Nexus
 RE_IOS_HOST_AND_MSG = re.compile(
-    r"^(?:(?P<host>[A-Za-z0-9_.-]+)\s+)?(?P<body>%.*)$",
+    rf"^(?:(?P<host>{_HOST_PATTERN})\s+)?(?P<body>%.*)$",
     re.DOTALL,
 )
 
 # Regex thông báo chuẩn Cisco: %FACILITY-N-MNEMONIC : message
 RE_CISCO_BODY = re.compile(
-    r"^%(?P<mnemonic>(?P<fac>[A-Za-z0-9_-]+)-(?P<vsev>[0-7])-(?P<code>[A-Za-z0-9_-]+))\s*:\s?(?P<msg>.*)$",
+    r"^%(?P<mnemonic>(?P<fac>[A-Za-z0-9_-]+)-(?P<vsev>[0-7])-(?P<code>[A-Za-z0-9_-]+))\s*:\s*(?P<msg>.*)$",
     re.DOTALL,
 )
 
-# Regex bóc cổng & trạng thái chuẩn IOS / IOS XR (LINK-3-UPDOWN, LINEPROTO-5-UPDOWN, PKT_INFRA-LINK-3-UPDOWN)
+_IFACE_PATTERN = r"[A-Za-z](?:[A-Za-z0-9./_-]|:[A-Za-z0-9./_-])*"
+
+# Regex bóc cổng & trạng thái chuẩn IOS / IOS XR (LINK-3-UPDOWN, LINK-5-CHANGED, LINEPROTO-5-UPDOWN)
 RE_PORT_CHANGED_STATE = re.compile(
-    r"^(?:Line protocol on )?Interface\s+(?P<iface>[A-Za-z][A-Za-z0-9./_-]*)\s*,\s*"
-    r"changed state to\s+(?P<state>administratively down|down|up)\b",
+    rf"^(?:Line\s+protocol\s+on\s+)?Interface\s+(?P<iface>{_IFACE_PATTERN})\s*,?\s*"
+    r"changed\s+state\s+to\s+(?P<state>administratively\s+down|down|up)\b",
     re.IGNORECASE,
 )
 
-# Regex bóc cổng & trạng thái Nexus NX-OS (%ETHPORT-5-IF_UP / %ETHPORT-5-IF_DOWN_*)
+# Regex bóc cổng & trạng thái Nexus NX-OS (%ETHPORT-5-IF_UP / %ETHPORT-5-IF_ADMIN_UP / %ETHPORT-5-IF_DOWN_*)
 RE_NEXUS_ETHPORT = re.compile(
-    r"^Interface\s+(?P<iface>[A-Za-z][A-Za-z0-9./_-]*)\s+is\s+(?P<state>down|up)\b",
+    rf"^Interface\s+(?P<iface>{_IFACE_PATTERN})\s+is\s+(?P<state>(?:admin\s+)?(?:down|up))\b",
     re.IGNORECASE,
 )
 
@@ -135,14 +154,14 @@ RE_NEXUS_ETHPORT = re.compile(
 RE_PORT_SHORT = re.compile(
     r"^(?P<iface>(?:GigabitEthernet|TenGigabitEthernet|TenGigE|FastEthernet|Ethernet|"
     r"HundredGigE|FortyGigE|Port-channel|Bundle-Ether|MgmtEth|Loopback|Vlan|"
-    r"Gi|Te|Fa|Eth|Po|BE|Lo|Hu|Fo)[A-Za-z0-9./_-]*)\s+(?P<state>down|up)\b",
+    r"Gi|Te|Fa|Eth|Po|BE|Lo|Hu|Fo)(?:[A-Za-z0-9./_-]|:[A-Za-z0-9./_-])*)\s+(?P<state>down|up)\b",
     re.IGNORECASE,
 )
 
 # Regex bóc cảnh báo xung đột IP Cisco Nexus (%IP-4-DUPADDR)
 RE_IP_DUPADDR = re.compile(
-    r"^Duplicate address\s+(?P<dup_ip>\S+)\s+on\s+(?P<iface>[A-Za-z][A-Za-z0-9./_-]*)\s*,\s*"
-    r"sourced by\s+(?P<mac>[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\b",
+    rf"^Duplicate\s+address\s+(?P<dup_ip>\S+)\s+on\s+(?P<iface>{_IFACE_PATTERN})\s*,\s*"
+    r"sourced\s+by\s+(?P<mac>[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\b",
     re.IGNORECASE,
 )
 
@@ -183,7 +202,7 @@ def _parse_tz_token(tz_str: str) -> Optional[timezone]:
 def _frac_to_microseconds(frac: Optional[str]) -> int:
     if not frac:
         return 0
-    return int(frac.ljust(6, "0"))
+    return int(frac[:6].ljust(6, "0"))
 
 
 def _build_utc_datetime(
@@ -267,7 +286,7 @@ def _parse_cisco_timestamp(
     if not sys_match:
         return None
 
-    month_num = MONTH_MAP.get(sys_match.group("month"))
+    month_num = MONTH_MAP.get(sys_match.group("month").title())
     if month_num is None:
         return None
 
@@ -343,8 +362,8 @@ def _make_cisco_fallback(
 
 
 def _normalize_port_state(raw_state: str) -> PortStateType:
-    lowered = raw_state.strip().lower()
-    if lowered == "up":
+    tokens = raw_state.strip().lower().split()
+    if tokens and tokens[-1] == "up":
         return "UP"
     return "DOWN"
 
@@ -355,10 +374,23 @@ def _extract_cisco_details(
     msg: str,
 ) -> tuple[str, Optional[str], Optional[PortStateType], Optional[str], Optional[str], str, Optional[str]]:
     """Trích xuất thông tin nghiệp vụ (category, interface, state, dup_ip, mac, parse_status, parse_error)."""
-    # 1. Nhóm cảnh báo trạng thái cổng
-    is_port_event = code == "UPDOWN" or code == "IF_UP" or code.startswith("IF_DOWN")
+    clean_msg = msg.lstrip()
+    # 1. Nhóm cảnh báo trạng thái cổng (UPDOWN, Nexus IF_UP/IF_DOWN/IF_ADMIN_*, và LINK-5-CHANGED)
+    fac_upper = fac.upper()
+    is_link_changed = code == "CHANGED" and (fac_upper == "LINK" or fac_upper.endswith("-LINK"))
+    is_port_event = (
+        code == "UPDOWN"
+        or code in ("IF_UP", "IF_ADMIN_UP")
+        or code.startswith("IF_DOWN")
+        or code.startswith("IF_ADMIN_DOWN")
+        or is_link_changed
+    )
     if is_port_event:
-        m = RE_PORT_CHANGED_STATE.match(msg) or RE_NEXUS_ETHPORT.match(msg) or RE_PORT_SHORT.match(msg)
+        m = (
+            RE_PORT_CHANGED_STATE.match(clean_msg)
+            or RE_NEXUS_ETHPORT.match(clean_msg)
+            or RE_PORT_SHORT.match(clean_msg)
+        )
         if m:
             iface = m.group("iface").strip()
             state = _normalize_port_state(m.group("state"))
@@ -368,7 +400,7 @@ def _extract_cisco_details(
 
     # 2. Nhóm cảnh báo xung đột IP (%IP-4-DUPADDR)
     if fac == "IP" and code == "DUPADDR":
-        m_dup = RE_IP_DUPADDR.match(msg)
+        m_dup = RE_IP_DUPADDR.match(clean_msg)
         if m_dup:
             dup_ip_str = m_dup.group("dup_ip").strip()
             iface = m_dup.group("iface").strip()
@@ -480,7 +512,7 @@ def _parse_ios_xr(
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
 
     fac = body_match.group("fac")
-    if fac.upper() in NON_CISCO_SYSLOG_FACILITIES or RE_JUNIPER_MARKER.search(body):
+    if fac.upper() in NON_CISCO_SYSLOG_FACILITIES or RE_JUNIPER_STRUCTURED_MARKER.search(after_pri):
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
     vsev = int(body_match.group("vsev"))
     code = body_match.group("code")
@@ -550,7 +582,7 @@ def _parse_ios_nexus(
 
     hostname = host_and_msg.group("host") or source_ip
     fac = body_match.group("fac")
-    if fac.upper() in NON_CISCO_SYSLOG_FACILITIES or RE_JUNIPER_MARKER.search(body):
+    if fac.upper() in NON_CISCO_SYSLOG_FACILITIES or RE_JUNIPER_STRUCTURED_MARKER.search(after_pri):
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
     vsev = int(body_match.group("vsev"))
     code = body_match.group("code")
@@ -575,6 +607,70 @@ def _parse_ios_nexus(
         code=code,
         msg=msg,
     )
+
+
+def _strip_trailing_newline_and_validate_chars(raw: str) -> Optional[str]:
+    """Loại bỏ CR/LF kết thúc gói và từ chối ký tự điều khiển bên trong."""
+    if raw.endswith("\r\n"):
+        work_raw = raw[:-2]
+    elif raw.endswith("\n"):
+        work_raw = raw[:-1]
+    else:
+        work_raw = raw
+
+    if not work_raw or "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
+        return None
+    if any(ord(ch) < 32 for ch in work_raw):
+        return None
+    return work_raw
+
+
+def _is_valid_ip_token(token: str) -> bool:
+    """Kiểm tra token đầu dòng có phải IPv4/IPv6 hợp lệ để tránh tách nhầm thành sequence number."""
+    candidate = token.strip()
+    if candidate.startswith("[") and candidate.endswith("]") and len(candidate) > 2:
+        candidate = candidate[1:-1]
+    try:
+        ipaddress.ip_address(candidate)
+        return True
+    except ValueError:
+        return False
+
+
+def _strip_sequence_if_not_ip(text: str) -> tuple[bool, str]:
+    """Tách tiền tố số thứ tự `<seq>:` nếu token đầu tiên không phải địa chỉ IP."""
+    if not text:
+        return False, text
+    first_token = text.split(None, 1)[0]
+    if _is_valid_ip_token(first_token):
+        return False, text
+    seq_match = RE_CISCO_SEQ_PREFIX.match(text)
+    if not seq_match:
+        return False, text
+    return True, seq_match.group("rest").lstrip()
+
+
+def _extract_pri_and_sequence(work_raw: str) -> Optional[tuple[bool, Optional[int], Optional[int], str]]:
+    """Tách <PRI> hợp lệ và số thứ tự bản tin (nếu có); trả None khi PRI sai."""
+    if not work_raw.startswith("<"):
+        matched_seq, candidate_after_seq = _strip_sequence_if_not_ip(work_raw)
+        if matched_seq and RE_IOS_XR_CARD.match(candidate_after_seq):
+            return False, None, None, candidate_after_seq
+        return False, None, None, work_raw
+
+    pri_match = RE_PRI_PREFIX.match(work_raw)
+    if not pri_match:
+        return None
+    pri_str = pri_match.group("pri_str")
+    if not RE_VALID_PRI.match(pri_str):
+        return None
+    pri_val = int(pri_str)
+    if pri_val > 191:
+        return None
+
+    after_pri = pri_match.group("rest")
+    _, after_pri = _strip_sequence_if_not_ip(after_pri)
+    return True, pri_val // 8, pri_val % 8, after_pri
 
 
 def parse_cisco_syslog(
@@ -621,42 +717,17 @@ def parse_cisco_syslog(
     if len(raw.encode("utf-8")) > MAX_CISCO_PAYLOAD_BYTES:
         return _make_cisco_fallback(raw, source_ip, received_at, "payload_too_large")
 
-    if raw.endswith("\r\n"):
-        work_raw = raw[:-2]
-    elif raw.endswith("\n"):
-        work_raw = raw[:-1]
-    else:
-        work_raw = raw
-
-    if "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
+    work_raw = _strip_trailing_newline_and_validate_chars(raw)
+    if work_raw is None:
         return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
-
-    for ch in work_raw:
-        if ord(ch) < 32:
-            return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
 
     if RE_FORTINET_KV.match(work_raw):
         return _make_cisco_fallback(raw, source_ip, received_at, "unsupported_format")
 
-    facility: Optional[int] = None
-    pri_severity: Optional[int] = None
-    has_pri = False
-    after_pri = work_raw
-
-    if work_raw.startswith("<"):
-        pri_match = RE_PRI_PREFIX.match(work_raw)
-        if not pri_match:
-            return _make_cisco_fallback(raw, source_ip, received_at, "invalid_pri")
-        pri_str = pri_match.group("pri_str")
-        if not RE_VALID_PRI.match(pri_str):
-            return _make_cisco_fallback(raw, source_ip, received_at, "invalid_pri")
-        pri_val = int(pri_str)
-        if pri_val > 191:
-            return _make_cisco_fallback(raw, source_ip, received_at, "invalid_pri")
-        facility = pri_val // 8
-        pri_severity = pri_val % 8
-        has_pri = True
-        after_pri = pri_match.group("rest")
+    pri_info = _extract_pri_and_sequence(work_raw)
+    if pri_info is None:
+        return _make_cisco_fallback(raw, source_ip, received_at, "invalid_pri")
+    has_pri, facility, pri_severity, after_pri = pri_info
 
     # Nhánh 1 (ưu tiên): Cisco IOS XR
     xr_result = _parse_ios_xr(
@@ -705,29 +776,16 @@ class CiscoNormalizer:
         except UnicodeDecodeError:
             return False
 
-        if text.endswith("\r\n"):
-            work_raw = text[:-2]
-        elif text.endswith("\n"):
-            work_raw = text[:-1]
-        else:
-            work_raw = text
-
-        if not work_raw or "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
+        work_raw = _strip_trailing_newline_and_validate_chars(text)
+        if work_raw is None:
             return False
-        if any(ord(ch) < 32 for ch in work_raw):
-            return False
-        if RE_FORTINET_KV.match(work_raw) or RE_JUNIPER_MARKER.search(work_raw):
+        if RE_FORTINET_KV.match(work_raw) or RE_JUNIPER_STRUCTURED_MARKER.search(work_raw):
             return False
 
-        after_pri = work_raw
-        if work_raw.startswith("<"):
-            pri_match = RE_PRI_PREFIX.match(work_raw)
-            if not pri_match:
-                return False
-            pri_str = pri_match.group("pri_str")
-            if not RE_VALID_PRI.match(pri_str) or int(pri_str) > 191:
-                return False
-            after_pri = pri_match.group("rest")
+        pri_info = _extract_pri_and_sequence(work_raw)
+        if pri_info is None:
+            return False
+        after_pri = pri_info[3]
 
         # Nhánh 1: Cisco IOS XR (phải khớp card location + timestamp hợp lệ + chữ ký %FACILITY-N-MNEMONIC)
         xr_match = RE_IOS_XR_CARD.match(after_pri)

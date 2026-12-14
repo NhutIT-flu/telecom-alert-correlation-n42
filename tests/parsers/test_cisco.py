@@ -20,6 +20,7 @@ import pytest
 
 from app.models.alert_event import AlertEvent, CiscoAlertEvent
 from app.models.raw_event import RawEvent
+from app.receiver.consumer import normalize_raw_event
 from app.services.cisco_parser import CiscoNormalizer, parse_cisco_syslog
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -439,6 +440,10 @@ def test_normalizer_utc_overflow_and_error_to_valid_ios_xr_isolation():
             b"<133>Nov 06 15:25:00 mx960-pe-01 rpd[1234]: BGP_PEER_DOWN: "
             b"peer 10.10.0.2 (AS 65002) state changed from Established to Idle"
         ),
+        # Juniper cấu hình local/custom facility (thiếu %DAEMON- và proc[pid]:)
+        b"<132>Nov 4 23:55:38 MX2010 %LOCAL7-4-LINK_DOWN: ifAdminStatus down",
+        b"<132>Nov 4 23:55:38 MX2010 %CUSTOM-4-PORT_DOWN: ifName ge-0/0/0 ifOperStatus down",
+        b"<132>Nov 4 23:55:38 MX2010 %CUSTOM-4-PORT_DOWN: ifName gr-0/0/0 ifOperStatus lowerLayerDown",
         # Huawei / Fortinet / Linux
         b"<131>Nov 06 15:22:00 ne40e-bras-01 %%01DEVM/2/POWER_SUPPLY_FAILED: Power supply module 2 failed",
         b'date=2026-11-06 time=15:20:00 devname="fg-01" action="deny"',
@@ -572,3 +577,443 @@ def test_cisco_labeled_corpus_all_fields_match(fixture_file: str):
             assert ev.duplicate_ip == exp["duplicate_ip"], item["case_id"]
         if "mac_address" in exp:
             assert ev.mac_address == exp["mac_address"], item["case_id"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Mẫu XRv PNETLab có số thứ tự sau PRI, LINK-5-CHANGED và hồi quy N42-32
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    (
+        "sample_id",
+        "raw",
+        "expected_mnemonic",
+        "expected_state",
+        "expected_facility",
+        "expected_severity",
+        "expected_norm_sev",
+        "expected_event_ts",
+    ),
+    [
+        (
+            "CXR-LAB-DOWN-01",
+            (
+                "<189>35: n42-11-xrv RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+                "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, "
+                "changed state to Administratively Down \n"
+            ),
+            "PKT_INFRA-LINK-5-CHANGED",
+            "DOWN",
+            23,
+            5,
+            "INFO",
+            datetime(2026, 12, 13, 20, 59, 37, 519000, tzinfo=timezone.utc),
+        ),
+        (
+            "CXR-LAB-UP-01",
+            (
+                "<187>40: n42-11-xrv RP/0/0/CPU0:Dec 14 04:01:42.900 : ifmgr[228]: "
+                "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Down \n"
+            ),
+            "PKT_INFRA-LINK-3-UPDOWN",
+            "DOWN",
+            23,
+            3,
+            "MAJOR",
+            datetime(2026, 12, 13, 21, 1, 42, 900000, tzinfo=timezone.utc),
+        ),
+        (
+            "CXR-LAB-UP-02",
+            (
+                "<189>41: n42-11-xrv RP/0/0/CPU0:Dec 14 04:01:42.900 : ifmgr[228]: "
+                "%PKT_INFRA-LINEPROTO-5-UPDOWN : Line protocol on Interface GigabitEthernet0/0/0/0, "
+                "changed state to Down \n"
+            ),
+            "PKT_INFRA-LINEPROTO-5-UPDOWN",
+            "DOWN",
+            23,
+            5,
+            "INFO",
+            datetime(2026, 12, 13, 21, 1, 42, 900000, tzinfo=timezone.utc),
+        ),
+        (
+            "CXR-LAB-UP-03",
+            (
+                "<187>42: n42-11-xrv RP/0/0/CPU0:Dec 14 04:01:42.930 : ifmgr[228]: "
+                "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Up \n"
+            ),
+            "PKT_INFRA-LINK-3-UPDOWN",
+            "UP",
+            23,
+            3,
+            "MAJOR",
+            datetime(2026, 12, 13, 21, 1, 42, 930000, tzinfo=timezone.utc),
+        ),
+        (
+            "CXR-LAB-UP-04",
+            (
+                "<189>43: n42-11-xrv RP/0/0/CPU0:Dec 14 04:01:42.930 : ifmgr[228]: "
+                "%PKT_INFRA-LINEPROTO-5-UPDOWN : Line protocol on Interface GigabitEthernet0/0/0/0, "
+                "changed state to Up \n"
+            ),
+            "PKT_INFRA-LINEPROTO-5-UPDOWN",
+            "UP",
+            23,
+            5,
+            "INFO",
+            datetime(2026, 12, 13, 21, 1, 42, 930000, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_xrv_pnetlab_sequence_and_link_changed_samples(
+    sample_id: str,
+    raw: str,
+    expected_mnemonic: str,
+    expected_state: str,
+    expected_facility: int,
+    expected_severity: int,
+    expected_norm_sev: str,
+    expected_event_ts: datetime,
+):
+    received = datetime(2026, 12, 14, 4, 5, 2, tzinfo=timezone.utc)
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    raw_ev = RawEvent(
+        payload=raw.encode("utf-8"),
+        source_ip="192.168.79.130",
+        received_at=received,
+        channel="udp",
+    )
+
+    assert normalizer.can_parse(raw_ev) is True, sample_id
+    ev = normalize_raw_event(raw_ev, source_timezone=TZ_PLUS_7)
+    assert isinstance(ev, CiscoAlertEvent), sample_id
+    assert ev.parse_status == "parsed", sample_id
+    assert ev.parse_error is None, sample_id
+    assert ev.vendor == "cisco", sample_id
+    assert ev.hostname == "n42-11-xrv", sample_id
+    assert ev.card_location == "RP/0/0/CPU0", sample_id
+    assert ev.program == "ifmgr", sample_id
+    assert ev.mnemonic == expected_mnemonic, sample_id
+    assert ev.category == "link_status", sample_id
+    assert ev.interface == "GigabitEthernet0/0/0/0", sample_id
+    assert ev.state == expected_state, sample_id
+    assert ev.facility == expected_facility, sample_id
+    assert ev.severity == expected_severity, sample_id
+    assert ev.vendor_severity == expected_severity, sample_id
+    assert ev.normalized_severity == expected_norm_sev, sample_id
+    assert ev.severity_conflict is False, sample_id
+    assert ev.severity_source == "PRI", sample_id
+    assert ev.timestamp_inferred is True, sample_id
+    assert ev.timestamp_origin == "INFERRED", sample_id
+    assert ev.event_timestamp == expected_event_ts, sample_id
+    assert ev.raw_payload == raw, sample_id
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_state", "expected_event_ts"),
+    [
+        (
+            "<187>3: qa-xr-01 RP/0/0/CPU0:Nov 16 00:00:00.400 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Up",
+            "UP",
+            datetime(2026, 11, 15, 17, 0, 0, 400000, tzinfo=timezone.utc),
+        ),
+        (
+            "<187>5: qa-xr-01 RP/0/0/CPU0:Nov 16 00:00:00.800 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Down",
+            "DOWN",
+            datetime(2026, 11, 15, 17, 0, 0, 800000, tzinfo=timezone.utc),
+        ),
+        (
+            "<187>6: qa-xr-01 RP/0/0/CPU0:Nov 16 00:00:01.000 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Up",
+            "UP",
+            datetime(2026, 11, 15, 17, 0, 1, 0, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_n42_32_regression_samples_with_sequence_after_pri(
+    raw: str,
+    expected_state: str,
+    expected_event_ts: datetime,
+):
+    received = datetime(2026, 12, 8, 8, 49, 26, tzinfo=timezone.utc)
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    raw_ev = RawEvent(payload=raw.encode("utf-8"), source_ip="127.0.0.1", received_at=received, channel="udp")
+
+    assert normalizer.can_parse(raw_ev) is True
+    ev = normalize_raw_event(raw_ev, source_timezone=TZ_PLUS_7)
+    assert isinstance(ev, CiscoAlertEvent)
+    assert ev.parse_status == "parsed"
+    assert ev.parse_error is None
+    assert ev.vendor == "cisco"
+    assert ev.hostname == "qa-xr-01"
+    assert ev.card_location == "RP/0/0/CPU0"
+    assert ev.program == "ifmgr"
+    assert ev.mnemonic == "PKT_INFRA-LINK-3-UPDOWN"
+    assert ev.interface == "GigabitEthernet0/0/0/0"
+    assert ev.state == expected_state
+    assert ev.facility == 23
+    assert ev.severity == 3
+    assert ev.vendor_severity == 3
+    assert ev.normalized_severity == "MAJOR"
+    assert ev.event_timestamp == expected_event_ts
+    assert ev.raw_payload == raw
+
+
+def test_sequence_after_pri_edge_cases_and_link_changed_partial():
+    received = datetime(2026, 12, 14, 4, 5, 2, tzinfo=timezone.utc)
+
+    # Có số thứ tự sau PRI nhưng không có hostname -> fallback hostname về source_ip
+    raw_no_host = (
+        "<189>35: RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+        "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, "
+        "changed state to Administratively Down"
+    )
+    ev_no_host = parse_cisco_syslog(raw_no_host, "192.168.79.130", received_at=received, source_timezone=TZ_PLUS_7)
+    assert ev_no_host.parse_status == "parsed"
+    assert ev_no_host.hostname == "192.168.79.130"
+    assert ev_no_host.card_location == "RP/0/0/CPU0"
+    assert ev_no_host.interface == "GigabitEthernet0/0/0/0"
+    assert ev_no_host.state == "DOWN"
+    assert ev_no_host.raw_payload == raw_no_host
+
+    # LINK-5-CHANGED nhưng thiếu interface -> partial / missing_interface_or_state
+    raw_missing_iface = (
+        "<189>36: n42-11-xrv RP/0/0/CPU0:Dec 14 03:59:38.000 : ifmgr[228]: "
+        "%PKT_INFRA-LINK-5-CHANGED : Interface , changed state to Administratively Down"
+    )
+    ev_partial = parse_cisco_syslog(
+        raw_missing_iface,
+        "192.168.79.130",
+        received_at=received,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev_partial.parse_status == "partial"
+    assert ev_partial.parse_error == "missing_interface_or_state"
+    assert ev_partial.interface is None
+    assert ev_partial.state is None
+
+    # Mnemonic -CHANGED không phải nhóm LINK không bị ép thành missing_interface_or_state
+    raw_other_changed = "<189>37: Dec 14 03:59:39 sw-core %SYS-5-CHANGED: Configuration register changed"
+    ev_other = parse_cisco_syslog(
+        raw_other_changed,
+        "192.0.2.20",
+        received_at=received,
+        source_timezone=TZ_PLUS_7,
+    )
+    assert ev_other.parse_status == "parsed"
+    assert ev_other.category == "unknown"
+    assert ev_other.interface is None
+    assert ev_other.state is None
+
+
+# ---------------------------------------------------------------------------
+# 6. Biến thể thực tế & chống định tuyến nhầm (5 nhóm lỗi phá)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_cat", "expected_iface", "expected_state", "expected_dup"),
+    [
+        # Lỗi 1: >= 2 dấu cách sau ':', nhiều khoảng trắng ở Administratively Down, thiếu dấu ','
+        (
+            "<187>Dec 14 10:00:00 sw1 %LINK-3-UPDOWN:  Interface GigabitEthernet0/1, changed state to down",
+            "link_status",
+            "GigabitEthernet0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<188>Dec 14 10:00:00 nx1 %IP-4-DUPADDR:  Duplicate address 10.0.0.5 on Vlan10, "
+            "sourced by aabb.ccdd.eeff",
+            "ip_conflict",
+            "Vlan10",
+            None,
+            "10.0.0.5",
+        ),
+        (
+            "<189>35: n42-11-xrv RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+            "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, changed state to Administratively  Down",
+            "link_status",
+            "GigabitEthernet0/0/0/0",
+            "DOWN",
+            None,
+        ),
+        (
+            "<189>Dec 14 10:00:00 sw1 %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan10 changed state to down",
+            "link_status",
+            "Vlan10",
+            "DOWN",
+            None,
+        ),
+        # Lỗi 2: Message Cisco nhắc từ khóa Juniper không bị đẩy nhầm sang JuniperAlertEvent
+        (
+            "<189>Dec 14 10:00:00 sw1 %SYS-5-CONFIG_I: Configured interface description mentioning ifOperStatus check",
+            "unknown",
+            None,
+            None,
+            None,
+        ),
+        (
+            "<189>Dec 14 10:00:00 rtr1 %BGP-5-ADJCHANGE: neighbor 10.0.0.2 Down BGP_PEER_DOWN notification",
+            "routing",
+            None,
+            None,
+            None,
+        ),
+        # Lỗi 3: Sequence number không có PRI hoặc viết liền không khoảng trắng sau ':'
+        (
+            "35: qa-xr-01 RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+            "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, changed state to Administratively Down",
+            "link_status",
+            "GigabitEthernet0/0/0/0",
+            "DOWN",
+            None,
+        ),
+        (
+            "<189>35:qa-xr-01 RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+            "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, changed state to Up",
+            "link_status",
+            "GigabitEthernet0/0/0/0",
+            "UP",
+            None,
+        ),
+        # Lỗi 4: NTP '*', tháng viết hoa, phần thập phân giây >6 chữ số, space trước ':', cổng breakout ':'
+        (
+            "<189>29: *Dec 14 03:59:37.519: %LINK-5-CHANGED: Interface GigabitEthernet0/1, changed state to down",
+            "link_status",
+            "GigabitEthernet0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<187>DEC 14 10:00:00 sw1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+            "link_status",
+            "GigabitEthernet0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<187>Dec 14 10:00:00.1234567 sw1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+            "link_status",
+            "GigabitEthernet0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<187>3: qa-xr-01 RP/0/0/CPU0:Nov 16 00:00:00.400 : ifmgr[100] : "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Up",
+            "link_status",
+            "GigabitEthernet0/0/0/0",
+            "UP",
+            None,
+        ),
+        (
+            "<187>xr1 RP/0/0/CPU0:Dec 14 10:00:00.100 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface HundredGigE0/0/0/0:0, changed state to Down",
+            "link_status",
+            "HundredGigE0/0/0/0:0",
+            "DOWN",
+            None,
+        ),
+        # Lỗi 5: Nexus %ETHPORT-5-IF_ADMIN_UP
+        (
+            "<189>Dec 14 10:00:00 nx1 %ETHPORT-5-IF_ADMIN_UP: Interface Ethernet1/1 is admin up",
+            "link_status",
+            "Ethernet1/1",
+            "UP",
+            None,
+        ),
+        # Ca biên bổ sung: NTP marker '.' và hostname IPv6
+        (
+            "<189>29: .Dec 14 03:59:37.519: %LINK-5-CHANGED: Interface GigabitEthernet0/1, changed state to down",
+            "link_status",
+            "GigabitEthernet0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<187>Dec 14 10:00:00 2001:db8::1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+            "link_status",
+            "GigabitEthernet0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<187>2001:db8::1 RP/0/0/CPU0:Dec 14 10:00:00.100 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface Gi0/0/0/0, changed state to Up",
+            "link_status",
+            "Gi0/0/0/0",
+            "UP",
+            None,
+        ),
+        (
+            "2001:db8::1 RP/0/0/CPU0:Dec 14 10:00:00.100 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface Gi0/0/0/0, changed state to Up",
+            "link_status",
+            "Gi0/0/0/0",
+            "UP",
+            None,
+        ),
+        (
+            "<187>2001::1 RP/0/0/CPU0:Dec 14 10:00:00.100 : ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface Gi0/0/0/0, changed state to Up",
+            "link_status",
+            "Gi0/0/0/0",
+            "UP",
+            None,
+        ),
+        (
+            "<187>Dec 14 10:00:00 ::ffff:192.0.2.1 %LINK-3-UPDOWN: Interface Gi0/1, changed state to down",
+            "link_status",
+            "Gi0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "<187>2026-12-14T10:00:00Z: sw1 %LINK-3-UPDOWN: Interface Gi0/1, changed state to down",
+            "link_status",
+            "Gi0/1",
+            "DOWN",
+            None,
+        ),
+        (
+            "RP/0/0/CPU0:2026-12-14T10:00:00+07:00: ifmgr[100]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface Gi0/0/0/0, changed state to Up",
+            "link_status",
+            "Gi0/0/0/0",
+            "UP",
+            None,
+        ),
+    ],
+)
+def test_adversarial_cisco_variants_and_routing_isolation(
+    raw: str,
+    expected_cat: str,
+    expected_iface: str | None,
+    expected_state: str | None,
+    expected_dup: str | None,
+):
+    received = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    raw_ev = RawEvent(payload=raw.encode("utf-8"), source_ip="192.0.2.10", received_at=received, channel="udp")
+
+    assert normalizer.can_parse(raw_ev) is True
+    ev = normalize_raw_event(raw_ev, source_timezone=TZ_PLUS_7)
+    assert isinstance(ev, CiscoAlertEvent)
+    assert ev.parse_status == "parsed"
+    assert ev.parse_error is None
+    assert ev.vendor == "cisco"
+    assert ev.category == expected_cat
+    assert ev.interface == expected_iface
+    assert ev.state == expected_state
+    assert ev.duplicate_ip == expected_dup
+    assert ev.raw_payload == raw
+    if "2001:db8::1" in raw:
+        assert ev.hostname == "2001:db8::1"
+    elif "2001::1" in raw:
+        assert ev.hostname == "2001::1"
+    elif "::ffff:192.0.2.1" in raw:
+        assert ev.hostname == "::ffff:192.0.2.1"
