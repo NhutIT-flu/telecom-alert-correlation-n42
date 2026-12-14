@@ -313,15 +313,44 @@ def evaluate_bgp_event(transaction, candidate, group, event, decision, clock_ver
 
 
 def run_bgp_deadlines(store, cursor, decision, *, limit=100, touched=None):
+    snapshot = store._registry_snapshot
+    if snapshot is None:
+        return 0
     cursor.execute(
         """SELECT r.id,r.rule_key,r.version,r.handler_revision,r.definition,r.activated_at,
-            r.alert_severity,s.group_values,s.state_schema_version,s.state_payload,s.checkpoint_version,r.enabled,
+            r.alert_severity,s.group_values,s.state_schema_version,s.state_payload,s.checkpoint_version,
             EXISTS(SELECT 1 FROM alerts a WHERE a.rule_key=r.rule_key AND a.rule_version=r.version
               AND a.group_values=s.group_values AND a.correlation_scope=s.correlation_scope
               AND a.workflow_status<>'closed')
         FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
         WHERE r.handler_key='bgp_peer_down' AND s.correlation_scope=%s AND s.next_check_at<=%s
-        ORDER BY s.next_check_at LIMIT %s FOR UPDATE OF s""",
+        AND NOT EXISTS (
+          SELECT 1 FROM events e WHERE e.correlation_scope=s.correlation_scope
+          AND e.correlation_status IN ('pending','failed')
+          AND (e.event_type IN ('bgp_session_observation','bgp_session_diagnostic') OR e.event_type IS NULL)
+          AND (e.event_time<=s.next_check_at OR e.event_time IS NULL)
+          AND (e.device_id IS NULL OR (e.device_id::text=s.group_values->>'device_id' AND (
+            NULLIF(BTRIM(e.attributes->>'routing_instance'),'') IS NULL OR
+            NULLIF(BTRIM(e.attributes->>'peer_ip'),'') IS NULL OR
+            jsonb_typeof(e.attributes->'routing_instance') IS DISTINCT FROM 'string' OR
+            jsonb_typeof(e.attributes->'peer_ip') IS DISTINCT FROM 'string' OR
+            (e.attributes->>'routing_instance'=s.group_values->>'routing_instance'
+             AND e.attributes->>'peer_ip'=s.group_values->>'peer_ip')))))
+        AND NOT EXISTS (
+          SELECT 1 FROM events e CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(e.correlation_details->'guards')='array'
+              THEN e.correlation_details->'guards'
+              ELSE jsonb_build_array(e.correlation_details->'guard') END) g
+          WHERE e.correlation_scope=s.correlation_scope
+          AND (e.event_time IS NULL OR e.event_time<=s.next_check_at)
+          AND g->>'kind'='BLOCKED_FOR_QUIET' AND g->>'released_at' IS NULL
+          AND (g->>'rule_id' IS NULL OR g->>'rule_id'=r.id::text)
+          AND (g->>'scope_kind' IN ('scope','source') OR
+            (g->>'device_id'=s.group_values->>'device_id' AND
+              (g->>'scope_kind'='device' OR
+                (g->>'routing_instance'=s.group_values->>'routing_instance'
+                 AND g->>'peer_ip'=s.group_values->>'peer_ip')))))
+        ORDER BY s.next_check_at,s.rule_id,s.group_values LIMIT %s FOR UPDATE OF s""",
         (store.scope, decision.source_cutoff, limit),
     )
     due = cursor.fetchall()
@@ -338,7 +367,6 @@ def run_bgp_deadlines(store, cursor, decision, *, limit=100, touched=None):
         schema,
         payload,
         generation,
-        enabled,
         owned,
     ) in due:
         from app.services.sliding_window import canonical_rule_version
@@ -351,7 +379,8 @@ def run_bgp_deadlines(store, cursor, decision, *, limit=100, touched=None):
             tuple((name, values[name]) for name in ("device_id", "routing_instance", "peer_ip")),
         )
         state = restore_bgp_checkpoint((schema, payload, generation))
-        if not enabled and not owned:
+        accepted = snapshot.by_id(UUID(str(rule_id)))
+        if not accepted.enabled and not owned:
             cancelled = state.model_copy(
                 update={
                     "phase": "UNCERTAIN",
