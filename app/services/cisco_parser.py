@@ -19,6 +19,7 @@ from app.models.alert_event import (
     NormalizedSeverityType,
     PortStateType,
     SeveritySourceType,
+    TimestampMarkerType,
     TimestampOriginType,
 )
 from app.models.raw_event import RawEvent
@@ -104,7 +105,7 @@ RE_IOS_XR_PROC = re.compile(
 
 # Regex thời gian dạng Syslog (hỗ trợ */., thiếu/có năm, tối đa 9 số thập phân giây, offset +07/+07:00/UTC/Z)
 RE_SYSLOG_TS = re.compile(
-    r"^[*.]?(?P<month>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
+    r"^(?P<clock_marker>[*.])?(?P<month>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
     r"(?:(?P<year>\d{4})\s+)?"
     r"(?P<hour>\d{2}):(?P<min>\d{2}):(?P<sec>\d{2})"
     r"(?:\.(?P<frac>\d{1,9}))?"
@@ -254,8 +255,8 @@ def _parse_cisco_timestamp(
     ts_text: str,
     received_at: datetime,
     source_timezone: tzinfo,
-) -> Optional[tuple[datetime, bool, TimestampOriginType, str]]:
-    """Phân tích timestamp Syslog hoặc ISO-8601; trả (utc_dt, inferred, origin, remaining_text)."""
+) -> Optional[tuple[datetime, bool, TimestampOriginType, Optional[TimestampMarkerType], str]]:
+    """Phân tích timestamp Syslog hoặc ISO-8601; trả (utc_dt, inferred, origin, clock_marker, remaining_text)."""
     iso_match = RE_ISO_TS.match(ts_text)
     if iso_match:
         year = int(iso_match.group("year"))
@@ -280,11 +281,16 @@ def _parse_cisco_timestamp(
         utc_dt = _build_utc_datetime(year, month, day, hour, minute, second, microsecond, tz)
         if utc_dt is None:
             return None
-        return utc_dt, inferred, origin, iso_match.group("rest")
+        return utc_dt, inferred, origin, None, iso_match.group("rest")
 
     sys_match = RE_SYSLOG_TS.match(ts_text)
     if not sys_match:
         return None
+
+    clock_marker_raw = sys_match.group("clock_marker")
+    clock_marker: Optional[TimestampMarkerType] = (
+        clock_marker_raw if clock_marker_raw in ("*", ".") else None  # type: ignore[assignment]
+    )
 
     month_num = MONTH_MAP.get(sys_match.group("month").title())
     if month_num is None:
@@ -312,17 +318,26 @@ def _parse_cisco_timestamp(
         tz_missing = True
 
     if year_str is not None:
-        utc_dt = _build_utc_datetime(int(year_str), month_num, day, hour, minute, second, microsecond, tz)
+        utc_dt: Optional[datetime] = _build_utc_datetime(
+            int(year_str), month_num, day, hour, minute, second, microsecond, tz
+        )
         if utc_dt is None:
             return None
         inferred = tz_missing
         origin = "INFERRED" if inferred else "PARSED"
-        return utc_dt, inferred, origin, sys_match.group("rest")
+    else:
+        utc_dt = _infer_year_timestamp(month_num, day, hour, minute, second, microsecond, tz, received_at)
+        if utc_dt is None:
+            return None
+        inferred = True
+        origin = "INFERRED"
 
-    utc_dt_inferred = _infer_year_timestamp(month_num, day, hour, minute, second, microsecond, tz, received_at)
-    if utc_dt_inferred is None:
-        return None
-    return utc_dt_inferred, True, "INFERRED", sys_match.group("rest")
+    # Theo Cisco IOS, '*' là đồng hồ chưa từng đồng bộ (không đáng tin); '.' là mất NTP tạm thời.
+    if clock_marker == "*":
+        return received_at, True, "RECEIVED_FALLBACK", clock_marker, sys_match.group("rest")
+    if clock_marker == ".":
+        return utc_dt, True, "INFERRED", clock_marker, sys_match.group("rest")
+    return utc_dt, inferred, origin, None, sys_match.group("rest")
 
 
 def _make_cisco_fallback(
@@ -427,6 +442,7 @@ def _build_cisco_event(
     event_timestamp: datetime,
     timestamp_inferred: bool,
     timestamp_origin: TimestampOriginType,
+    timestamp_marker: Optional[TimestampMarkerType],
     hostname: str,
     card_location: Optional[str],
     facility: Optional[int],
@@ -445,6 +461,7 @@ def _build_cisco_event(
         event_timestamp=event_timestamp,
         timestamp_inferred=timestamp_inferred,
         timestamp_origin=timestamp_origin,
+        timestamp_marker=timestamp_marker,
         source_ip=source_ip,
         hostname=hostname,
         card_location=card_location,
@@ -492,7 +509,7 @@ def _parse_ios_xr(
     if ts_res is None:
         return _make_cisco_fallback(raw, source_ip, received_at, "invalid_timestamp")
 
-    event_timestamp, timestamp_inferred, timestamp_origin, after_ts = ts_res
+    event_timestamp, timestamp_inferred, timestamp_origin, timestamp_marker, after_ts = ts_res
 
     proc_match = RE_IOS_XR_PROC.match(after_ts)
     if proc_match:
@@ -530,6 +547,7 @@ def _parse_ios_xr(
         event_timestamp=event_timestamp,
         timestamp_inferred=timestamp_inferred,
         timestamp_origin=timestamp_origin,
+        timestamp_marker=timestamp_marker,
         hostname=hostname,
         card_location=card_location,
         facility=facility,
@@ -561,13 +579,13 @@ def _parse_ios_nexus(
             return _make_cisco_fallback(raw, source_ip, received_at, "missing_pri")
         # Phân biệt tháng sai (malformed_header) với ngày/giờ không tồn tại (invalid_timestamp)
         if re.match(
-            r"^(?:[A-Za-z]{3}\s+\d{1,2}\s+(?:\d{4}\s+)?\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})",
+            r"^(?:[*.]?[A-Za-z]{3}\s+\d{1,2}\s+(?:\d{4}\s+)?\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})",
             after_pri,
         ):
             return _make_cisco_fallback(raw, source_ip, received_at, "invalid_timestamp")
         return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
 
-    event_timestamp, timestamp_inferred, timestamp_origin, after_ts = ts_res
+    event_timestamp, timestamp_inferred, timestamp_origin, timestamp_marker, after_ts = ts_res
 
     host_and_msg = RE_IOS_HOST_AND_MSG.match(after_ts)
     if not host_and_msg:
@@ -596,6 +614,7 @@ def _parse_ios_nexus(
         event_timestamp=event_timestamp,
         timestamp_inferred=timestamp_inferred,
         timestamp_origin=timestamp_origin,
+        timestamp_marker=timestamp_marker,
         hostname=hostname,
         card_location=None,
         facility=facility,
@@ -618,7 +637,7 @@ def _strip_trailing_newline_and_validate_chars(raw: str) -> Optional[str]:
     else:
         work_raw = raw
 
-    if not work_raw or "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
+    if not work_raw or not work_raw.strip() or "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
         return None
     if any(ord(ch) < 32 for ch in work_raw):
         return None
@@ -639,9 +658,10 @@ def _is_valid_ip_token(token: str) -> bool:
 
 def _strip_sequence_if_not_ip(text: str) -> tuple[bool, str]:
     """Tách tiền tố số thứ tự `<seq>:` nếu token đầu tiên không phải địa chỉ IP."""
-    if not text:
+    tokens = text.split(None, 1)
+    if not tokens:
         return False, text
-    first_token = text.split(None, 1)[0]
+    first_token = tokens[0]
     if _is_valid_ip_token(first_token):
         return False, text
     seq_match = RE_CISCO_SEQ_PREFIX.match(text)
@@ -794,7 +814,7 @@ class CiscoNormalizer:
             ts_res = _parse_cisco_timestamp(after_card, raw.received_at, self.source_timezone)
             if ts_res is None:
                 return False
-            after_ts = ts_res[3]
+            after_ts = ts_res[-1]
             proc_match = RE_IOS_XR_PROC.match(after_ts)
             body_source = proc_match.group("body") if proc_match else None
             if body_source is None:
@@ -809,7 +829,7 @@ class CiscoNormalizer:
         ts_res = _parse_cisco_timestamp(after_pri, raw.received_at, self.source_timezone)
         if ts_res is None:
             return False
-        after_ts = ts_res[3]
+        after_ts = ts_res[-1]
         host_and_msg = RE_IOS_HOST_AND_MSG.match(after_ts)
         if not host_and_msg:
             return False

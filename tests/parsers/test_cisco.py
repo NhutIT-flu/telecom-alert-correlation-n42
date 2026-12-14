@@ -10,6 +10,7 @@ Bao phủ:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -20,8 +21,9 @@ import pytest
 
 from app.models.alert_event import AlertEvent, CiscoAlertEvent
 from app.models.raw_event import RawEvent
-from app.receiver.consumer import normalize_raw_event
+from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event
 from app.services.cisco_parser import CiscoNormalizer, parse_cisco_syslog
+from app.store.batch_writer import map_alert_event_to_storage_v2
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 TZ_PLUS_7 = timezone(timedelta(hours=7))
@@ -1017,3 +1019,140 @@ def test_adversarial_cisco_variants_and_routing_isolation(
         assert ev.hostname == "2001::1"
     elif "::ffff:192.0.2.1" in raw:
         assert ev.hostname == "::ffff:192.0.2.1"
+
+
+# ---------------------------------------------------------------------------
+# 7. Blocker fixes: whitespace fallback qua Consumer & dấu đồng hồ (*, .)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ws_raw", ["   ", "<189>   ", "<189>35:   ", "   \n"])
+def test_whitespace_only_payload_returns_fallback_without_index_error(ws_raw: str):
+    received = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
+    normalizer = CiscoNormalizer(source_timezone=TZ_PLUS_7)
+    raw_ev = RawEvent(
+        payload=ws_raw.encode("utf-8"),
+        source_ip="192.0.2.10",
+        received_at=received,
+        channel="udp",
+    )
+
+    assert normalizer.can_parse(raw_ev) is False
+    ev = parse_cisco_syslog(ws_raw, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
+    assert ev.parse_status == "fallback"
+    assert ev.parse_error == "malformed_header"
+    assert ev.raw_payload == ws_raw
+
+
+async def test_udp_consumer_handles_whitespace_then_valid_ios_xr_event():
+    received = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
+    queue: asyncio.Queue[RawEvent] = asyncio.Queue()
+    delivered: list[AlertEvent] = []
+    done = asyncio.Event()
+
+    async def on_event(_raw: RawEvent, event: AlertEvent) -> None:
+        delivered.append(event)
+        if len(delivered) >= 3:
+            done.set()
+
+    consumer = RawEventQueueConsumer(queue=queue, handler=on_event, source_timezone=TZ_PLUS_7)
+    await consumer.start()
+
+    valid_raw = (
+        "<189>35: n42-11-xrv RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+        "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, changed state to Administratively Down"
+    )
+    try:
+        await queue.put(RawEvent(payload=b"   ", source_ip="192.0.2.10", received_at=received, channel="udp"))
+        await queue.put(RawEvent(payload=b"<189>   ", source_ip="192.0.2.10", received_at=received, channel="udp"))
+        await queue.put(
+            RawEvent(
+                payload=valid_raw.encode("utf-8"),
+                source_ip="192.168.79.130",
+                received_at=received,
+                channel="udp",
+            )
+        )
+        await asyncio.wait_for(done.wait(), timeout=2.0)
+    finally:
+        await consumer.stop()
+
+    assert consumer.metrics.handler_errors == 0
+    assert consumer.metrics.consumed_total == 3
+    assert consumer.metrics.fallback_total == 2
+    assert consumer.metrics.parsed_total == 1
+
+    assert delivered[0].parse_status == "fallback"
+    assert delivered[0].raw_payload == "   "
+    assert delivered[1].parse_status == "fallback"
+    assert delivered[1].raw_payload == "<189>   "
+
+    assert isinstance(delivered[2], CiscoAlertEvent)
+    assert delivered[2].parse_status == "parsed"
+    assert delivered[2].interface == "GigabitEthernet0/0/0/0"
+    assert delivered[2].state == "DOWN"
+    assert delivered[2].raw_payload == valid_raw
+
+
+def test_cisco_clock_markers_synced_ntp_lost_and_unsynchronized():
+    received = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
+    expected_device_utc = datetime(2026, 12, 13, 20, 59, 37, 519000, tzinfo=timezone.utc)
+
+    # 1. Không có dấu đồng hồ (đồng bộ NTP tin cậy), có đủ năm và offset
+    raw_synced = (
+        "<189>29: Dec 14 2026 03:59:37.519 +07:00: "
+        "%LINK-5-CHANGED: Interface GigabitEthernet0/1, changed state to down"
+    )
+    ev_synced = parse_cisco_syslog(raw_synced, "192.0.2.20", received_at=received, source_timezone=TZ_PLUS_7)
+    assert ev_synced.parse_status == "parsed"
+    assert ev_synced.interface == "GigabitEthernet0/1"
+    assert ev_synced.state == "DOWN"
+    assert ev_synced.timestamp_marker is None
+    assert ev_synced.timestamp_inferred is False
+    assert ev_synced.timestamp_origin == "PARSED"
+    assert ev_synced.event_timestamp == expected_device_utc
+    batch_synced = map_alert_event_to_storage_v2(ev_synced)
+    assert batch_synced.event_row is not None
+    assert batch_synced.event_row["time_status"] == "parsed"
+    assert batch_synced.event_row["event_time"] == expected_device_utc
+    assert "timestamp_marker" not in batch_synced.event_row["attributes"]
+
+    # 2. Dấu '.' (từng đồng bộ NTP nhưng mất kết nối hiện tại), có đủ năm và offset
+    raw_ntp_lost = (
+        "<189>29: .Dec 14 2026 03:59:37.519 +07:00: "
+        "%LINK-5-CHANGED: Interface GigabitEthernet0/1, changed state to down"
+    )
+    ev_lost = parse_cisco_syslog(raw_ntp_lost, "192.0.2.20", received_at=received, source_timezone=TZ_PLUS_7)
+    assert ev_lost.parse_status == "parsed"
+    assert ev_lost.interface == "GigabitEthernet0/1"
+    assert ev_lost.state == "DOWN"
+    assert ev_lost.raw_payload == raw_ntp_lost
+    assert ev_lost.timestamp_marker == "."
+    assert ev_lost.timestamp_inferred is True
+    assert ev_lost.timestamp_origin == "INFERRED"
+    assert ev_lost.event_timestamp == expected_device_utc
+    batch_lost = map_alert_event_to_storage_v2(ev_lost)
+    assert batch_lost.event_row is not None
+    assert batch_lost.event_row["time_status"] == "inferred"
+    assert batch_lost.event_row["event_time"] == expected_device_utc
+    assert batch_lost.event_row["attributes"]["timestamp_marker"] == "."
+
+    # 3. Dấu '*' (đồng hồ chưa đồng bộ / giờ nguồn không đáng tin), có đủ năm và offset
+    raw_unsync = (
+        "<189>29: *Dec 14 2026 03:59:37.519 +07:00: "
+        "%LINK-5-CHANGED: Interface GigabitEthernet0/1, changed state to down"
+    )
+    ev_unsync = parse_cisco_syslog(raw_unsync, "192.0.2.20", received_at=received, source_timezone=TZ_PLUS_7)
+    assert ev_unsync.parse_status == "parsed"
+    assert ev_unsync.interface == "GigabitEthernet0/1"
+    assert ev_unsync.state == "DOWN"
+    assert ev_unsync.raw_payload == raw_unsync
+    assert ev_unsync.timestamp_marker == "*"
+    assert ev_unsync.timestamp_inferred is True
+    assert ev_unsync.timestamp_origin == "RECEIVED_FALLBACK"
+    assert ev_unsync.event_timestamp == received
+    batch_unsync = map_alert_event_to_storage_v2(ev_unsync)
+    assert batch_unsync.event_row is not None
+    assert batch_unsync.event_row["time_status"] == "unknown"
+    assert batch_unsync.event_row["event_time"] is None
+    assert batch_unsync.event_row["attributes"]["timestamp_marker"] == "*"
