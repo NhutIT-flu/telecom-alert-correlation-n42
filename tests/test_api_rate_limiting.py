@@ -2,15 +2,20 @@
 
 import asyncio
 from datetime import datetime, timezone
+import time
 
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import httpx
 import pytest
 
 from app.api.ingest import default_ingest_rate_limiter, ingest_metrics, ingest_queue
 from app.api.rate_limiter import (
+    MIN_RATE_LIMIT_WINDOW_SECONDS,
     InMemoryRateLimiter,
     RateLimitConfig,
+    RateLimitHeaderMiddleware,
+    create_rate_limit_dependency,
     summarize_bucket_count,
 )
 from app.main import create_app
@@ -58,6 +63,10 @@ class TestRateLimitConfigValidation:
         with pytest.raises(ValueError):
             RateLimitConfig(window_seconds=0.0)
         with pytest.raises(ValueError):
+            RateLimitConfig(window_seconds=1e-323)
+        with pytest.raises(ValueError):
+            RateLimitConfig(window_seconds=MIN_RATE_LIMIT_WINDOW_SECONDS / 10)
+        with pytest.raises(ValueError):
             RateLimitConfig(window_seconds=-1.0)
         with pytest.raises(ValueError):
             RateLimitConfig(window_seconds=float("nan"))
@@ -71,6 +80,10 @@ class TestRateLimitConfigValidation:
             RateLimitConfig(per_route=1)  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             RateLimitConfig(trust_proxy_headers="no")  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            RateLimitConfig(trusted_proxy_hops=0)
+        with pytest.raises(ValueError):
+            RateLimitConfig(trusted_proxy_hops=True)  # type: ignore[arg-type]
 
 
 class TestInMemoryRateLimiterUnit:
@@ -196,6 +209,46 @@ class TestInMemoryRateLimiterUnit:
         assert limiter.metrics.bypassed_total == 5
         assert limiter.metrics.rejected_total == 0
 
+    def test_bounded_eviction_at_default_max_keys_is_o1_fast(self) -> None:
+        clock = _FakeClock(1000.0)
+        limiter = InMemoryRateLimiter(
+            RateLimitConfig(max_requests=5, window_seconds=60.0, max_keys=10_000),
+            clock=clock,
+        )
+
+        # Nạp đầy 10.000 key chưa hết hạn
+        for idx in range(10_000):
+            assert limiter.check(f"10.10.{idx // 256}.{idx % 256}").allowed is True
+
+        # Flood thêm 2.000 key mới -> không được nghẽn event loop O(max_keys)
+        started = time.perf_counter()
+        for idx in range(2_000):
+            assert limiter.check(f"192.168.{idx // 256}.{idx % 256}").allowed is True
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+        active_keys, _ = summarize_bucket_count(limiter)
+        assert active_keys == 10_000
+        assert limiter.metrics.evicted_keys_total == 2_000
+        assert elapsed_ms < 500.0
+
+    def test_eviction_preserves_blocked_attacker_over_low_traffic_key(self) -> None:
+        clock = _FakeClock(2000.0)
+        limiter = InMemoryRateLimiter(
+            RateLimitConfig(max_requests=3, window_seconds=30.0, max_keys=5),
+            clock=clock,
+        )
+
+        # Attacker đẩy full 3/3 (bị chặn), 4 nguồn khác mỗi nguồn chỉ có 1 req
+        for _ in range(3):
+            assert limiter.check("10.10.9.1").allowed is True
+        assert limiter.check("10.10.9.1").allowed is False
+        for host in ("10.10.9.2", "10.10.9.3", "10.10.9.4", "10.10.9.5"):
+            assert limiter.check(host).allowed is True
+
+        # Khi có key thứ 6 vào làm tràn max_keys=5, victim là key nhẹ nhất, KHÔNG phải bucket bị 429 của 10.10.9.1
+        assert limiter.check("10.10.9.6").allowed is True
+        assert limiter.check("10.10.9.1").allowed is False
+
 
 class TestIngestRateLimitingAPI:
     """Kiểm thử tích hợp HTTP API cho N42-40 và TC-SEC-007."""
@@ -250,8 +303,10 @@ class TestIngestRateLimitingAPI:
         assert recovered.status_code == 201
         assert ingest_queue.qsize() == 6
 
-        # Đối soát counters giữa tầng rate limiter và tầng ingest
-        rl_metrics = test_app.state.ingest_rate_limiter.metrics
+        # Đối soát counters giữa tầng rate limiter và tầng ingest và xác nhận key có đủ prefix /api
+        rl_limiter = test_app.state.ingest_rate_limiter
+        assert any(key.endswith("|/api/v1/events/ingest") for key in rl_limiter._buckets)
+        rl_metrics = rl_limiter.metrics
         assert rl_metrics.requests_total == 7
         assert rl_metrics.accepted_total == 6
         assert rl_metrics.rejected_total == 1
@@ -283,18 +338,24 @@ class TestIngestRateLimitingAPI:
         client = TestClient(test_app)
         valid_payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 test", "source": "REST_CLIENT"}
 
-        # Lượt 1 (trong ngưỡng): sai schema -> 422
+        # Lượt 1 (trong ngưỡng): sai schema -> 422 vẫn phải giữ X-RateLimit-* headers
         r_invalid = client.post("/api/v1/events/ingest", json={})
         assert r_invalid.status_code == 422
+        assert r_invalid.headers["X-RateLimit-Limit"] == "3"
+        assert r_invalid.headers["X-RateLimit-Remaining"] == "2"
+        assert "X-RateLimit-Reset" in r_invalid.headers
 
-        # Lượt 2 (trong ngưỡng): queue đầy -> 503
+        # Lượt 2 (trong ngưỡng): queue đầy -> 503 vẫn phải giữ X-RateLimit-* headers
         r_full = client.post("/api/v1/events/ingest", json=valid_payload)
         assert r_full.status_code == 503
         assert r_full.json() == {"detail": "Ingest queue is full"}
+        assert r_full.headers["X-RateLimit-Limit"] == "3"
+        assert r_full.headers["X-RateLimit-Remaining"] == "1"
 
-        # Lượt 3 (trong ngưỡng): queue vẫn đầy -> 503
+        # Lượt 3 (trong ngưỡng): queue vẫn đầy -> 503 vẫn phải giữ X-RateLimit-* headers
         r_full_2 = client.post("/api/v1/events/ingest", json=valid_payload)
         assert r_full_2.status_code == 503
+        assert r_full_2.headers["X-RateLimit-Remaining"] == "0"
 
         # Lượt 4 (vượt ngưỡng): bị rate limit -> 429 (kể cả khi queue đầy hoặc payload lỗi)
         r_limited = client.post("/api/v1/events/ingest", json=valid_payload)
@@ -305,6 +366,63 @@ class TestIngestRateLimitingAPI:
         r_limited_invalid = client.post("/api/v1/events/ingest", json={})
         assert r_limited_invalid.status_code == 429
         assert small_queue.qsize() == 1
+
+    def test_error_400_and_dependency_503_keep_rate_limit_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        clock = _FakeClock(800.0)
+        monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_REQUESTS", "3")
+        monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "10")
+        test_app = create_app()
+        test_app.state.ingest_rate_limiter = InMemoryRateLimiter(
+            test_app.state.ingest_rate_limiter.config,
+            clock=clock,
+        )
+
+        # Kiểm tra 400 Path Traversal trên /import-file vẫn giữ header X-RateLimit-*
+        client = TestClient(test_app)
+        r_400 = client.post(
+            "/api/v1/events/import-file",
+            files={"file": ("../../../etc/passwd", b"x", "text/plain")},
+        )
+        assert r_400.status_code == 400
+        assert r_400.headers["X-RateLimit-Limit"] == "3"
+        assert r_400.headers["X-RateLimit-Remaining"] == "2"
+
+        # Kiểm tra create_rate_limit_dependency với APIRouter mount ở nhiều prefix và HTTPException(503)
+        dep_app = FastAPI()
+        dep_limiter = InMemoryRateLimiter(RateLimitConfig(max_requests=2, window_seconds=10.0), clock=clock)
+        dep_app.add_middleware(RateLimitHeaderMiddleware)
+        rate_dep = create_rate_limit_dependency(lambda _req: dep_limiter)
+        sub_router = APIRouter(prefix="/v1/items")
+
+        @sub_router.get("/{item_id}")
+        def _get_item(item_id: str, _rl=Depends(rate_dep)):
+            if item_id == "boom":
+                raise HTTPException(status_code=503, detail="down")
+            return {"item_id": item_id}
+
+        dep_app.include_router(sub_router, prefix="/api")
+        dep_app.include_router(sub_router, prefix="/v2")
+
+        dep_client = TestClient(dep_app)
+        r1 = dep_client.get("/api/v1/items/a")
+        assert r1.status_code == 200
+        assert r1.headers["X-RateLimit-Remaining"] == "1"
+
+        # Path param khác nhau trên cùng prefix dùng chung bucket /api/v1/items/{item_id} và lỗi 503 vẫn giữ header
+        r2 = dep_client.get("/api/v1/items/boom")
+        assert r2.status_code == 503
+        assert r2.headers["X-RateLimit-Limit"] == "2"
+        assert r2.headers["X-RateLimit-Remaining"] == "0"
+
+        # Request thứ 3 với path param khác nữa (/api/v1/items/b) phải bị 429
+        r3 = dep_client.get("/api/v1/items/b")
+        assert r3.status_code == 429
+
+        # Cùng router nhưng mount dưới prefix /v2 phải tách bucket riêng -> vẫn 200
+        r_v2 = dep_client.get("/v2/v1/items/a")
+        assert r_v2.status_code == 200
+        assert r_v2.headers["X-RateLimit-Remaining"] == "1"
 
     async def test_multiple_source_ips_and_concurrent_http_requests(self, monkeypatch: pytest.MonkeyPatch) -> None:
         clock = _FakeClock(900.0)
@@ -390,12 +508,16 @@ class TestIngestRateLimitingAPI:
         )
         assert resp_import.status_code == 200
 
-    def test_trust_proxy_headers_isolates_forwarded_ips(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_trust_proxy_headers_uses_rightmost_trusted_hop_and_all_headers(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         clock = _FakeClock(1200.0)
         monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
         monkeypatch.setenv("N42_RATE_LIMIT_REQUESTS", "1")
         monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "10")
         monkeypatch.setenv("N42_RATE_LIMIT_TRUST_PROXY", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXY_HOPS", "1")
         test_app = create_app()
         test_app.state.ingest_rate_limiter = InMemoryRateLimiter(
             test_app.state.ingest_rate_limiter.config,
@@ -404,8 +526,44 @@ class TestIngestRateLimitingAPI:
         client = TestClient(test_app)
         payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 proxy-test"}
 
+        # Gửi 2 header X-Forwarded-For (header đầu giả mạo, header sau do proxy gắn) -> lấy hop cuối 203.0.113.50
         assert (
             client.post(
+                "/api/v1/events/ingest",
+                json=payload,
+                headers=[("X-Forwarded-For", "198.51.100.99"), ("X-Forwarded-For", "203.0.113.50")],
+            ).status_code
+            == 201
+        )
+        # Đổi header giả mạo đầu thành IP khác nhưng hop proxy cuối vẫn 203.0.113.50 -> bị chặn 429
+        assert (
+            client.post(
+                "/api/v1/events/ingest",
+                json=payload,
+                headers=[("X-Forwarded-For", "198.51.100.100"), ("X-Forwarded-For", "203.0.113.50")],
+            ).status_code
+            == 429
+        )
+        # Nguồn proxy thật khác vẫn qua bình thường
+        assert (
+            client.post(
+                "/api/v1/events/ingest",
+                json=payload,
+                headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.51"},
+            ).status_code
+            == 201
+        )
+
+        # Kiểm tra cấu hình 2 trusted proxy hops (client, proxy1) -> lấy 10.10.20.1
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXY_HOPS", "2")
+        app_2hops = create_app()
+        app_2hops.state.ingest_rate_limiter = InMemoryRateLimiter(
+            app_2hops.state.ingest_rate_limiter.config,
+            clock=clock,
+        )
+        client_2hops = TestClient(app_2hops)
+        assert (
+            client_2hops.post(
                 "/api/v1/events/ingest",
                 json=payload,
                 headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.1"},
@@ -413,21 +571,42 @@ class TestIngestRateLimitingAPI:
             == 201
         )
         assert (
-            client.post(
+            client_2hops.post(
                 "/api/v1/events/ingest",
                 json=payload,
-                headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.1"},
+                headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.2"},
             ).status_code
             == 429
         )
         assert (
-            client.post(
+            client_2hops.post(
                 "/api/v1/events/ingest",
                 json=payload,
                 headers={"X-Forwarded-For": "10.10.20.2, 10.10.0.1"},
             ).status_code
             == 201
         )
+
+    async def test_ipv4_mapped_ipv6_shares_same_bucket_as_ipv4(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        clock = _FakeClock(1300.0)
+        monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_REQUESTS", "1")
+        monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "10")
+        test_app = create_app()
+        test_app.state.ingest_rate_limiter = InMemoryRateLimiter(
+            test_app.state.ingest_rate_limiter.config,
+            clock=clock,
+        )
+        payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 dual-stack"}
+
+        transport_v4 = httpx.ASGITransport(app=test_app, client=("192.0.2.1", 50001))
+        transport_v6_mapped = httpx.ASGITransport(app=test_app, client=("::ffff:192.0.2.1", 50002))
+        async with (
+            httpx.AsyncClient(transport=transport_v4, base_url="http://testserver") as c4,
+            httpx.AsyncClient(transport=transport_v6_mapped, base_url="http://testserver") as c6,
+        ):
+            assert (await c4.post("/api/v1/events/ingest", json=payload)).status_code == 201
+            assert (await c6.post("/api/v1/events/ingest", json=payload)).status_code == 429
 
     def test_env_disable_and_invalid_env_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "false")
@@ -443,4 +622,9 @@ class TestIngestRateLimitingAPI:
 
         monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "maybe")
         with pytest.raises(ValueError, match="N42_RATE_LIMIT_ENABLED"):
+            create_app()
+
+        monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "1e-323")
+        with pytest.raises(ValueError, match="N42_RATE_LIMIT_WINDOW_SECONDS"):
             create_app()

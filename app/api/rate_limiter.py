@@ -13,10 +13,11 @@ import ipaddress
 import logging
 import math
 import time
-from typing import Any, Callable, Deque, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,10 @@ DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 1.0
 DEFAULT_RATE_LIMIT_MAX_KEYS = 10_000
 DEFAULT_RATE_LIMIT_PER_ROUTE = True
 DEFAULT_RATE_LIMIT_TRUST_PROXY = False
+DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS = 1
 
+MIN_RATE_LIMIT_WINDOW_SECONDS = 1e-3
+_EVICTION_SCAN_LIMIT = 32
 _MAX_NON_IP_HOST_LEN = 128
 
 
@@ -46,13 +50,15 @@ def _require_int(value: Any, name: str, *, min_value: int) -> int:
     return value
 
 
-def _require_positive_float(value: Any, name: str) -> float:
-    """Xác thực tham số số thực hữu hạn dương (từ chối bool/NaN/Inf)."""
+def _require_window_seconds(value: Any, name: str) -> float:
+    """Xác thực cửa sổ thời gian là số thực hữu hạn >= MIN_RATE_LIMIT_WINDOW_SECONDS."""
     if type(value) is bool or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} phải là số thực dương, nhận được: {value!r}")
+        raise ValueError(f"{name} phải là số thực >= {MIN_RATE_LIMIT_WINDOW_SECONDS}, nhận được: {value!r}")
     numeric = float(value)
-    if not math.isfinite(numeric) or numeric <= 0.0:
-        raise ValueError(f"{name} phải là số hữu hạn > 0, nhận được: {value!r}")
+    if not math.isfinite(numeric) or numeric < MIN_RATE_LIMIT_WINDOW_SECONDS:
+        raise ValueError(
+            f"{name} phải là số hữu hạn >= {MIN_RATE_LIMIT_WINDOW_SECONDS}, nhận được: {value!r}",
+        )
     return numeric
 
 
@@ -66,6 +72,7 @@ class RateLimitConfig:
     max_keys: int = DEFAULT_RATE_LIMIT_MAX_KEYS
     per_route: bool = DEFAULT_RATE_LIMIT_PER_ROUTE
     trust_proxy_headers: bool = DEFAULT_RATE_LIMIT_TRUST_PROXY
+    trusted_proxy_hops: int = DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS
 
     def __post_init__(self) -> None:
         _require_bool(self.enabled, "enabled")
@@ -73,11 +80,12 @@ class RateLimitConfig:
         object.__setattr__(
             self,
             "window_seconds",
-            _require_positive_float(self.window_seconds, "window_seconds"),
+            _require_window_seconds(self.window_seconds, "window_seconds"),
         )
         _require_int(self.max_keys, "max_keys", min_value=1)
         _require_bool(self.per_route, "per_route")
         _require_bool(self.trust_proxy_headers, "trust_proxy_headers")
+        _require_int(self.trusted_proxy_hops, "trusted_proxy_hops", min_value=1)
 
 
 @dataclass
@@ -137,6 +145,13 @@ class RateLimitDecision:
         return headers
 
 
+def _normalize_ip_object(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    """Quy chuẩn địa chỉ IP; chuyển IPv4-mapped IPv6 (::ffff:a.b.c.d) về IPv4 chuẩn."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return str(ip_obj.ipv4_mapped)
+    return str(ip_obj)
+
+
 def _normalize_host_token(raw_host: Optional[str]) -> Optional[str]:
     """Chuẩn hóa IP nguồn (hoặc host giả lập từ TestClient) thành khóa ổn định."""
     if not raw_host or not isinstance(raw_host, str):
@@ -145,7 +160,7 @@ def _normalize_host_token(raw_host: Optional[str]) -> Optional[str]:
     if not candidate:
         return None
     try:
-        return str(ipaddress.ip_address(candidate))
+        return _normalize_ip_object(ipaddress.ip_address(candidate))
     except ValueError:
         sanitized = "".join(ch for ch in candidate if 32 <= ord(ch) < 127)
         if not sanitized:
@@ -153,20 +168,58 @@ def _normalize_host_token(raw_host: Optional[str]) -> Optional[str]:
         return f"host:{sanitized[:_MAX_NON_IP_HOST_LEN]}"
 
 
-def extract_client_ip(request: Request, *, trust_proxy_headers: bool = False) -> str:
-    """Trích xuất địa chỉ nguồn từ request; chỉ đọc X-Forwarded-For khi bật trust_proxy_headers."""
+def _extract_trusted_forwarded_ip(header_values: Iterable[str], *, trusted_proxy_hops: int) -> Optional[str]:
+    """Lấy IP nguồn đáng tin cậy từ chuỗi X-Forwarded-For tính từ phía phải theo số hop proxy."""
+    hops: List[str] = []
+    for raw_header in header_values:
+        for part in raw_header.split(","):
+            token = part.strip()
+            if token:
+                hops.append(token)
+    if len(hops) < trusted_proxy_hops:
+        return None
+    candidate = hops[len(hops) - trusted_proxy_hops]
+    try:
+        return _normalize_ip_object(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def extract_client_ip(
+    request: Request,
+    *,
+    trust_proxy_headers: bool = False,
+    trusted_proxy_hops: int = DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
+) -> str:
+    """Trích xuất địa chỉ nguồn; đọc từ phải sang trái của X-Forwarded-For khi trust_proxy_headers=True."""
     if trust_proxy_headers:
-        forwarded_for = request.headers.get("x-forwarded-for")
-        if forwarded_for:
-            first_hop = forwarded_for.split(",", 1)[0].strip()
-            try:
-                return str(ipaddress.ip_address(first_hop))
-            except ValueError:
-                logger.warning("Ignoring invalid X-Forwarded-For IP token")
+        forwarded_headers = request.headers.getlist("x-forwarded-for")
+        if forwarded_headers:
+            forwarded_ip = _extract_trusted_forwarded_ip(
+                forwarded_headers,
+                trusted_proxy_hops=trusted_proxy_hops,
+            )
+            if forwarded_ip is not None:
+                return forwarded_ip
+            logger.warning("Ignoring invalid or short X-Forwarded-For header chain")
 
     client_host = request.client.host if request.client else None
     normalized = _normalize_host_token(client_host)
     return normalized if normalized is not None else "unknown"
+
+
+def _extract_route_template(request: Request) -> str:
+    """Lấy route template đầy đủ (gồm prefix khi include_router) để tránh đụng bucket giữa các prefix."""
+    fastapi_ctx = request.scope.get("fastapi")
+    effective_ctx = fastapi_ctx.get("effective_route_context") if isinstance(fastapi_ctx, dict) else None
+    route = request.scope.get("route")
+    template = getattr(effective_ctx, "path", None) or getattr(route, "path", None)
+    if isinstance(template, str) and template:
+        root_path = request.scope.get("root_path", "")
+        if isinstance(root_path, str) and root_path:
+            return f"{root_path.rstrip('/')}{template}"
+        return template
+    return request.url.path
 
 
 def extract_client_key(
@@ -174,12 +227,16 @@ def extract_client_key(
     *,
     per_route: bool = True,
     trust_proxy_headers: bool = False,
+    trusted_proxy_hops: int = DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
 ) -> str:
-    """Tạo khóa tính hạn mức theo nguồn (và tùy chọn theo route)."""
-    client_ip = extract_client_ip(request, trust_proxy_headers=trust_proxy_headers)
+    """Tạo khóa tính hạn mức theo nguồn (và tùy chọn theo route template)."""
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=trust_proxy_headers,
+        trusted_proxy_hops=trusted_proxy_hops,
+    )
     if per_route:
-        route_key = request.url.path
-        return f"{client_ip}|{route_key}"
+        return f"{client_ip}|{_extract_route_template(request)}"
     return client_ip
 
 
@@ -208,18 +265,42 @@ class InMemoryRateLimiter:
             bucket.popleft()
 
     def _evict_expired_or_oldest(self, cutoff: float) -> None:
-        """Thu hồi key hết hạn trước khi đẩy key cũ nhất (LRU) nếu bảng đạt trần max_keys."""
-        expired_keys = []
-        for key, bucket in self._buckets.items():
+        """Thu hồi tối đa _EVICTION_SCAN_LIMIT key cũ nhất ở đầu OrderedDict với chi phí O(1)."""
+        scanned_keys: List[str] = []
+        for key in self._buckets:
+            scanned_keys.append(key)
+            if len(scanned_keys) >= _EVICTION_SCAN_LIMIT:
+                break
+
+        expired_keys: List[str] = []
+        for key in scanned_keys:
+            bucket = self._buckets[key]
             self._prune_bucket(bucket, cutoff)
             if not bucket:
                 expired_keys.append(key)
+
         for key in expired_keys:
             del self._buckets[key]
             self.metrics.evicted_keys_total += 1
 
-        while len(self._buckets) >= self.config.max_keys:
-            self._buckets.popitem(last=False)
+        if len(self._buckets) < self.config.max_keys:
+            return
+
+        # Ưu tiên giữ lại bucket đang có lưu lượng cao / bị chặn (tránh attacker tự evict mình)
+        victim_key: Optional[str] = None
+        victim_len: Optional[int] = None
+        for idx, key in enumerate(self._buckets):
+            if idx >= _EVICTION_SCAN_LIMIT:
+                break
+            count = len(self._buckets[key])
+            if victim_len is None or count < victim_len:
+                victim_key = key
+                victim_len = count
+                if count <= 1:
+                    break
+
+        if victim_key is not None:
+            del self._buckets[victim_key]
             self.metrics.evicted_keys_total += 1
 
     def check(self, key: str) -> RateLimitDecision:
@@ -295,6 +376,7 @@ class InMemoryRateLimiter:
             request,
             per_route=self.config.per_route,
             trust_proxy_headers=self.config.trust_proxy_headers,
+            trusted_proxy_hops=self.config.trusted_proxy_hops,
         )
         return self.check(key)
 
@@ -307,6 +389,7 @@ class InMemoryRateLimiter:
             "max_keys": self.config.max_keys,
             "per_route": self.config.per_route,
             "trust_proxy_headers": self.config.trust_proxy_headers,
+            "trusted_proxy_hops": self.config.trusted_proxy_hops,
             "metrics": self.metrics.snapshot(active_keys=len(self._buckets)),
         }
 
@@ -331,6 +414,41 @@ def attach_rate_limit_headers(response: Response, decision: RateLimitDecision) -
         response.headers[header_name] = header_value
 
 
+def record_rate_limit_decision(request: Request, decision: RateLimitDecision) -> None:
+    """Lưu quyết định rate limit vào scope state để ASGI middleware gắn header kể cả khi ném exception."""
+    request.state.rate_limit_decision = decision
+
+
+class RateLimitHeaderMiddleware:
+    """ASGI middleware gắn header X-RateLimit-* lên cả các phản hồi lỗi (400/422/503)."""
+
+    def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(
+        self,
+        scope: Dict[str, Any],
+        receive: Callable[[], Awaitable[Dict[str, Any]]],
+        send: Callable[[Dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_rate_limit_headers(message: Dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                state = scope.get("state")
+                decision = state.get("rate_limit_decision") if isinstance(state, dict) else None
+                if isinstance(decision, RateLimitDecision) and decision.enforced:
+                    headers = MutableHeaders(scope=message)
+                    for header_name, header_value in decision.to_headers().items():
+                        if header_name not in headers:
+                            headers[header_name] = header_value
+            await send(message)
+
+        await self.app(scope, receive, send_with_rate_limit_headers)
+
+
 def create_rate_limit_dependency(
     get_limiter: Callable[[Request], InMemoryRateLimiter],
 ) -> Callable[[Request, Response], RateLimitDecision]:
@@ -339,6 +457,7 @@ def create_rate_limit_dependency(
     def _dependency(request: Request, response: Response) -> RateLimitDecision:
         limiter = get_limiter(request)
         decision = limiter.check_request(request)
+        record_rate_limit_decision(request, decision)
         if not decision.allowed:
             from fastapi import HTTPException
 

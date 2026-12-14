@@ -14,10 +14,13 @@ from app.api.rate_limiter import (
     DEFAULT_RATE_LIMIT_MAX_KEYS,
     DEFAULT_RATE_LIMIT_PER_ROUTE,
     DEFAULT_RATE_LIMIT_REQUESTS,
+    DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
     DEFAULT_RATE_LIMIT_TRUST_PROXY,
     DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
+    MIN_RATE_LIMIT_WINDOW_SECONDS,
     InMemoryRateLimiter,
     RateLimitConfig,
+    RateLimitHeaderMiddleware,
 )
 from app.api.rules import router as rules_router, rule_read_lifespan
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
@@ -105,12 +108,17 @@ def build_rate_limit_config_from_env() -> RateLimitConfig:
         window_seconds=_parse_float_env(
             "N42_RATE_LIMIT_WINDOW_SECONDS",
             DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
-            min_value=0.0,
-            allow_equal=False,
+            min_value=MIN_RATE_LIMIT_WINDOW_SECONDS,
+            allow_equal=True,
         ),
         max_keys=_parse_int_env("N42_RATE_LIMIT_MAX_KEYS", DEFAULT_RATE_LIMIT_MAX_KEYS, min_value=1),
         per_route=_parse_bool_env("N42_RATE_LIMIT_PER_ROUTE", DEFAULT_RATE_LIMIT_PER_ROUTE),
         trust_proxy_headers=_parse_bool_env("N42_RATE_LIMIT_TRUST_PROXY", DEFAULT_RATE_LIMIT_TRUST_PROXY),
+        trusted_proxy_hops=_parse_int_env(
+            "N42_RATE_LIMIT_TRUSTED_PROXY_HOPS",
+            DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
+            min_value=1,
+        ),
     )
 
 
@@ -265,6 +273,7 @@ def create_app() -> FastAPI:
     )
     application.state.ingest_rate_limiter = InMemoryRateLimiter(build_rate_limit_config_from_env())
     application.state.ingest_metrics = ingest_metrics
+    application.add_middleware(RateLimitHeaderMiddleware)
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
     application.include_router(events_router, prefix="/api")

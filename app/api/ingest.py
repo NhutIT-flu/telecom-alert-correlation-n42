@@ -12,6 +12,7 @@ from app.api.rate_limiter import (
     InMemoryRateLimiter,
     attach_rate_limit_headers,
     build_rate_limit_exceeded_response,
+    record_rate_limit_decision,
     resolve_request_rate_limiter,
 )
 from app.models.ingest import BatchImportResponse, IngestRequest, IngestResponse
@@ -69,6 +70,7 @@ class RateLimitedIngestRoute(APIRoute):
         async def custom_route_handler(request: Request) -> Response:
             limiter = resolve_request_rate_limiter(request, default_ingest_rate_limiter)
             decision = limiter.check_request(request)
+            record_rate_limit_decision(request, decision)
             if not decision.allowed:
                 logger.warning(
                     "Rate limit exceeded on %s for %s (limit=%d, window=%.2fs)",
