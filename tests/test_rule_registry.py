@@ -186,3 +186,25 @@ def test_published_id_cannot_be_reassigned_to_another_logical_rule():
     with pytest.raises(RegistryError, match="immutable"):
         compiler.load([rule_row(rule_key="renamed_rule")], scope="live")
     assert compiler.snapshot is original
+
+
+def test_stage_initializes_new_mutable_attributes_independently():
+    class ExtendedRegistry(RuleRegistry):
+        def __init__(self, registrations):
+            super().__init__(registrations)
+            self.validation_notes = []
+
+        def load(self, rows, **kwargs):
+            self.validation_notes.append("validated")
+            return super().load(rows, **kwargs)
+
+    live = ExtendedRegistry(default_registrations())
+    original = live.load([rule_row()], scope="live")
+    candidate = live.stage([rule_row(), rule_row(2)], scope="live")
+    assert live.validation_notes == ["validated"]
+    assert candidate.validation_notes == ["validated"]
+    assert live.snapshot is original
+    candidate._seen.clear()
+    candidate._activated.clear()
+    candidate._contents.clear()
+    assert len(live._seen) == len(live._activated) == len(live._contents) == 1

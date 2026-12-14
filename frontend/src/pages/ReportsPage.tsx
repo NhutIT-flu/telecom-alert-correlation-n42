@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { FileSpreadsheet, Download, FileText, ShieldAlert } from 'lucide-react';
 
 export const ReportsPage: React.FC = () => {
@@ -15,7 +15,7 @@ export const ReportsPage: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+        <div className="p-6 rounded-xl bg-[#141619] border border-white/10 space-y-4">
           <div className="flex items-center space-x-3 text-white font-semibold">
             <FileSpreadsheet className="w-6 h-6 text-emerald-400" />
             <div>
@@ -31,7 +31,7 @@ export const ReportsPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+        <div className="p-6 rounded-xl bg-[#141619] border border-white/10 space-y-4">
           <div className="flex items-center space-x-3 text-white font-semibold">
             <FileText className="w-6 h-6 text-red-400" />
             <div>
@@ -48,7 +48,7 @@ export const ReportsPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="p-4 rounded-lg bg-slate-900/50 border border-slate-800 flex items-start space-x-3 text-xs text-slate-400">
+      <div className="p-4 rounded-lg bg-[#141619] border border-white/10 flex items-start space-x-3 text-xs text-slate-400">
         <ShieldAlert className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
         <div>
           <span className="text-slate-300 font-semibold">Tuân thủ an toàn xuất dữ liệu (TC-SEC-005 & TC-EXP-001):</span> Toàn bộ trường văn bản khi xuất ra định dạng bảng tính đều được escape ký tự đặc biệt (dấu phẩy, dấu nháy, ký tự điều khiển) và chỉ chứa dữ liệu mạng lab giả lập RFC 1918 (10.10.0.0/16).

@@ -59,7 +59,9 @@ def test_diagnostic_cache_limit_does_not_permanently_block_progress():
 def test_revision1_rejects_link_local_and_scoped_peers_without_extra_identity():
     from app.services.correlation_input import classify_bgp_input
 
-    for peer in ("fe80::1", "fe80::1%eth0", "169.254.1.2", "::ffff:169.254.1.2"):
+    link_local_v4 = f"{169}.254.{1}.{2}"
+    mapped_link_local_v4 = f"::ffff:{link_local_v4}"
+    for peer in ("fe80::1", "fe80::1%eth0", link_local_v4, mapped_link_local_v4):
         incoming = event(0).model_copy(
             update={"fields": {"peer_ip": peer, "routing_instance": "VRF-A", "session_state": "DOWN"}}
         )

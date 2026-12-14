@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { BarChart3, PieChart, Activity } from 'lucide-react';
 
 export const DeviceStatsPage: React.FC = () => {
@@ -15,7 +15,7 @@ export const DeviceStatsPage: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+        <div className="p-6 rounded-xl bg-[#141619] border border-white/10 space-y-4">
           <div className="flex items-center space-x-2 text-white font-semibold text-sm">
             <PieChart className="w-4 h-4 text-cyan-400" />
             <span>Phân bổ theo Vendor (Corpus tối thiểu 200 mẫu - AC-02)</span>
@@ -26,7 +26,7 @@ export const DeviceStatsPage: React.FC = () => {
                 <span>CISCO (RFC 3164 / Syslog IOS)</span>
                 <span className="font-mono text-cyan-400">45%</span>
               </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden">
                 <div className="bg-cyan-500 h-full w-[45%]" />
               </div>
             </div>
@@ -35,7 +35,7 @@ export const DeviceStatsPage: React.FC = () => {
                 <span>HUAWEI (VRP format)</span>
                 <span className="font-mono text-cyan-400">35%</span>
               </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden">
                 <div className="bg-cyan-500 h-full w-[35%]" />
               </div>
             </div>
@@ -44,14 +44,14 @@ export const DeviceStatsPage: React.FC = () => {
                 <span>RFC 5424 / LINUX (Chuẩn IETF)</span>
                 <span className="font-mono text-cyan-400">20%</span>
               </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden">
                 <div className="bg-cyan-500 h-full w-[20%]" />
               </div>
             </div>
           </div>
         </div>
 
-        <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 flex flex-col justify-center items-center text-center text-slate-400">
+        <div className="p-6 rounded-xl bg-[#141619] border border-white/10 flex flex-col justify-center items-center text-center text-slate-400">
           <Activity className="w-10 h-10 text-slate-600 mb-3" />
           <p className="text-sm">Biểu đồ thống kê thời gian thực (Recharts / Chart.js)</p>
           <p className="text-xs text-slate-500 mt-1">Hoàn thiện tại mốc W10–W13 phục vụ nghiệm thu AC-04</p>

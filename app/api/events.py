@@ -1,0 +1,168 @@
+"""Event query API endpoints (N42-67, aligned with N42-62 OpenAPI v1.0.0)."""
+
+from __future__ import annotations
+
+import os
+from typing import Annotated, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import ValidationError
+
+from app.schemas.event_contract import (
+    EventListQuery,
+    EventListResponse,
+    EventLocatorQuery,
+    EventView,
+    _parse_timezone_aware_datetime,
+)
+from app.store.event_read import (
+    AmbiguousEventLocatorError,
+    CursorFilterMismatchError,
+    EventReader,
+    EventReadStore,
+    EventStoreUnavailable,
+    compute_filter_hash,
+    decode_event_cursor,
+)
+
+router = APIRouter(prefix="/v1/events", tags=["Events"])
+
+
+def _unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"code": "EVENT_STORE_UNAVAILABLE", "message": "Event store is unavailable"},
+    )
+
+
+def _validation_detail(exc: ValidationError) -> list[dict[str, object]]:
+    return [{"loc": list(err["loc"]), "msg": err["msg"], "type": err["type"]} for err in exc.errors()]
+
+
+def event_store() -> EventReader:
+    dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
+    if not dsn:
+        raise _unavailable()
+    return EventReadStore(dsn)
+
+
+Store = Annotated[EventReader, Depends(event_store)]
+
+
+@router.get(
+    "",
+    response_model=EventListResponse,
+    summary="Truy vấn danh sách sự kiện phân trang theo Cursor",
+)
+def list_events(
+    store: Store,
+    from_time: str = Query(
+        ...,
+        alias="from",
+        description="Mốc thời gian bắt đầu (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
+    ),
+    to_time: str = Query(
+        ...,
+        alias="to",
+        description="Mốc thời gian kết thúc (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
+    ),
+    hostname: Optional[str] = Query(default=None),
+    severity: Optional[int] = Query(default=None, ge=0, le=7),
+    vendor: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=500),
+    cursor: Optional[str] = Query(default=None),
+) -> EventListResponse:
+    """Truy vấn danh sách sự kiện đã chuẩn hóa (`correlation_scope='live'`) theo bộ lọc và con trỏ."""
+    try:
+        query = EventListQuery.model_validate(
+            {
+                "from": from_time,
+                "to": to_time,
+                "hostname": hostname,
+                "severity": severity,
+                "vendor": vendor,
+                "limit": limit,
+                "cursor": cursor,
+            }
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=_validation_detail(exc)) from None
+
+    after = None
+    if query.cursor is not None:
+        expected_fh = compute_filter_hash(query)
+        try:
+            after = decode_event_cursor(query.cursor, expected_filter_hash=expected_fh)
+        except CursorFilterMismatchError:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "CURSOR_FILTER_MISMATCH",
+                    "message": "Pagination cursor does not match current query filters",
+                },
+            ) from None
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_CURSOR", "message": "Invalid pagination cursor"},
+            ) from None
+
+    try:
+        return store.list_events(query, after=after)
+    except EventStoreUnavailable:
+        raise _unavailable() from None
+
+
+@router.get(
+    "/{id}",
+    response_model=EventView,
+    summary="Lấy chi tiết đúng một sự kiện theo cặp khóa (id, event_timestamp)",
+)
+def get_event_by_locator(
+    id: UUID,
+    store: Store,
+    event_timestamp: str = Query(
+        ...,
+        description="Thời điểm xảy ra sự kiện (UTC) khớp cặp locator (id, event_timestamp)",
+    ),
+    received_at: Optional[str] = Query(
+        default=None,
+        description="Thời điểm hệ thống nhận (UTC), dùng để phân biệt khi nhiều dòng trùng (id, event_timestamp)",
+    ),
+) -> EventView:
+    """Lấy đúng một sự kiện trong phạm vi `correlation_scope='live'` theo locator."""
+    try:
+        locator = EventLocatorQuery.model_validate({"event_timestamp": event_timestamp})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=_validation_detail(exc)) from None
+
+    parsed_received_at = None
+    if received_at is not None:
+        try:
+            parsed_received_at = _parse_timezone_aware_datetime(received_at)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=[{"loc": ["query", "received_at"], "msg": str(exc), "type": "value_error"}],
+            ) from None
+
+    try:
+        event = store.get_event_by_locator(id, locator.event_timestamp, received_at=parsed_received_at)
+    except AmbiguousEventLocatorError:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "AMBIGUOUS_EVENT_LOCATOR",
+                "message": "Multiple events match (id, event_timestamp); provide received_at",
+            },
+        ) from None
+    except EventStoreUnavailable:
+        raise _unavailable() from None
+
+    if event is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "EVENT_NOT_FOUND", "message": "Event not found"},
+        )
+    return event
