@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { Layers, GitMerge, AlertOctagon } from 'lucide-react';
 
 export const CorrelationAlertsPage: React.FC = () => {
@@ -15,7 +15,7 @@ export const CorrelationAlertsPage: React.FC = () => {
       </div>
 
       {/* Minh họa 1 sự cố tương quan gom nhóm (Mock Grouped Incident theo Baseline DATA_AND_API_DESIGN) */}
-      <div className="p-5 rounded-xl bg-slate-900 border border-red-500/40 space-y-4">
+      <div className="p-5 rounded-xl bg-[#141619] border border-red-500/40 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <div className="p-2 bg-red-500/20 text-red-400 rounded-lg">
@@ -27,7 +27,7 @@ export const CorrelationAlertsPage: React.FC = () => {
                 <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-500/20 text-red-300 border border-red-500/40">
                   CRITICAL
                 </span>
-                <span className="px-2 py-0.5 rounded text-xs font-mono bg-slate-800 text-cyan-300 border border-slate-700">
+                <span className="px-2 py-0.5 rounded text-xs font-mono bg-zinc-900 text-cyan-300 border border-white/15">
                   Luật: RULE_LINK_FLAP_01 (v1.0)
                 </span>
               </div>
@@ -44,7 +44,7 @@ export const CorrelationAlertsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-[#0a0b0d] p-3 rounded-lg border border-white/10/80">
           <div>
             <span className="text-slate-500 block">Sự kiện con đã gom (Noise reduction):</span>
             <span className="font-mono text-cyan-400 font-bold text-sm">7 sự kiện → 1 Incident</span>
@@ -64,7 +64,7 @@ export const CorrelationAlertsPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center text-slate-400 space-y-2">
+      <div className="p-8 rounded-xl bg-[#141619] border border-white/10 text-center text-slate-400 space-y-2">
         <GitMerge className="w-8 h-8 text-cyan-500/60 mx-auto" />
         <h3 className="font-semibold text-white">Động cơ Tương quan (Module M6) do BE3 Nguyễn Duy Minh phụ trách</h3>
         <p className="text-xs text-slate-400 max-w-lg mx-auto">
