@@ -58,6 +58,9 @@ def test_replacement_publication_cancels_waiting_candidate_before_old_deadline(d
     worker.store.load_rule_registry(refresh=True)
     assert rows(db, "SELECT next_check_at FROM rule_group_states") == [(None,)]
     assert rows(db, "SELECT state_payload->>'reason' FROM rule_group_states") == [("BGP_REVISION_REPLACED",)]
+    cancelled = rows(db, "SELECT checkpoint_version FROM rule_group_states")
+    worker.store.load_rule_registry(refresh=True)
+    assert rows(db, "SELECT checkpoint_version FROM rule_group_states") == cancelled
     assert worker.run_once(T0 + timedelta(seconds=10)) == 0
     assert worker.worker.cache == {}
     seed(db, 2, 8)
