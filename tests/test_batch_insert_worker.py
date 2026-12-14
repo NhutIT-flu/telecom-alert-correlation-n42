@@ -451,6 +451,7 @@ async def test_app_lifespan_starts_and_stops_batch_writer(monkeypatch: pytest.Mo
     from fastapi.testclient import TestClient
     import app.main as main_mod
 
+    monkeypatch.setattr(main_mod, "bootstrap_rules_from_environment", lambda: None)
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
     monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "false")
     monkeypatch.setenv("N42_ENABLE_BATCH_WRITER", "true")
@@ -542,6 +543,7 @@ def test_app_lifespan_rejects_conflicting_udp_consumer_and_batch_writer(monkeypa
     from fastapi.testclient import TestClient
     import app.main as main_mod
 
+    monkeypatch.setattr(main_mod, "bootstrap_rules_from_environment", lambda: None)
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
     monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
     monkeypatch.setenv("N42_UDP_PORT", "0")
@@ -560,6 +562,7 @@ def test_app_lifespan_udp_receiver_to_batch_writer_end_to_end(monkeypatch: pytes
     import app.main as main_mod
     import app.workers.batch_insert as bi
 
+    monkeypatch.setattr(main_mod, "bootstrap_rules_from_environment", lambda: None)
     db = FakeStorageV2Database()
     monkeypatch.setattr(bi, "open_db_connection", lambda _dsn: FakeConnection(db))
 
@@ -1460,6 +1463,7 @@ def test_app_lifespan_ram_quarantine_full_jsonl_sink_failure_then_recovery_unblo
     from app.store.batch_writer import TimescaleBatchEventStore
     import app.workers.batch_insert as bi
 
+    monkeypatch.setattr(main_mod, "bootstrap_rules_from_environment", lambda: None)
     db = FakeStorageV2Database()
 
     class AlwaysFailQuarantineForBadStore(TimescaleBatchEventStore):

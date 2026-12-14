@@ -145,6 +145,9 @@ def test_lifespan_reuses_pool_and_initial_connect_failure_remains_retryable(read
     monkeypatch.setenv("N42_DATABASE_DSN", dsn)
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
     monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "false")
+    # This test isolates the read-pool retry lifecycle. Bootstrap's independent
+    # startup behavior is covered by test_rule_startup.py.
+    monkeypatch.setattr(main, "bootstrap_rules_from_environment", lambda: None)
     application = FastAPI(lifespan=main.lifespan)
     application.include_router(main.health_router, prefix="/api")
     application.include_router(main.rules_router, prefix="/api")
