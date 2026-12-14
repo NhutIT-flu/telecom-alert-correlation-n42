@@ -154,7 +154,6 @@ def test_read_repository_and_pagination_from_db(isolated_db):
     import os
     from psycopg2.extensions import make_dsn
 
-
     dsn = make_dsn(os.environ["N42_TEST_DB_DSN"], dbname=db.get_dsn_parameters()["dbname"])
     with closing(RuleReadStore(dsn)) as store:
         first = store.rules(1, None)
