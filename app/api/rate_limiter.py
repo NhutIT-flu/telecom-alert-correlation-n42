@@ -1,19 +1,22 @@
 """Giới hạn tốc độ tiếp nhận API (Rate Limiting - Module M1 - BE1 - N42-40).
 
-Cơ chế lưu trạng thái in-memory (Sliding Window Log) với bộ nhớ giới hạn (bounded LRU/TTL),
-đồng hồ đơn điệu (time.monotonic) và thao tác nguyên tử trong event loop asyncio đơn tiến trình.
+Cơ chế lưu trạng thái in-memory (Sliding Window Log) với bộ nhớ giới hạn theo TTL chính xác
+(min-heap thời gian hết hạn), đồng hồ đơn điệu (time.monotonic) và thao tác nguyên tử
+trong event loop asyncio đơn tiến trình.
 Truy vết: FR-02, AC-01, NFR-08, TC-SEC-007.
 """
 
 from __future__ import annotations
 
-from collections import OrderedDict, deque
+from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
+import heapq
 import ipaddress
 import logging
 import math
 import time
-from typing import Any, Awaitable, Callable, Deque, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Deque, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -28,10 +31,13 @@ DEFAULT_RATE_LIMIT_MAX_KEYS = 10_000
 DEFAULT_RATE_LIMIT_PER_ROUTE = True
 DEFAULT_RATE_LIMIT_TRUST_PROXY = False
 DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS = 1
+DEFAULT_RATE_LIMIT_TRUSTED_PROXIES: Tuple[str, ...] = ()
 
 MIN_RATE_LIMIT_WINDOW_SECONDS = 1e-3
-_EVICTION_SCAN_LIMIT = 32
 _MAX_NON_IP_HOST_LEN = 128
+_SATURATION_LOG_INTERVAL_SECONDS = 5.0
+
+IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
 
 def _require_bool(value: Any, name: str) -> bool:
@@ -62,6 +68,53 @@ def _require_window_seconds(value: Any, name: str) -> float:
     return numeric
 
 
+def _parse_proxy_network(entry: str) -> IPNetwork:
+    """Parse IP hoặc CIDR proxy tin cậy, quy chuẩn mạng IPv4-mapped IPv6 về IPv4."""
+    net = ipaddress.ip_network(entry, strict=False)
+    if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped is not None and net.prefixlen >= 96:
+        return ipaddress.IPv4Network((net.network_address.ipv4_mapped, net.prefixlen - 96), strict=False)
+    return net
+
+
+def _normalize_trusted_proxies(value: Any) -> Tuple[str, ...]:
+    """Xác thực và chuẩn hóa danh sách IP/CIDR proxy tin cậy."""
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+        raise ValueError(f"trusted_proxies phải là danh sách chuỗi IP/CIDR, nhận được: {value!r}")
+
+    normalized: List[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(f"trusted_proxies chứa phần tử không phải chuỗi: {item!r}")
+        token = item.strip()
+        if not token:
+            raise ValueError("trusted_proxies không được chứa phần tử rỗng")
+        try:
+            net = _parse_proxy_network(token)
+        except ValueError as err:
+            raise ValueError(f"trusted_proxies chứa địa chỉ/CIDR không hợp lệ: {item!r}") from err
+        normalized.append(str(net))
+    return tuple(dict.fromkeys(normalized))
+
+
+@lru_cache(maxsize=64)
+def _compile_trusted_proxy_networks(proxies: Tuple[str, ...]) -> Tuple[IPNetwork, ...]:
+    """Xác thực, chuẩn hóa và cache danh sách mạng proxy tin cậy."""
+    normalized = _normalize_trusted_proxies(proxies)
+    return tuple(_parse_proxy_network(token) for token in normalized)
+
+
+def _resolve_trusted_proxy_networks(trusted_proxies: Sequence[str]) -> Tuple[IPNetwork, ...]:
+    """Chuyển đổi tập proxy sang tuple hashable để tra cache đã biên dịch."""
+    if isinstance(trusted_proxies, (str, bytes, dict)) or not isinstance(trusted_proxies, Iterable):
+        raise ValueError(f"trusted_proxies phải là danh sách chuỗi IP/CIDR, nhận được: {trusted_proxies!r}")
+    proxies_key = trusted_proxies if type(trusted_proxies) is tuple else tuple(trusted_proxies)
+    try:
+        return _compile_trusted_proxy_networks(proxies_key)
+    except TypeError:
+        _normalize_trusted_proxies(proxies_key)
+        raise
+
+
 @dataclass(frozen=True, slots=True)
 class RateLimitConfig:
     """Cấu hình giới hạn tốc độ tiếp nhận qua HTTP API (N42-40)."""
@@ -73,6 +126,7 @@ class RateLimitConfig:
     per_route: bool = DEFAULT_RATE_LIMIT_PER_ROUTE
     trust_proxy_headers: bool = DEFAULT_RATE_LIMIT_TRUST_PROXY
     trusted_proxy_hops: int = DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS
+    trusted_proxies: Tuple[str, ...] = DEFAULT_RATE_LIMIT_TRUSTED_PROXIES
 
     def __post_init__(self) -> None:
         _require_bool(self.enabled, "enabled")
@@ -86,6 +140,10 @@ class RateLimitConfig:
         _require_bool(self.per_route, "per_route")
         _require_bool(self.trust_proxy_headers, "trust_proxy_headers")
         _require_int(self.trusted_proxy_hops, "trusted_proxy_hops", min_value=1)
+        normalized_proxies = _normalize_trusted_proxies(self.trusted_proxies)
+        object.__setattr__(self, "trusted_proxies", normalized_proxies)
+        if self.trust_proxy_headers and not normalized_proxies:
+            raise ValueError("Phải cấu hình trusted_proxies khi bật trust_proxy_headers=True")
 
 
 @dataclass
@@ -185,15 +243,45 @@ def _extract_trusted_forwarded_ip(header_values: Iterable[str], *, trusted_proxy
         return None
 
 
+def _is_trusted_proxy_peer(peer_host: Optional[str], trusted_networks: Tuple[IPNetwork, ...]) -> bool:
+    """Kiểm tra địa chỉ kết nối TCP trực tiếp có thuộc danh sách proxy tin cậy hay không."""
+    if not peer_host or not isinstance(peer_host, str) or not trusted_networks:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(peer_host.strip())
+    except ValueError:
+        return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return any(ip_obj in net for net in trusted_networks)
+
+
 def extract_client_ip(
     request: Request,
     *,
     trust_proxy_headers: bool = False,
     trusted_proxy_hops: int = DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
+    trusted_proxies: Sequence[str] = DEFAULT_RATE_LIMIT_TRUSTED_PROXIES,
+    _trusted_proxy_networks: Optional[Tuple[IPNetwork, ...]] = None,
 ) -> str:
-    """Trích xuất địa chỉ nguồn; đọc từ phải sang trái của X-Forwarded-For khi trust_proxy_headers=True."""
+    """Trích xuất địa chỉ nguồn; chỉ đọc X-Forwarded-For khi TCP peer thuộc trusted_proxies."""
+    client_host = request.client.host if request.client else None
+    normalized_peer = _normalize_host_token(client_host)
+    fallback_ip = normalized_peer if normalized_peer is not None else "unknown"
+
     if trust_proxy_headers:
+        trusted_networks = (
+            _trusted_proxy_networks
+            if _trusted_proxy_networks is not None
+            else _resolve_trusted_proxy_networks(trusted_proxies)
+        )
         forwarded_headers = request.headers.getlist("x-forwarded-for")
+
+        if not _is_trusted_proxy_peer(client_host, trusted_networks):
+            if forwarded_headers:
+                logger.warning("Ignoring X-Forwarded-For header from untrusted peer %s", fallback_ip)
+            return fallback_ip
+
         if forwarded_headers:
             forwarded_ip = _extract_trusted_forwarded_ip(
                 forwarded_headers,
@@ -201,11 +289,9 @@ def extract_client_ip(
             )
             if forwarded_ip is not None:
                 return forwarded_ip
-            logger.warning("Ignoring invalid or short X-Forwarded-For header chain")
+            logger.warning("Ignoring invalid or short X-Forwarded-For header chain from proxy %s", fallback_ip)
 
-    client_host = request.client.host if request.client else None
-    normalized = _normalize_host_token(client_host)
-    return normalized if normalized is not None else "unknown"
+    return fallback_ip
 
 
 def _extract_route_template(request: Request) -> str:
@@ -228,12 +314,16 @@ def extract_client_key(
     per_route: bool = True,
     trust_proxy_headers: bool = False,
     trusted_proxy_hops: int = DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
+    trusted_proxies: Sequence[str] = DEFAULT_RATE_LIMIT_TRUSTED_PROXIES,
+    _trusted_proxy_networks: Optional[Tuple[IPNetwork, ...]] = None,
 ) -> str:
     """Tạo khóa tính hạn mức theo nguồn (và tùy chọn theo route template)."""
     client_ip = extract_client_ip(
         request,
         trust_proxy_headers=trust_proxy_headers,
         trusted_proxy_hops=trusted_proxy_hops,
+        trusted_proxies=trusted_proxies,
+        _trusted_proxy_networks=_trusted_proxy_networks,
     )
     if per_route:
         return f"{client_ip}|{_extract_route_template(request)}"
@@ -257,51 +347,71 @@ class InMemoryRateLimiter:
         self.config: RateLimitConfig = config or RateLimitConfig()
         self._clock = clock
         self.metrics: RateLimitMetrics = metrics or RateLimitMetrics()
-        self._buckets: OrderedDict[str, Deque[float]] = OrderedDict()
+        self._trusted_proxy_networks: Tuple[IPNetwork, ...] = _compile_trusted_proxy_networks(
+            self.config.trusted_proxies
+        )
+        self._buckets: Dict[str, Deque[float]] = {}
+        self._key_expiries: Dict[str, float] = {}
+        self._key_generations: Dict[str, int] = {}
+        self._expiry_heap: List[Tuple[float, int, str]] = []
+        self._next_generation: int = 0
+        self._last_saturation_log_at: Optional[float] = None
 
     def _prune_bucket(self, bucket: Deque[float], cutoff: float) -> None:
         """Loại bỏ các dấu thời gian đã ra khỏi cửa sổ trượt."""
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
 
-    def _evict_expired_or_oldest(self, cutoff: float) -> None:
-        """Thu hồi tối đa _EVICTION_SCAN_LIMIT key cũ nhất ở đầu OrderedDict với chi phí O(1)."""
-        scanned_keys: List[str] = []
-        for key in self._buckets:
-            scanned_keys.append(key)
-            if len(scanned_keys) >= _EVICTION_SCAN_LIMIT:
-                break
+    def _remove_bucket(self, key: str) -> None:
+        """Gỡ hoàn toàn một bucket đã hết hạn khỏi các bảng chỉ mục."""
+        self._buckets.pop(key, None)
+        self._key_expiries.pop(key, None)
+        self._key_generations.pop(key, None)
 
-        expired_keys: List[str] = []
-        for key in scanned_keys:
-            bucket = self._buckets[key]
-            self._prune_bucket(bucket, cutoff)
+    def _evict_expired_buckets(self, now: float, cutoff: float) -> Optional[float]:
+        """Thu hồi chính xác các bucket đã hết cửa sổ theo min-heap; không bao giờ xóa bucket còn hạn.
+
+        Trả về thời điểm hết hạn sớm nhất của bucket đang hoạt động nếu bảng vẫn đầy sau khi dọn,
+        hoặc None nếu đã có slot trống.
+        """
+        window = self.config.window_seconds
+
+        while self._expiry_heap:
+            exp_ts, gen, key = self._expiry_heap[0]
+            if self._key_generations.get(key) != gen:
+                heapq.heappop(self._expiry_heap)
+                continue
+
+            actual_exp = self._key_expiries.get(key)
+            if actual_exp is None:
+                heapq.heappop(self._expiry_heap)
+                continue
+
+            if exp_ts < actual_exp:
+                heapq.heappop(self._expiry_heap)
+                heapq.heappush(self._expiry_heap, (actual_exp, gen, key))
+                continue
+
+            bucket = self._buckets.get(key)
             if not bucket:
-                expired_keys.append(key)
+                heapq.heappop(self._expiry_heap)
+                self._remove_bucket(key)
+                continue
 
-        for key in expired_keys:
-            del self._buckets[key]
-            self.metrics.evicted_keys_total += 1
+            if bucket[-1] <= cutoff:
+                heapq.heappop(self._expiry_heap)
+                self._remove_bucket(key)
+                self.metrics.evicted_keys_total += 1
+                continue
 
-        if len(self._buckets) < self.config.max_keys:
-            return
+            # Phần tử hết hạn sớm nhất vẫn còn hiệu lực (chưa hết cửa sổ)
+            if len(self._buckets) >= self.config.max_keys:
+                return bucket[-1] + window
+            return None
 
-        # Ưu tiên giữ lại bucket đang có lưu lượng cao / bị chặn (tránh attacker tự evict mình)
-        victim_key: Optional[str] = None
-        victim_len: Optional[int] = None
-        for idx, key in enumerate(self._buckets):
-            if idx >= _EVICTION_SCAN_LIMIT:
-                break
-            count = len(self._buckets[key])
-            if victim_len is None or count < victim_len:
-                victim_key = key
-                victim_len = count
-                if count <= 1:
-                    break
-
-        if victim_key is not None:
-            del self._buckets[victim_key]
-            self.metrics.evicted_keys_total += 1
+        if len(self._buckets) >= self.config.max_keys:
+            return now + window
+        return None
 
     def check(self, key: str) -> RateLimitDecision:
         """Kiểm tra và ghi nhận một lượt gọi theo khóa đã chuẩn hóa.
@@ -334,12 +444,39 @@ class InMemoryRateLimiter:
         bucket = self._buckets.get(key)
         if bucket is not None:
             self._prune_bucket(bucket, cutoff)
-            self._buckets.move_to_end(key)
         else:
             if len(self._buckets) >= self.config.max_keys:
-                self._evict_expired_or_oldest(cutoff)
+                earliest_expiry = self._evict_expired_buckets(now, cutoff)
+                if len(self._buckets) >= self.config.max_keys:
+                    retry_after = max(0.0, (earliest_expiry - now) if earliest_expiry is not None else window)
+                    if (
+                        self._last_saturation_log_at is None
+                        or (now - self._last_saturation_log_at) >= _SATURATION_LOG_INTERVAL_SECONDS
+                    ):
+                        self._last_saturation_log_at = now
+                        logger.warning(
+                            "Rate-limit table saturated with %d active keys; rejecting unseen key fail-closed",
+                            len(self._buckets),
+                        )
+                    self.metrics.rejected_total += 1
+                    return RateLimitDecision(
+                        allowed=False,
+                        limit=self.config.max_requests,
+                        remaining=0,
+                        retry_after_seconds=retry_after,
+                        reset_after_seconds=retry_after,
+                        key=key,
+                        enforced=True,
+                    )
+
             bucket = deque()
             self._buckets[key] = bucket
+            self._next_generation += 1
+            gen = self._next_generation
+            self._key_generations[key] = gen
+            expires_at = now + window
+            self._key_expiries[key] = expires_at
+            heapq.heappush(self._expiry_heap, (expires_at, gen, key))
 
         current_count = len(bucket)
         if current_count >= self.config.max_requests:
@@ -357,6 +494,7 @@ class InMemoryRateLimiter:
             )
 
         bucket.append(now)
+        self._key_expiries[key] = now + window
         remaining = self.config.max_requests - len(bucket)
         reset_after = max(0.0, (bucket[0] + window) - now)
         self.metrics.accepted_total += 1
@@ -377,6 +515,8 @@ class InMemoryRateLimiter:
             per_route=self.config.per_route,
             trust_proxy_headers=self.config.trust_proxy_headers,
             trusted_proxy_hops=self.config.trusted_proxy_hops,
+            trusted_proxies=self.config.trusted_proxies,
+            _trusted_proxy_networks=self._trusted_proxy_networks,
         )
         return self.check(key)
 
@@ -390,12 +530,18 @@ class InMemoryRateLimiter:
             "per_route": self.config.per_route,
             "trust_proxy_headers": self.config.trust_proxy_headers,
             "trusted_proxy_hops": self.config.trusted_proxy_hops,
+            "trusted_proxies": list(self.config.trusted_proxies),
             "metrics": self.metrics.snapshot(active_keys=len(self._buckets)),
         }
 
     def reset(self) -> None:
         """Xóa toàn bộ trạng thái bucket và đặt lại bộ đếm."""
         self._buckets.clear()
+        self._key_expiries.clear()
+        self._key_generations.clear()
+        self._expiry_heap.clear()
+        self._next_generation = 0
+        self._last_saturation_log_at = None
         self.metrics.reset()
 
 

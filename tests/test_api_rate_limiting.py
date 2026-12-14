@@ -8,14 +8,17 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from starlette.requests import Request
 
 from app.api.ingest import default_ingest_rate_limiter, ingest_metrics, ingest_queue
+import app.api.rate_limiter as rate_limiter_mod
 from app.api.rate_limiter import (
     MIN_RATE_LIMIT_WINDOW_SECONDS,
     InMemoryRateLimiter,
     RateLimitConfig,
     RateLimitHeaderMiddleware,
     create_rate_limit_dependency,
+    extract_client_ip,
     summarize_bucket_count,
 )
 from app.main import create_app
@@ -84,6 +87,20 @@ class TestRateLimitConfigValidation:
             RateLimitConfig(trusted_proxy_hops=0)
         with pytest.raises(ValueError):
             RateLimitConfig(trusted_proxy_hops=True)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            RateLimitConfig(trust_proxy_headers=True)
+        with pytest.raises(ValueError):
+            RateLimitConfig(trust_proxy_headers=True, trusted_proxies=("not-an-ip",))
+        with pytest.raises(ValueError):
+            RateLimitConfig(trusted_proxies=("10.10.0.1", ""))
+        with pytest.raises(ValueError):
+            RateLimitConfig(trusted_proxies="127.0.0.1")  # type: ignore[arg-type]
+
+        cfg = RateLimitConfig(
+            trust_proxy_headers=True,
+            trusted_proxies=("10.10.0.1", "::ffff:10.10.0.0/120", "10.10.0.1/32"),
+        )
+        assert cfg.trusted_proxies == ("10.10.0.1/32", "10.10.0.0/24")
 
 
 class TestInMemoryRateLimiterUnit:
@@ -175,12 +192,19 @@ class TestInMemoryRateLimiterUnit:
         assert total_ts == 1
         assert limiter.metrics.evicted_keys_total == 3
 
-        # Trường hợp bảng đầy nhưng tất cả key vẫn đang trong cửa sổ (LRU eviction)
-        limiter.check("10.10.0.5")
-        limiter.check("10.10.0.6")
-        limiter.check("10.10.0.7")
-        active_keys_lru, _ = summarize_bucket_count(limiter)
-        assert active_keys_lru == 3
+        # Trường hợp bảng đầy nhưng tất cả key vẫn đang trong cửa sổ -> fail-closed 429 cho key mới, giữ nguyên key cũ
+        assert limiter.check("10.10.0.5").allowed is True
+        assert limiter.check("10.10.0.6").allowed is True
+        assert limiter.metrics.evicted_keys_total == 3
+        saturated = limiter.check("10.10.0.7")
+        assert saturated.allowed is False
+        assert saturated.remaining == 0
+        assert saturated.retry_after_seconds > 0.0
+        # Key đã có trong bảng vẫn giữ đúng trạng thái cũ (0.4 còn 1 slot, 0.5 đã dùng hết nên bị chặn)
+        assert limiter.check("10.10.0.4").allowed is True
+        assert limiter.check("10.10.0.4").allowed is False
+        active_keys_full, _ = summarize_bucket_count(limiter)
+        assert active_keys_full == 3
 
     async def test_concurrent_requests_respect_exact_limit(self) -> None:
         clock = _FakeClock(200.0)
@@ -220,34 +244,119 @@ class TestInMemoryRateLimiterUnit:
         for idx in range(10_000):
             assert limiter.check(f"10.10.{idx // 256}.{idx % 256}").allowed is True
 
-        # Flood thêm 2.000 key mới -> không được nghẽn event loop O(max_keys)
-        started = time.perf_counter()
+        # Flood thêm 2.000 key mới khi bảng đang đầy bucket còn hạn -> không xóa bucket cũ, từ chối nhanh O(1)
+        started_saturated = time.perf_counter()
         for idx in range(2_000):
-            assert limiter.check(f"192.168.{idx // 256}.{idx % 256}").allowed is True
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
+            decision = limiter.check(f"192.168.{idx // 256}.{idx % 256}")
+            assert decision.allowed is False
+            assert decision.remaining == 0
+        elapsed_saturated_ms = (time.perf_counter() - started_saturated) * 1000.0
 
         active_keys, _ = summarize_bucket_count(limiter)
         assert active_keys == 10_000
-        assert limiter.metrics.evicted_keys_total == 2_000
-        assert elapsed_ms < 500.0
+        assert limiter.metrics.evicted_keys_total == 0
+        assert elapsed_saturated_ms < 500.0
 
-    def test_eviction_preserves_blocked_attacker_over_low_traffic_key(self) -> None:
+        # Các key đang hoạt động trong bảng vẫn còn nguyên hạn mức (4 lượt còn lại)
+        assert limiter.check("10.10.0.0").remaining == 3
+
+        # Khi toàn bộ cửa sổ 60s trôi qua, gửi key mới -> thu hồi sạch bucket hết hạn và cho phép lại nhanh
+        clock.advance(60.0)
+        started_recovery = time.perf_counter()
+        for idx in range(2_000):
+            assert limiter.check(f"192.168.{idx // 256}.{idx % 256}").allowed is True
+        elapsed_recovery_ms = (time.perf_counter() - started_recovery) * 1000.0
+
+        active_keys_after, _ = summarize_bucket_count(limiter)
+        assert active_keys_after == 2_000
+        assert limiter.metrics.evicted_keys_total == 10_000
+        assert elapsed_recovery_ms < 500.0
+
+    def test_full_table_never_evicts_active_or_blocked_buckets(self) -> None:
         clock = _FakeClock(2000.0)
         limiter = InMemoryRateLimiter(
             RateLimitConfig(max_requests=3, window_seconds=30.0, max_keys=5),
             clock=clock,
         )
 
-        # Attacker đẩy full 3/3 (bị chặn), 4 nguồn khác mỗi nguồn chỉ có 1 req
+        # Attacker 10.10.9.1 đẩy full 3/3 (bị chặn), 4 nguồn khác mỗi nguồn 1 req ở t=2000
         for _ in range(3):
             assert limiter.check("10.10.9.1").allowed is True
         assert limiter.check("10.10.9.1").allowed is False
         for host in ("10.10.9.2", "10.10.9.3", "10.10.9.4", "10.10.9.5"):
             assert limiter.check(host).allowed is True
 
-        # Khi có key thứ 6 vào làm tràn max_keys=5, victim là key nhẹ nhất, KHÔNG phải bucket bị 429 của 10.10.9.1
-        assert limiter.check("10.10.9.6").allowed is True
+        # Gia hạn 10.10.9.2 tại t=2010 (sẽ hết hạn ở t=2040, muộn hơn 9.1/9.3/9.4/9.5 hết hạn ở t=2030)
+        clock.advance(10.0)
+        assert limiter.check("10.10.9.2").remaining == 1
+
+        # Tại t=2010 bảng vẫn đầy 5 bucket còn hiệu lực -> key thứ 6 bị từ chối fail-closed, 9.1 vẫn bị 429
+        blocked_new = limiter.check("10.10.9.6")
+        assert blocked_new.allowed is False
+        assert blocked_new.retry_after_seconds == pytest.approx(20.0)
         assert limiter.check("10.10.9.1").allowed is False
+        assert limiter.metrics.evicted_keys_total == 0
+
+        # Tới t=2031: 4 bucket cũ (9.1, 9.3, 9.4, 9.5) hết hạn, còn 9.2 vẫn giữ timestamp ở t=2010 (hết hạn ở t=2040)
+        clock.advance(21.0)
+        assert limiter.check("10.10.9.6").allowed is True
+        assert limiter.metrics.evicted_keys_total == 4
+        # Do còn 1 timestamp ở t=2010, lượt gọi tiếp theo còn remaining=1 rồi mới tới remaining=0 và 429
+        assert limiter.check("10.10.9.2").remaining == 1
+        assert limiter.check("10.10.9.2").remaining == 0
+        assert limiter.check("10.10.9.2").allowed is False
+
+    def test_extract_client_ip_caches_many_trusted_proxy_cidrs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cidrs = tuple(f"10.{idx}.0.0/24" for idx in range(20))
+        rate_limiter_mod._compile_trusted_proxy_networks.cache_clear()
+
+        parse_calls = 0
+        original_parse = rate_limiter_mod._parse_proxy_network
+
+        def _counting_parse(entry: str):
+            nonlocal parse_calls
+            parse_calls += 1
+            return original_parse(entry)
+
+        monkeypatch.setattr(rate_limiter_mod, "_parse_proxy_network", _counting_parse)
+
+        req = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/events/ingest",
+                "headers": [(b"x-forwarded-for", b"203.0.113.50")],
+                "client": ("10.19.0.5", 50000),
+            }
+        )
+
+        # Khởi tạo RateLimitConfig + gọi extract_client_ip 2.000 lần với 20 CIDR chỉ parse 1 lần duy nhất
+        cfg = RateLimitConfig(trust_proxy_headers=True, trusted_proxies=cidrs)
+        limiter = InMemoryRateLimiter(cfg)
+        parse_calls_after_init = parse_calls
+
+        started = time.perf_counter()
+        for _ in range(2_000):
+            assert (
+                extract_client_ip(
+                    req,
+                    trust_proxy_headers=True,
+                    trusted_proxies=cidrs,
+                )
+                == "203.0.113.50"
+            )
+            assert limiter.check_request(req).key == "203.0.113.50|/api/v1/events/ingest"
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+        assert parse_calls == parse_calls_after_init
+        assert elapsed_ms < 250.0
+
+        with pytest.raises(ValueError):
+            extract_client_ip(
+                req,
+                trust_proxy_headers=True,
+                trusted_proxies=[{"bad": 1}],  # type: ignore[list-item]
+            )
 
 
 class TestIngestRateLimitingAPI:
@@ -508,7 +617,7 @@ class TestIngestRateLimitingAPI:
         )
         assert resp_import.status_code == 200
 
-    def test_trust_proxy_headers_uses_rightmost_trusted_hop_and_all_headers(
+    async def test_trust_proxy_headers_requires_trusted_proxies_and_verifies_peer(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -518,74 +627,99 @@ class TestIngestRateLimitingAPI:
         monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "10")
         monkeypatch.setenv("N42_RATE_LIMIT_TRUST_PROXY", "true")
         monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXY_HOPS", "1")
+        monkeypatch.delenv("N42_RATE_LIMIT_TRUSTED_PROXIES", raising=False)
+
+        # Bật trust_proxy nhưng không khai báo trusted_proxies -> fail-fast ValueError
+        with pytest.raises(ValueError, match="trusted_proxies"):
+            create_app()
+
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXIES", "10.10.0.0/24")
         test_app = create_app()
         test_app.state.ingest_rate_limiter = InMemoryRateLimiter(
             test_app.state.ingest_rate_limiter.config,
             clock=clock,
         )
-        client = TestClient(test_app)
         payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 proxy-test"}
 
-        # Gửi 2 header X-Forwarded-For (header đầu giả mạo, header sau do proxy gắn) -> lấy hop cuối 203.0.113.50
-        assert (
-            client.post(
+        trusted_proxy_v4 = httpx.ASGITransport(app=test_app, client=("10.10.0.50", 51001))
+        trusted_proxy_v6_mapped = httpx.ASGITransport(app=test_app, client=("::ffff:10.10.0.50", 51002))
+        untrusted_peer = httpx.ASGITransport(app=test_app, client=("198.51.100.77", 51003))
+
+        async with (
+            httpx.AsyncClient(transport=trusted_proxy_v4, base_url="http://testserver") as c_proxy,
+            httpx.AsyncClient(transport=trusted_proxy_v6_mapped, base_url="http://testserver") as c_proxy_v6,
+            httpx.AsyncClient(transport=untrusted_peer, base_url="http://testserver") as c_untrusted,
+        ):
+            # Kết nối từ proxy tin cậy với 2 header X-Forwarded-For -> lấy hop cuối 203.0.113.50
+            resp_ok = await c_proxy.post(
                 "/api/v1/events/ingest",
                 json=payload,
                 headers=[("X-Forwarded-For", "198.51.100.99"), ("X-Forwarded-For", "203.0.113.50")],
-            ).status_code
-            == 201
-        )
-        # Đổi header giả mạo đầu thành IP khác nhưng hop proxy cuối vẫn 203.0.113.50 -> bị chặn 429
-        assert (
-            client.post(
+            )
+            assert resp_ok.status_code == 201
+
+            # Đổi header giả mạo đầu nhưng hop cuối (kể cả qua ::ffff:10.10.0.50) vẫn 203.0.113.50 -> 429
+            resp_blocked = await c_proxy_v6.post(
                 "/api/v1/events/ingest",
                 json=payload,
                 headers=[("X-Forwarded-For", "198.51.100.100"), ("X-Forwarded-For", "203.0.113.50")],
-            ).status_code
-            == 429
-        )
-        # Nguồn proxy thật khác vẫn qua bình thường
-        assert (
-            client.post(
+            )
+            assert resp_blocked.status_code == 429
+
+            # Nguồn khác đi qua proxy tin cậy vẫn được tách bucket riêng -> 201
+            resp_other = await c_proxy.post(
                 "/api/v1/events/ingest",
                 json=payload,
                 headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.51"},
-            ).status_code
-            == 201
-        )
+            )
+            assert resp_other.status_code == 201
 
-        # Kiểm tra cấu hình 2 trusted proxy hops (client, proxy1) -> lấy 10.10.20.1
+            # Peer KHÔNG thuộc trusted_proxies -> bỏ qua X-Forwarded-For, chặn theo 198.51.100.77
+            assert (
+                await c_untrusted.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.10"},
+                )
+            ).status_code == 201
+            assert (
+                await c_untrusted.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.11"},
+                )
+            ).status_code == 429
+
+        # Kiểm tra cấu hình 2 trusted proxy hops qua proxy tin cậy -> lấy hop thứ 2 từ phải sang (10.10.20.1)
         monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXY_HOPS", "2")
         app_2hops = create_app()
         app_2hops.state.ingest_rate_limiter = InMemoryRateLimiter(
             app_2hops.state.ingest_rate_limiter.config,
             clock=clock,
         )
-        client_2hops = TestClient(app_2hops)
-        assert (
-            client_2hops.post(
-                "/api/v1/events/ingest",
-                json=payload,
-                headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.1"},
-            ).status_code
-            == 201
-        )
-        assert (
-            client_2hops.post(
-                "/api/v1/events/ingest",
-                json=payload,
-                headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.2"},
-            ).status_code
-            == 429
-        )
-        assert (
-            client_2hops.post(
-                "/api/v1/events/ingest",
-                json=payload,
-                headers={"X-Forwarded-For": "10.10.20.2, 10.10.0.1"},
-            ).status_code
-            == 201
-        )
+        transport_2hops = httpx.ASGITransport(app=app_2hops, client=("10.10.0.50", 51004))
+        async with httpx.AsyncClient(transport=transport_2hops, base_url="http://testserver") as c_2hops:
+            assert (
+                await c_2hops.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.1"},
+                )
+            ).status_code == 201
+            assert (
+                await c_2hops.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "10.10.20.1, 10.10.0.2"},
+                )
+            ).status_code == 429
+            assert (
+                await c_2hops.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "10.10.20.2, 10.10.0.1"},
+                )
+            ).status_code == 201
 
     async def test_ipv4_mapped_ipv6_shares_same_bucket_as_ipv4(self, monkeypatch: pytest.MonkeyPatch) -> None:
         clock = _FakeClock(1300.0)
@@ -627,4 +761,9 @@ class TestIngestRateLimitingAPI:
         monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
         monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "1e-323")
         with pytest.raises(ValueError, match="N42_RATE_LIMIT_WINDOW_SECONDS"):
+            create_app()
+
+        monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "1.0")
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXIES", "127.0.0.1,,10.10.0.1")
+        with pytest.raises(ValueError, match="N42_RATE_LIMIT_TRUSTED_PROXIES"):
             create_app()

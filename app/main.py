@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 import logging
 import math
 import os
-from typing import Literal, Optional, cast
+from typing import Literal, Optional, Tuple, cast
 
 from fastapi import FastAPI
 
@@ -14,6 +14,7 @@ from app.api.rate_limiter import (
     DEFAULT_RATE_LIMIT_MAX_KEYS,
     DEFAULT_RATE_LIMIT_PER_ROUTE,
     DEFAULT_RATE_LIMIT_REQUESTS,
+    DEFAULT_RATE_LIMIT_TRUSTED_PROXIES,
     DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
     DEFAULT_RATE_LIMIT_TRUST_PROXY,
     DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
@@ -100,6 +101,17 @@ def _parse_float_env(name: str, default: float, *, min_value: float, allow_equal
     return value
 
 
+def _parse_csv_env(name: str, default: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Đọc danh sách chuỗi phân tách dấu phẩy từ biến môi trường, từ chối phần tử rỗng."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    parts = [part.strip() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise ValueError(f"{name} chứa mục rỗng không hợp lệ: '{raw}'")
+    return tuple(parts)
+
+
 def build_rate_limit_config_from_env() -> RateLimitConfig:
     """Đọc chính sách giới hạn tốc độ tiếp nhận API từ biến môi trường N42_RATE_LIMIT_*."""
     return RateLimitConfig(
@@ -119,6 +131,7 @@ def build_rate_limit_config_from_env() -> RateLimitConfig:
             DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
             min_value=1,
         ),
+        trusted_proxies=_parse_csv_env("N42_RATE_LIMIT_TRUSTED_PROXIES", DEFAULT_RATE_LIMIT_TRUSTED_PROXIES),
     )
 
 
