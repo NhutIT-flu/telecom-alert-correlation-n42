@@ -19,9 +19,7 @@ DEVICE = UUID("00000000-0000-4000-8000-000000000001")
 def mapped(message: str, *, trusted: bool = True, second: int = 0):
     received_at = NOW + timedelta(seconds=second)
     raw = RawEvent(
-        payload=(
-            f"<189>Dec 14 12:00:{second:02d} lab-sw %BGP-5-ADJCHANGE: " + message
-        ).encode(),
+        payload=(f"<189>Dec 14 12:00:{second:02d} lab-sw %BGP-5-ADJCHANGE: " + message).encode(),
         source_ip="127.0.0.1",
         received_at=received_at,
         channel="udp",
@@ -50,9 +48,10 @@ def test_explicit_lab_bgp_observation_reaches_rule_input(state, expected):
     }
     assert result.event_row["source_metadata"]["bgp_profile"] == "lab-adjchange-v1"
     event = project_pending_event(result.event_row)
-    assert classify_bgp_input(
-        event, scope="live", source_cutoff=NOW + timedelta(seconds=1), time_verified=True
-    ).kind == "APPLY"
+    assert (
+        classify_bgp_input(event, scope="live", source_cutoff=NOW + timedelta(seconds=1), time_verified=True).kind
+        == "APPLY"
+    )
 
 
 @pytest.mark.parametrize(
@@ -78,12 +77,15 @@ def test_untrusted_device_does_not_gain_bgp_identity_or_source_time():
     assert result.event_row["device_id"] is None
     assert result.event_row["event_time"] is None
     assert result.status == "partial"
-    assert classify_bgp_input(
-        project_pending_event(result.event_row),
-        scope="live",
-        source_cutoff=NOW + timedelta(seconds=1),
-        time_verified=False,
-    ).kind == "INVALID_FOR_RULE"
+    assert (
+        classify_bgp_input(
+            project_pending_event(result.event_row),
+            scope="live",
+            source_cutoff=NOW + timedelta(seconds=1),
+            time_verified=False,
+        ).kind
+        == "INVALID_FOR_RULE"
+    )
 
 
 def test_mapped_down_can_activate_and_mapped_established_can_recover():
@@ -91,17 +93,21 @@ def test_mapped_down_can_activate_and_mapped_established_can_recover():
     from app.services.handler_contract import EvaluationContext, GroupIdentity, validate_result
 
     down = project_pending_event(mapped("VRF blue neighbor 192.0.2.2 Down").event_row)
-    established = project_pending_event(
-        mapped("VRF blue neighbor 192.0.2.2 Established", second=31).event_row
-    )
+    established = project_pending_event(mapped("VRF blue neighbor 192.0.2.2 Established", second=31).event_row)
     group = GroupIdentity(
-        "bgp_peer_down", "1", "1", "live",
+        "bgp_peer_down",
+        "1",
+        "1",
+        "live",
         (("device_id", str(DEVICE)), ("routing_instance", "blue"), ("peer_ip", "192.0.2.2")),
     )
     handler = BgpPeerDownHandler(hold_down_seconds=30)
     context = EvaluationContext(
-        group, NOW + timedelta(seconds=31), NOW + timedelta(seconds=31),
-        timer_allowed=True, safe_since=NOW - timedelta(seconds=1),
+        group,
+        NOW + timedelta(seconds=31),
+        NOW + timedelta(seconds=31),
+        timer_allowed=True,
+        safe_since=NOW - timedelta(seconds=1),
     )
     waiting = handler.on_event(down, handler.initialize(context), context)
     assert waiting.new_state.phase == "WAITING"

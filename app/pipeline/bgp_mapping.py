@@ -5,10 +5,8 @@ import re
 
 from app.models.alert_event import AlertEvent
 
-
 _LAB_ADJCHANGE = re.compile(
-    r"VRF (?P<instance>[A-Za-z0-9_.:-]{1,255}) neighbor "
-    r"(?P<peer>\S+) (?P<state>Down|Established)"
+    r"VRF (?P<instance>[A-Za-z0-9_.:-]{1,255}) neighbor " r"(?P<peer>\S+) (?P<state>Down|Established)"
 )
 
 

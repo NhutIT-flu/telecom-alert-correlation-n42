@@ -890,7 +890,10 @@ def test_missing_device_guard_only_blocks_matching_interface(isolated_db, guard_
     isolated_db.commit()
     decision = process(worker, bad)
     assert (decision.kind, decision.reason_code) == ("INVALID_FOR_RULE", "MISSING_DEVICE")
-    assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == expected_recoveries
+    assert (
+        store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0))
+        == expected_recoveries
+    )
 
 
 def test_other_interface_layer_is_finalized_without_quiet_guard(isolated_db) -> None:
