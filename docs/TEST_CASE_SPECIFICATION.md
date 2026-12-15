@@ -492,12 +492,10 @@ Giá trị field mapping (đặc biệt normalized severity label/number và tê
 - **Kết quả mong đợi:**
   - Sinh 1 Incident mức `CRITICAL`: `SYN Flood Attack suspected from 10.10.1.50`.
 
-#### TC-COR-009: BGP Session Loss sau 3 lần retry (KB-05)
-- **Mã Jira:** `N42-65` | **Ưu tiên:** P1 (CRITICAL)
-- **Trạng thái:** `BLOCKED` — retry threshold/window/severity cần xác nhận bằng BE3 và owner nghiệp vụ; ví dụ hiện tại không phải acceptance.
-- **Dữ liệu kiểm thử:** Bơm 3 bản tin `BGP_PEER_DOWN` cho IP `10.10.0.2` trong 5 phút.
-- **Kết quả mong đợi:**
-  - Sinh Incident mức `CRITICAL`: `BGP Neighbor 10.10.0.2 Down (Retries: 3)`.
+#### TC-COR-009: BGP Peer Down kéo dài (KB-05)
+- **Mã Jira:** `N42-65` | **Nguồn thiết kế và expected duy nhất:** [`specs/004-bgp-peer-down/spec.md`](../../specs/004-bgp-peer-down/spec.md), đặc biệt US1–US5, FR-001–018 và SC-001–006. Hợp đồng chi tiết tại [`contracts/bgp-peer-down.md`](../../specs/004-bgp-peer-down/contracts/bgp-peer-down.md).
+- **Trạng thái:** Chưa chạy nghiệm thu Cisco lab; không ghi PASS từ đặc tả. Fixture, môi trường, input/expected/actual và evidence phải được ghi khi thực thi.
+- **Phạm vi kiểm:** các biên DOWN/Established 29/30/31 giây, DOWN lặp, coverage/gap, identity/scope, recovery/tái phát, log trễ và restart theo spec. Mức cảnh báo bản đầu là Major. Không dùng kịch bản 3 DOWN/5 phút làm acceptance của N42-65.
 
 #### TC-COR-010: Cảnh báo lỗi module nguồn theo luật single-hit
 - **Mã Jira:** `N42-45` | **Ưu tiên:** P1 (CRITICAL)

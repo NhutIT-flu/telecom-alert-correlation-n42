@@ -164,6 +164,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     # Store operations own transaction boundaries; this context only closes the session.
     with closing(psycopg2.connect(dsn)) as connection:
+        from app.services.rule_bootstrap import bootstrap_default_rules
+
+        bootstrap_default_rules(connection)
         store = PostgresCorrelationStore(connection, scope=scope, owner_instance_id=owner)
         store.acquire_owner()
         store.load_rule_registry()

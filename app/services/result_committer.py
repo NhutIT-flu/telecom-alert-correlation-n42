@@ -263,6 +263,8 @@ class ResultCommitter:
             if action == "CLOSE":
                 if alert.workflow == "closed":
                     return alert.version
+                if alert.review_required:
+                    raise ValueError("CLOSE requires resolved evidence review")
                 if alert.signal != "recovered":
                     raise ValueError("CLOSE requires a committed recovered signal")
                 if alert.version != expected_version:
@@ -416,5 +418,89 @@ class ResultCommitter:
                 event_count=alert.count + added_count,
             ),
             locators,
+            source="correction",
+        )
+
+    def apply_bgp(self, cursor, rule, group, original, execution, context):
+        """Write handler facts in the batch transaction; never commit here."""
+        from app.store.bgp_results import apply_bgp_results
+
+        return apply_bgp_results(self, cursor, rule, group, original, execution, context)
+
+    def resolve_evidence_review(self, cursor, alert_id, *, expected_version, frontier, evidence, proof):
+        """Internal engine operation; operator ACK/CLOSE cannot resolve review.
+
+        Proof is the complete typed BGP execution and its certified frontier.
+        Validate the positive Established event again against the current DB row.
+        """
+        from app.services.bgp_runtime import BgpExecution
+
+        if (
+            not isinstance(proof, BgpExecution)
+            or proof.evaluation_status != "READY"
+            or not proof.correction
+            or proof.review_required
+            or proof.state is None
+            or proof.state.phase != "ESTABLISHED"
+            or proof.state.last_state != "ESTABLISHED"
+            or proof.state.activation_effective_at is None
+            or frontier < proof.state.activation_effective_at
+            or not evidence
+        ):
+            raise ValueError("complete Established rebuild proof required")
+        _require_utc(frontier)
+        alert = self.lock(cursor, alert_id)
+        if alert.workflow == "closed":
+            raise ValueError("closed alerts are immutable")
+        locator = proof.state.last_locator
+        if locator not in evidence:
+            raise ValueError("resolution must reference the final Established observation")
+        cursor.execute(
+            """SELECT e.event_time,e.attributes,e.device_id FROM events e
+               JOIN alert_events ae ON ae.event_id=e.id AND ae.event_received_at=e.received_at
+                 AND ae.correlation_scope=e.correlation_scope AND ae.evidence_active
+                 AND ae.relation_type='recovery' AND ae.alert_id=%s
+               WHERE e.id=%s AND e.received_at=%s AND e.correlation_scope=%s
+                 AND e.event_type='bgp_session_observation'""",
+            (str(alert_id), str(locator.event_id), locator.received_at, self.scope),
+        )
+        row = cursor.fetchone()
+        if (
+            row is None
+            or row[0] != proof.state.last_time
+            or row[0] > frontier
+            or row[1].get("session_state") != "ESTABLISHED"
+            or str(row[2]) != alert.group_values.get("device_id")
+            or any(row[1].get(k) != alert.group_values.get(k) for k in ("peer_ip", "routing_instance"))
+        ):
+            raise ValueError("resolution evidence does not match the alert session")
+        if not alert.review_required and alert.signal == "recovered":
+            cursor.execute(
+                """SELECT 1 FROM alert_state_history WHERE alert_id=%s
+                AND reason_code='EVIDENCE_REVIEW_RESOLVED_ESTABLISHED' AND effective_at=%s
+                AND changed_event_locators @> %s::jsonb""",
+                (str(alert_id), frontier, json.dumps([locator.model_dump(mode="json")])),
+            )
+            if cursor.fetchone():
+                return alert.version
+        if alert.version != expected_version:
+            raise ValueError("alert version changed before review resolution")
+        if not alert.review_required or alert.signal not in ("active", "recovered"):
+            raise ValueError("unclosed evidence review required")
+        cursor.execute(
+            """UPDATE alerts SET signal_status='recovered',evidence_review_required=false
+               WHERE id=%s AND state_version=%s RETURNING state_version""",
+            (str(alert_id), alert.version),
+        )
+        version = cursor.fetchone()[0]
+        return self.record(
+            cursor,
+            alert_id,
+            version,
+            frontier,
+            "EVIDENCE_REVIEW_RESOLVED_ESTABLISHED",
+            alert.state(),
+            dict(alert.state(), signal_status="recovered", evidence_review_required=False),
+            [item.model_dump(mode="json") for item in evidence],
             source="correction",
         )

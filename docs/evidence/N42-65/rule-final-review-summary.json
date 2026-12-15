@@ -1,0 +1,57 @@
+{
+  "status": "PASS_WITH_EXTERNAL_ACCEPTANCE_PENDING",
+  "scope": "User-authorized items1-4: normalized rule tests, traceability, Python3.12, independent review",
+  "test_runs": [
+    {
+      "artifact": "rule-regression-py312.xml",
+      "tests": 510,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 321.508
+    },
+    {
+      "artifact": "bgp-review-regression-py312.xml",
+      "tests": 45,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 124.908
+    },
+    {
+      "artifact": "rule-acceptance-extra-py312.xml",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 1.567
+    },
+    {
+      "artifact": "rule-input-load-extra-py312.xml",
+      "tests": 52,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 3.574
+    },
+    {
+      "artifact": "rule-bootstrap-py312.xml",
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 3.716
+    }
+  ],
+  "functional_requirements": 50,
+  "success_criteria": 15,
+  "acceptance_cases": 56,
+  "bgp_enabled": false,
+  "review_unresolved_P1_P2": 0,
+  "external_acceptance_pending": [
+    "Cisco raw/profile/normalizer identity and unique diagnostic linking",
+    "real clock/coverage publisher",
+    "trusted audited administrative blocked-rebuild recovery API",
+    "raw-to-display latency/DB/WAL and full storage/resource budget"
+  ]
+}

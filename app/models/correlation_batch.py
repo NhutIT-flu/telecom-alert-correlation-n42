@@ -55,6 +55,18 @@ def fingerprint(event: NormalizedEvent) -> str:
 def group_for(candidate: RuleCandidate, event: NormalizedEvent) -> GroupKey:
     rule = candidate.rule
     version = canonical_rule_version(rule.version)
+    if rule.handler_key == "bgp_peer_down":
+        from app.services.handler_contract import GroupIdentity
+
+        return GroupIdentity(
+            rule.rule_key,
+            version,
+            rule.handler_revision,
+            event.correlation_scope,
+            tuple(
+                (name, str(event.device_id) if name == "device_id" else event.fields[name]) for name in rule.group_by
+            ),
+        )
     return GroupKey(
         rule.rule_key,
         version,
@@ -68,11 +80,17 @@ def group_for(candidate: RuleCandidate, event: NormalizedEvent) -> GroupKey:
 def input_guard(event: NormalizedEvent, rule_id: UUID | str, reason_code: str) -> dict:
     name = event.fields.get("interface_name")
     known_name = isinstance(name, str) and bool(name.strip())
+    bgp = event.event_type in ("bgp_session_observation", "bgp_session_diagnostic")
+    instance, peer = event.fields.get("routing_instance"), event.fields.get("peer_ip")
+    known_bgp = bgp and all(isinstance(x, str) and x.strip() for x in (instance, peer))
     return {
+        **({"routing_instance": instance, "peer_ip": peer} if known_bgp else {}),
         "kind": "BLOCKED_FOR_QUIET",
         "rule_id": str(rule_id),
         "reason_code": reason_code,
-        "scope_kind": "group" if event.device_id and known_name else ("device" if event.device_id else "scope"),
+        "scope_kind": (
+            "group" if event.device_id and (known_name or known_bgp) else ("device" if event.device_id else "scope")
+        ),
         "device_id": str(event.device_id) if event.device_id else None,
         "interface_name": name if known_name else None,
         "causal_event_id": str(event.event_id),

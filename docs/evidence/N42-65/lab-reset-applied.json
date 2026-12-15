@@ -1,0 +1,25 @@
+{
+  "applied_at_utc": "2026-12-10T15:24:51.391255+00:00",
+  "database": "n42",
+  "container_id": "9a6e92d4ed98",
+  "rules": [
+    [
+      "bgp_peer_down",
+      false,
+      null
+    ],
+    [
+      "interface_link_flap",
+      true,
+      "2026-12-10 15:24:50.558377+00:00"
+    ]
+  ],
+  "sql_sha256": {
+    "docker/migrations/20261201_n42_storage_v2_fresh.sql": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+    "docker/migrations/20261210_n42_38_activation_guard.sql": "95b43a665b7bbebabb8bc93f8d4ce97b1f683d3477223456fb23baa206f26581",
+    "docker/migrations/20261210_n42_65_evidence_roles.sql": "67d9f6ce8542767e48233c47a542a55c533382a747bcbc7216e1a87e7af477e3",
+    "docker/default-rules.sql": "533ec43aea92bbba7c13d58584282010c9e4d3b9dfa1939fe5b417176c94c50a"
+  },
+  "schema_backup": "docs\\evidence\\N42-65\\lab-schema-before-storage-v2-20261210T152450Z.sql",
+  "transaction_committed": true
+}

@@ -1,0 +1,6 @@
+{
+  "measurement": "process sample during load; Windows peak working set",
+  "rss_bytes": 57872384,
+  "peak_working_set_bytes": 58601472,
+  "cpu_seconds_so_far": 560.46875
+}

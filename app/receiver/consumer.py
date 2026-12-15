@@ -14,6 +14,7 @@ from app.services.cisco_parser import (
     NON_CISCO_SYSLOG_FACILITIES,
     RE_IOS_XR_CARD,
     RE_JUNIPER_MARKER,
+    RE_JUNIPER_STRUCTURED_MARKER,
     CiscoNormalizer,
     _parse_tz_token,
 )
@@ -114,7 +115,7 @@ def _looks_like_juniper(text: str) -> bool:
 
 def _looks_like_cisco(text: str) -> bool:
     """Nhận diện chữ ký Cisco IOS XR / IOS / Nexus kể cả khi bản tin lỗi timestamp/header."""
-    if RE_HUAWEI_MARKER.search(text) or RE_JUNIPER_MARKER.search(text) or _looks_like_juniper(text):
+    if RE_HUAWEI_MARKER.search(text) or RE_JUNIPER_STRUCTURED_MARKER.search(text):
         return False
     if RE_IOS_XR_CARD.search(text):
         return True

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import math
 import os
@@ -44,6 +45,8 @@ from app.workers.batch_insert import (
     BatchInsertWorker,
     BatchWriterConfig,
 )
+
+from app.services.rule_bootstrap import bootstrap_rules_from_environment
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +161,7 @@ async def lifespan(application: FastAPI):
 @asynccontextmanager
 async def _pipeline_lifespan(application: FastAPI):
     _configure_app_logging()
+    await asyncio.to_thread(bootstrap_rules_from_environment)
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
     receiver: Optional[SyslogReceiverServer] = None

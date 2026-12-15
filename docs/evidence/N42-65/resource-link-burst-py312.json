@@ -1,0 +1,84 @@
+{
+  "scenario": "link-burst",
+  "python": "3.12.16",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "baseline_peak_working_set_bytes": 44490752,
+  "whole_probe_peak_working_set_bytes": 105857024,
+  "cpu_seconds": 468.438,
+  "wall_seconds": 482.632,
+  "measurement_scope": "whole isolated process incl measurement/serialization overhead; deep graphs deduplicate aliases; checkpoint heap only, no app indexes/WAL/raw/DB SLA",
+  "result": {
+    "pattern": "burst",
+    "transitions": 900000,
+    "activated_groups": 1000,
+    "recovered_groups": 1000,
+    "maximum_threshold_markers": 5000,
+    "maximum_retained_observations": 32000,
+    "snapshots": [
+      {
+        "stage": "after_0_transitions",
+        "groups": 1000,
+        "state_graph_bytes": 822334,
+        "observation_graph_bytes_isolated_nonadditive": 621618,
+        "threshold_markers": 0,
+        "threshold_tuple_container_bytes": 40000,
+        "observations": 1000,
+        "maximum_observations_per_group": 1,
+        "checkpoint_json_bytes_total": 353000,
+        "checkpoint_json_bytes_max": 353,
+        "process_peak_working_set_bytes": 47763456
+      },
+      {
+        "stage": "after_450000_transitions",
+        "groups": 1000,
+        "state_graph_bytes": 11938367,
+        "observation_graph_bytes_isolated_nonadditive": 11657691,
+        "threshold_markers": 5000,
+        "threshold_tuple_container_bytes": 80000,
+        "observations": 32000,
+        "maximum_observations_per_group": 32,
+        "checkpoint_json_bytes_total": 5500000,
+        "checkpoint_json_bytes_max": 5500,
+        "process_peak_working_set_bytes": 90947584
+      },
+      {
+        "stage": "after_900000_transitions",
+        "groups": 1000,
+        "state_graph_bytes": 11938367,
+        "observation_graph_bytes_isolated_nonadditive": 11657691,
+        "threshold_markers": 5000,
+        "threshold_tuple_container_bytes": 80000,
+        "observations": 32000,
+        "maximum_observations_per_group": 32,
+        "checkpoint_json_bytes_total": 5500000,
+        "checkpoint_json_bytes_max": 5500,
+        "process_peak_working_set_bytes": 105857024
+      },
+      {
+        "stage": "recovered_and_cold_pruned",
+        "groups": 1000,
+        "state_graph_bytes": 870362,
+        "observation_graph_bytes_isolated_nonadditive": 621646,
+        "threshold_markers": 0,
+        "threshold_tuple_container_bytes": 40000,
+        "observations": 1000,
+        "maximum_observations_per_group": 1,
+        "checkpoint_json_bytes_total": 439000,
+        "checkpoint_json_bytes_max": 439,
+        "process_peak_working_set_bytes": 105857024
+      }
+    ],
+    "hot_checkpoint_storage": {
+      "checkpoint_rows": 1000,
+      "jsonb_column_bytes_total": 1048220,
+      "jsonb_column_bytes_max": 1074,
+      "temporary_heap_and_toast_bytes": 1204224
+    },
+    "cold_checkpoint_storage": {
+      "checkpoint_rows": 1000,
+      "jsonb_column_bytes_total": 488000,
+      "jsonb_column_bytes_max": 488,
+      "temporary_heap_and_toast_bytes": 581632
+    }
+  }
+}

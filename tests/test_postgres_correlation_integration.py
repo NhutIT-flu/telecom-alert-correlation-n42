@@ -287,7 +287,19 @@ def test_dispatcher_keeps_retired_open_alert_owner_and_uses_new_revision_for_fre
 
 @pytest.mark.parametrize(
     "blocker",
-    [None, "active", "pending", "failed", "inflight", "generation", "idle", "deadline", "guard", "algorithm_history"],
+    [
+        None,
+        "active",
+        "pending",
+        "failed",
+        "inflight",
+        "generation",
+        "idle",
+        "deadline",
+        "guard",
+        "guard_array",
+        "algorithm_history",
+    ],
 )
 def test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards(isolated_db, blocker) -> None:
     db = isolated_db
@@ -319,6 +331,9 @@ def test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards(isolate
         if blocker == "guard":
             cursor.execute("""UPDATE events SET correlation_details=correlation_details ||
                 '{"guard":{"kind":"BLOCKED_FOR_QUIET","scope_kind":"scope"}}'::jsonb""")
+        if blocker == "guard_array":
+            cursor.execute("""UPDATE events SET correlation_details=correlation_details ||
+                '{"guards":[{"kind":"BLOCKED_FOR_QUIET","scope_kind":"scope"}]}'::jsonb""")
     db.commit()
     if blocker in ("pending", "failed"):
         seed_rule_and_event(db, number=100, seconds=200)

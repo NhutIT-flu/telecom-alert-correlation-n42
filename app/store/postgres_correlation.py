@@ -41,6 +41,7 @@ class PostgresCorrelationStore:
         self._registry_snapshot: RegistrySnapshot | None = None
         self._registry_signature = None
         self._rule_ids = {}
+        self._invalidated_cache_groups = set()
 
     def acquire_owner(self) -> None:
         with self.connection.cursor() as cursor:
@@ -74,7 +75,7 @@ class PostgresCorrelationStore:
                 cursor.execute(
                     """SELECT s.checkpoint_version,s.updated_at<=now()-interval '60 seconds',
                               s.next_check_at IS NULL OR s.next_check_at<=%s,
-                              r.definition,s.state_payload
+                              r.definition,s.state_payload,s.state_schema_version,r.handler_key
                        FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
                        WHERE s.rule_id=%s AND s.correlation_scope=%s AND s.group_values=%s::jsonb
                        FOR UPDATE OF s""",
@@ -83,6 +84,10 @@ class PostgresCorrelationStore:
                 row = cursor.fetchone()
                 if row is None or row[0] != expected_version or not row[1] or not row[2]:
                     return False
+                if row[6] == "bgp_peer_down":
+                    from app.store.bgp_batch import can_evict_bgp_group
+
+                    return can_evict_bgp_group(self, cursor, group, row, source_cutoff, allow_batch_id)
                 # Use this group's own revision, not the incoming group's window.
                 definition = LinkFlapDefinition.model_validate(row[3])
                 state = restore_checkpoint(group, row[4], expected_version)
@@ -109,13 +114,16 @@ class PostgresCorrelationStore:
                            e.attributes->>'interface_name'=%s
                            OR NULLIF(BTRIM(e.attributes->>'interface_name'),'') IS NULL
                            OR jsonb_typeof(e.attributes->'interface_name') IS DISTINCT FROM 'string'))))
-                       OR EXISTS(SELECT 1 FROM events e WHERE e.correlation_scope=%s
-                         AND e.correlation_details->'guard'->>'kind'='BLOCKED_FOR_QUIET'
-                         AND e.correlation_details->'guard'->>'released_at' IS NULL
-                         AND (e.correlation_details->'guard'->>'scope_kind'='scope'
-                           OR (e.correlation_details->'guard'->>'device_id'=%s AND (
-                             e.correlation_details->'guard'->>'scope_kind'='device'
-                             OR e.correlation_details->'guard'->>'interface_name'=%s))))""",
+                       OR EXISTS(SELECT 1 FROM events e CROSS JOIN LATERAL jsonb_array_elements(
+                         CASE WHEN jsonb_typeof(e.correlation_details->'guards')='array'
+                              THEN e.correlation_details->'guards'
+                              ELSE jsonb_build_array(e.correlation_details->'guard') END) g
+                         WHERE e.correlation_scope=%s AND g->>'kind'='BLOCKED_FOR_QUIET'
+                         AND g->>'released_at' IS NULL
+                         AND (g->>'rule_id' IS NULL OR g->>'rule_id'=%s)
+                         AND (g->>'scope_kind' IN ('scope','source')
+                           OR (g->>'device_id'=%s AND (g->>'scope_kind'='device'
+                             OR g->>'interface_name'=%s))))""",
                     (
                         group.rule_key,
                         self.scope,
@@ -127,6 +135,7 @@ class PostgresCorrelationStore:
                         str(group.device_id),
                         group.interface_name,
                         self.scope,
+                        str(rule_id),
                         str(group.device_id),
                         group.interface_name,
                     ),
@@ -148,6 +157,10 @@ class PostgresCorrelationStore:
 
     @staticmethod
     def _group_values(group: GroupKey) -> str:
+        from app.services.handler_contract import GroupIdentity
+
+        if isinstance(group, GroupIdentity):
+            return json.dumps(dict(group.values))
         return json.dumps({"device_id": str(group.device_id), "interface_name": group.interface_name})
 
     def load_pending_event(self, event_id: UUID, received_at: datetime) -> NormalizedEvent | None:
@@ -289,6 +302,12 @@ class PostgresCorrelationStore:
             )
             row = cursor.fetchone()
         self.connection.commit()
+        from app.services.handler_contract import GroupIdentity
+
+        if isinstance(group_key, GroupIdentity):
+            from app.store.bgp_batch import restore_bgp_checkpoint
+
+            return restore_bgp_checkpoint(row)
         if row is None:
             return Checkpoint(0, (), True)
         schema_version, payload, checkpoint_version = row
@@ -497,9 +516,17 @@ class PostgresCorrelationStore:
             if rejected and self._registry_snapshot is not None and saved == publication(self._registry_snapshot):
                 snapshot = self._registry_snapshot
                 candidate = self._rule_registry
+            cancelled = set()
+            if receipt is None and not rejected and any(rule.handler_key == "bgp_peer_down" for rule in snapshot.rules):
+                from app.store.bgp_batch import cancel_replaced_candidates
+
+                cancelled = cancel_replaced_candidates(self, cursor, snapshot)
+
             self._save_registry_acceptance(cursor, saved)
             source_signature = signature(saved)
+
         # Never move RAM ahead of a confirmed acceptance commit.
+        self._invalidated_cache_groups.update(cancelled)
         before = (
             {(r.rule_key, r.version, r.enabled) for r in self._registry_snapshot.rules}
             if self._registry_snapshot
@@ -529,11 +556,23 @@ class PostgresCorrelationStore:
             cursor.execute(
                 """SELECT id,event_type,event_time,time_status,received_at,device_id,correlation_scope,
                           attributes,source_metadata,normalization_status,correlation_status
-                   FROM events WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
+                   FROM events e WHERE correlation_scope=%s AND normalization_status IN ('success','partial')
                      AND correlation_status='pending' AND (event_time<=%s OR event_time IS NULL)
                      AND (correlation_details->'rebuild'->>'status' IS DISTINCT FROM 'BLOCKED_REBUILD'
                           OR correlation_details->'rebuild'->>'reason_code' IN
-                             ('LATE_HISTORY_OR_ALERT','LATE_THRESHOLD_RECONCILIATION'))
+                             ('LATE_HISTORY_OR_ALERT','LATE_THRESHOLD_RECONCILIATION')
+                          OR (event_type='bgp_session_observation'
+                              AND correlation_details->'rebuild'->>'reason_code' IN
+                                  ('HISTORY_COVERAGE_UNPROVEN','GROUP_REBUILD_BARRIER')
+                              AND EXISTS(SELECT 1 FROM rule_group_states s JOIN rules r ON r.id=s.rule_id
+                                  WHERE r.handler_key='bgp_peer_down' AND s.correlation_scope=e.correlation_scope
+                                    AND s.rule_id::text=e.correlation_details->'rule_dispositions'->0->>'rule_id'
+                                    AND s.group_values->>'device_id'=e.device_id::text
+                                    AND s.group_values->>'routing_instance'=e.attributes->>'routing_instance'
+                                    AND s.group_values->>'peer_ip'=e.attributes->>'peer_ip'
+                                    AND e.event_time<=GREATEST(
+                                        (s.state_payload->>'last_time')::timestamptz,
+                                        (s.state_payload->>'activation_effective_at')::timestamptz))))
                    ORDER BY event_time NULLS FIRST,received_at,id LIMIT %s""",
                 (self.scope, source_cutoff, limit),
             )
@@ -613,7 +652,11 @@ class PostgresCorrelationStore:
     def _write_checkpoint(self, cursor, group_key, expected_version, event, checkpoint, next_check_at):
         if checkpoint.version != expected_version + 1:
             raise RuntimeError("checkpoint generation must advance exactly once per operation")
-        payload = checkpoint_payload(checkpoint)
+        from app.models.bgp_rule import BgpState
+
+        payload = (
+            checkpoint.model_dump(mode="json") if isinstance(checkpoint, BgpState) else checkpoint_payload(checkpoint)
+        )
         encoded = json.dumps(payload)
         if len(encoded.encode()) > 262_144:
             raise RuntimeError("checkpoint payload budget exceeded")
@@ -752,6 +795,12 @@ class PostgresCorrelationStore:
                 or inflight.get("owner_instance_id") != self.owner_instance_id
             ):
                 return 0
+        from app.store.bgp_batch import run_bgp_deadlines
+
+        if self._registry_snapshot is None or any(
+            rule.handler_key == "bgp_peer_down" for rule in self._registry_snapshot.rules
+        ):
+            resolved += run_bgp_deadlines(self, cursor, decision, limit=limit, touched=touched)
         cursor.execute(
             """SELECT s.rule_id,s.group_values,s.next_check_at,s.state_payload,a.id,a.state_version,
                       a.signal_status,a.workflow_status,a.event_count,a.last_seen,a.evidence_review_required,
@@ -760,7 +809,7 @@ class PostgresCorrelationStore:
                JOIN alerts a ON a.rule_key=r.rule_key AND a.rule_version=r.version
                  AND a.correlation_scope=s.correlation_scope
                  AND a.group_values=s.group_values AND a.workflow_status<>'closed'
-               WHERE s.correlation_scope=%s AND s.next_check_at<=%s
+               WHERE r.handler_key='link_flap' AND s.correlation_scope=%s AND s.next_check_at<=%s
                  AND a.signal_status='active' AND NOT a.evidence_review_required
                ORDER BY s.next_check_at LIMIT %s FOR UPDATE OF s,a""",
             (self.scope, cutoff, limit),

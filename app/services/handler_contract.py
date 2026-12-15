@@ -36,17 +36,23 @@ class GroupIdentity:
 
 @dataclass(frozen=True)
 class HistoryPolicy:
-    horizon_seconds: int
-    lookback_seconds: int
+    horizon_seconds: int | None
+    lookback_seconds: int | None
     requires_baseline: bool = True
     max_rounds: int = 3
     max_observations: int = 20_000
     query_timeout_seconds: int = 2
+    live_fact_history: bool = False
 
     def __post_init__(self):
+        if type(self.live_fact_history) is not bool:
+            raise ValueError("invalid history scope policy")
+        for value in (self.horizon_seconds, self.lookback_seconds):
+            if value is None and self.live_fact_history:
+                continue
+            if type(value) is not int or value <= 0:
+                raise ValueError("invalid history time limit")
         for value in (
-            self.horizon_seconds,
-            self.lookback_seconds,
             self.max_rounds,
             self.max_observations,
             self.query_timeout_seconds,
