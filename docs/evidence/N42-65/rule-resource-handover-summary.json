@@ -1,0 +1,20 @@
+{
+  "status": "READY_FOR_RULE_HANDOFF_EXTERNAL_GATES_PENDING",
+  "bgp_enabled": false,
+  "open_rule_implementation_or_resource_work": [],
+  "original_tasks": 85,
+  "task_status_counts": {
+    "ADMIN_NOT_REQUESTED": 1,
+    "DONE_RULE_SCOPE": 63,
+    "EXTERNAL_GATE_PENDING": 10,
+    "PARTIAL_EXTERNAL": 11
+  },
+  "tests": 524,
+  "evidence": "RULE_RESOURCE_HANDOVER.md",
+  "resource_bounds": {
+    "threshold_markers_1000_groups": 5000,
+    "max_bgp_refs_per_group": 512,
+    "max_writer_json_bytes": 94430,
+    "history_limit": 20000
+  }
+}

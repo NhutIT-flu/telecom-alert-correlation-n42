@@ -1,6 +1,6 @@
 # Danh sách công việc (Tasks): Biểu đồ thống kê cảnh báo (N42-41)
 
-**Input**: [spec.md](file:///d:/HKDN/telecom-alert-correlation-n42/specs/001-alert-statistics-chart/spec.md), [plan.md](file:///d:/HKDN/telecom-alert-correlation-n42/specs/001-alert-statistics-chart/plan.md)  
+**Input**: [spec.md](file:///d:/HKDN/telecom-alert-correlation-n42/specs/001-alert-statistics-chart/spec.md), [plan.md](file:///d:/HKDN/telecom-alert-correlation-n42/specs/001-alert-statistics-chart/plan.md)
 **Branch**: `feature/N42-41-realtime-chartjs`
 
 ## Phase 1: Thiết lập (Setup)

@@ -96,6 +96,10 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
     """
     from app.handlers.link_flap import LinkFlapHandler
 
+    from app.handlers.bgp_peer_down import BgpPeerDownHandler
+
+    if isinstance(rule.handler, BgpPeerDownHandler):
+        return classify_bgp_input(event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified)
     if not isinstance(rule.handler, LinkFlapHandler):
         raise ValueError("registered handler requires an input/storage adapter")
     decision = classify_link_flap_input(
@@ -123,3 +127,69 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
             except ValueError:
                 return InputDecision("INVALID_FOR_RULE", "INVALID_FIELD_VALUE")
     return decision
+
+
+def classify_bgp_input(event, *, scope, source_cutoff, time_verified):
+    """Validate BGP observations separately from confirmed reason-only diagnostics."""
+    from ipaddress import ip_address
+    from uuid import UUID
+
+    if event.correlation_scope != scope:
+        return InputDecision("NOT_APPLICABLE", "OUT_OF_SCOPE")
+    if event.event_type not in ("bgp_session_observation", "bgp_session_diagnostic"):
+        return InputDecision("NOT_APPLICABLE", "UNSUPPORTED_EVENT_TYPE")
+    fields = event.fields
+    diagnostic = event.event_type == "bgp_session_diagnostic"
+    if diagnostic and "session_state" in fields:
+        return InputDecision("INVALID_FOR_RULE", "DIAGNOSTIC_MUST_NOT_OBSERVE_STATE")
+    if diagnostic and not any(name in fields for name in ("related_event_id", "related_event_received_at")):
+        return InputDecision("NOT_APPLICABLE", "UNLINKED_DIAGNOSTIC")
+    if event.device_id is None:
+        return InputDecision("INVALID_FOR_RULE", "MISSING_DEVICE")
+    instance = fields.get("routing_instance")
+    if not isinstance(instance, str) or not instance.strip() or len(instance) > 255:
+        return InputDecision("INVALID_FOR_RULE", "MISSING_GROUP_FIELD")
+    try:
+        peer = fields["peer_ip"]
+        if not isinstance(peer, str) or str(ip_address(peer)) != peer:
+            raise ValueError("noncanonical peer")
+    except (KeyError, ValueError):
+        return InputDecision("INVALID_FOR_RULE", "INVALID_PEER")
+    if not bgp_peer_identity_supported(peer):
+        return InputDecision("INVALID_FOR_RULE", "INSUFFICIENT_SESSION_IDENTITY")
+    if "peer_as" in fields and (type(fields["peer_as"]) is not int or not 1 <= fields["peer_as"] <= 4294967295):
+        return InputDecision("INVALID_FOR_RULE", "INVALID_PEER_AS")
+    if "down_reason" in fields and fields["down_reason"] not in (
+        "administrative_shutdown",
+        "user_reset",
+        "hold_timer_expired",
+        "unknown",
+    ):
+        return InputDecision("INVALID_FOR_RULE", "INVALID_DOWN_REASON")
+    if diagnostic:
+        try:
+            UUID(str(fields.get("related_event_id")))
+            stamp = fields.get("related_event_received_at")
+            stamp = datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp
+            if not isinstance(stamp, datetime) or stamp.utcoffset() != timezone.utc.utcoffset(stamp):
+                raise ValueError("invalid related locator")
+        except (ValueError, TypeError):
+            return InputDecision("INVALID_FOR_RULE", "INVALID_DIAGNOSTIC_LINK")
+        if event.source_metadata.get("bgp_diagnostic_link_verified") is not True:
+            return InputDecision("NOT_APPLICABLE", "DIAGNOSTIC_LINK_UNVERIFIED")
+    elif fields.get("session_state") not in ("DOWN", "ESTABLISHED"):
+        return InputDecision("INVALID_FOR_RULE", "INVALID_SESSION_STATE")
+    if not has_source_time_evidence(event, clock_verified=time_verified):
+        return InputDecision("INVALID_FOR_RULE", "UNKNOWN_EVENT_TIME")
+    if event.event_time > source_cutoff:
+        return InputDecision("DEFER", "NOT_FINALIZED_YET")
+    return InputDecision("APPLY")
+
+
+def bgp_peer_identity_supported(peer):
+    """Revision1 has no local-endpoint key; link-local scopes are unsupported."""
+    from ipaddress import ip_address
+
+    address = ip_address(peer)
+    mapped = getattr(address, "ipv4_mapped", None)
+    return not (address.is_link_local or "%" in peer or (mapped is not None and mapped.is_link_local))
