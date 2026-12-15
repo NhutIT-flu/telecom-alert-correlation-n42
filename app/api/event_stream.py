@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
@@ -11,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from app.store import event_stream as stream_store
 from app.store.event_stream import StreamCursorExpired
 from app.store.event_read import EventStoreUnavailable
+from app.security import local_auth
 
 router = APIRouter(prefix="/v1/events", tags=["Events"])
 _active_streams = 0
@@ -111,9 +113,25 @@ async def event_stream(
     async def frames():
         global _active_streams
         current = position
+        auth_state = getattr(getattr(request, "app", None), "state", None)
+        auth_token = (
+            request.cookies.get(local_auth.cookie_settings()[0])
+            if getattr(auth_state, "user_auth_mode", None) == "local"
+            else None
+        )
+        next_auth_check = 0.0
         try:
             yield "event: ready\ndata: " + json.dumps({"cursor": stream_store.encode(current, fh)}) + "\n\n"
             while not await request.is_disconnected():
+                if auth_token and time.monotonic() >= next_auth_check:
+                    try:
+                        actor = await asyncio.to_thread(local_auth.resolve, auth_token, touch=False)
+                    except Exception:
+                        return
+                    if actor is None or not local_auth.has_permission(actor, "stream.read"):
+                        yield 'event: reset\ndata: {"code":"AUTH_EXPIRED"}\n\n'
+                        return
+                    next_auth_check = time.monotonic() + 10
                 try:
                     items, more, watermark = await asyncio.to_thread(
                         stream_store.read, dsn, **filters, after=current, limit=100

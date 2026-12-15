@@ -15,6 +15,10 @@ from app.api.alert_stream import router as alert_stream_router
 from app.api.alerts import router as alerts_router
 from app.api.statistics import router as statistics_router
 from app.api.devices import router as devices_router
+from app.api.user_auth import router as user_auth_router
+from app.api.users import router as users_router
+from app.security.http_policy import local_auth_middleware
+from app.security.local_auth import is_http_loopback_origin
 from app.pipeline.device_cache import DeviceRegistryCache
 from app.store.device_registry import DeviceRegistryStore
 from app.api.health import router as health_router
@@ -352,6 +356,23 @@ def create_app(
     )
     application.add_exception_handler(RequestValidationError, request_validation_handler)
     application.add_middleware(IngestBodyLimit)
+    auth_mode = os.getenv("N42_USER_AUTH_MODE", "prototype")
+    if auth_mode not in ("prototype", "local"):
+        raise ValueError("N42_USER_AUTH_MODE must be prototype or local")
+    auth_origin = os.getenv("N42_USER_AUTH_ORIGIN", "")
+    loopback_lab = os.getenv("N42_USER_AUTH_ALLOW_HTTP_LOOPBACK") == "true"
+    if auth_mode == "local" and not (
+        auth_origin.startswith("https://")
+        and not auth_origin.endswith("/")
+        or loopback_lab
+        and is_http_loopback_origin(auth_origin)
+    ):
+        raise ValueError("N42_USER_AUTH_ORIGIN must be HTTPS, or explicit HTTP loopback lab origin")
+    application.state.user_auth_mode = auth_mode
+    application.state.user_auth_origin = auth_origin
+    application.middleware("http")(local_auth_middleware)
+    application.include_router(user_auth_router, prefix="/api")
+    application.include_router(users_router, prefix="/api")
     if normalization_store_factory is not None:
         application.state.normalization_store_factory = normalization_store_factory
     if source_inventory is not None:

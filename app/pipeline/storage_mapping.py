@@ -5,6 +5,7 @@ import re
 
 from app.models.alert_event import AlertEvent
 from app.models.raw_event import RawEvent
+from app.pipeline.bgp_mapping import map_bgp_observation
 from app.pipeline.contracts import MappedNormalization
 from app.pipeline.source_context import SourceContext
 
@@ -104,6 +105,14 @@ def map_normalized_event(
             diagnostics.append("AMBIGUOUS_INTERFACE_LAYER")
         if "interface_name" not in fields or "interface_state" not in fields:
             diagnostics.append("MISSING_GROUP_FIELD")
+    elif event.vendor == "cisco" and event.mnemonic == "BGP-5-ADJCHANGE":
+        observation = map_bgp_observation(event)
+        if observation is None:
+            diagnostics.append("BGP_PROFILE_UNSUPPORTED")
+        else:
+            event_type = "bgp_session_observation"
+            fields.update(observation)
+            metadata["bgp_profile"] = "lab-adjchange-v1"
     if event.parse_error:
         diagnostics.append(event.parse_error)
     status = "partial" if diagnostics or event.parse_status == "partial" else "success"

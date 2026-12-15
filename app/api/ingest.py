@@ -30,7 +30,11 @@ def get_ingest_queue(request: Request) -> asyncio.Queue[RawEvent]:
 
 def authenticate_device(request):
     cache = getattr(request.app.state, "device_registry_cache", None)
-    if cache is None or os.getenv("N42_REQUIRE_REST_DEVICE_AUTH", "true").lower() in ("false", "0", "no"):
+    if request.app.state.user_auth_mode == "local" and cache is None:
+        raise HTTPException(503, detail="Device registry is unavailable")
+    if request.app.state.user_auth_mode != "local" and (
+        cache is None or os.getenv("N42_REQUIRE_REST_DEVICE_AUTH", "true").lower() in ("false", "0", "no")
+    ):
         return None
     token = request.headers.get("X-Device-Token")
     authorization = request.headers.get("Authorization")

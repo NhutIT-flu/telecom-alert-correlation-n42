@@ -8,7 +8,7 @@ import json
 import os
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -192,7 +192,12 @@ def alert_history(alert_id: UUID, limit: int = Query(50, ge=1, le=100), cursor: 
     return _page(rows, limit, scope, ("state_version",))
 
 
-def _operator(token):
+def _operator(token, request):
+    if request.app.state.user_auth_mode == "local":
+        actor = getattr(request.state, "user_actor", None)
+        if actor is None:
+            raise HTTPException(401, detail={"code": "LOGIN_REQUIRED"})
+        return actor["id"]
     expected = os.getenv("N42_LAB_OPERATOR_TOKEN")
     if not expected:
         raise HTTPException(503, detail={"code": "ALERT_ACTIONS_DISABLED"})
@@ -201,8 +206,8 @@ def _operator(token):
     return "lab-operator"
 
 
-def _change(alert_id, body, token, action):
-    actor = _operator(token)
+def _change(alert_id, body, token, action, request):
+    actor = _operator(token, request)
     try:
         with closing(psycopg2.connect(_dsn(), connect_timeout=3)) as connection:
             committer = ResultCommitter(connection, "live")
@@ -224,10 +229,14 @@ def _change(alert_id, body, token, action):
 
 
 @router.post("/{alert_id}/ack")
-def acknowledge_alert(alert_id: UUID, body: OperatorChange, x_lab_operator_token: str | None = Header(None)):
-    return _change(alert_id, body, x_lab_operator_token, "ACK")
+def acknowledge_alert(
+    alert_id: UUID, body: OperatorChange, request: Request, x_lab_operator_token: str | None = Header(None)
+):
+    return _change(alert_id, body, x_lab_operator_token, "ACK", request)
 
 
 @router.post("/{alert_id}/close")
-def close_alert(alert_id: UUID, body: OperatorChange, x_lab_operator_token: str | None = Header(None)):
-    return _change(alert_id, body, x_lab_operator_token, "CLOSE")
+def close_alert(
+    alert_id: UUID, body: OperatorChange, request: Request, x_lab_operator_token: str | None = Header(None)
+):
+    return _change(alert_id, body, x_lab_operator_token, "CLOSE", request)

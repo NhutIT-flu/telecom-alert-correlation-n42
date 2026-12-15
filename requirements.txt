@@ -9,6 +9,7 @@ uvicorn[standard]==0.54.0
 pydantic==2.14.3
 python-multipart==0.0.20
 psycopg2-binary==2.9.10
+argon2-cffi==25.1.0
 
 # Tests and coverage
 pytest==9.2.0
