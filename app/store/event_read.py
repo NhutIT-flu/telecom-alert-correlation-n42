@@ -45,7 +45,8 @@ _EVENT_SELECT_COLUMNS = """
     e.mnemonic,
     e.category,
     e.message,
-    e.attributes
+    e.attributes,
+    e.source_metadata
 """
 
 
@@ -186,16 +187,20 @@ def _row_to_event_view(row: Mapping[str, Any]) -> EventView:
 
     attrs_raw = row.get("attributes")
     attrs: Mapping[str, Any] = attrs_raw if isinstance(attrs_raw, Mapping) else {}
+    metadata = row.get("source_metadata")
+    details = metadata.get("parser_details", {}) if isinstance(metadata, Mapping) else {}
+    if not isinstance(details, Mapping):
+        details = {}
 
     severity = row.get("severity")
-    vendor_severity = attrs.get("vendor_severity")
+    vendor_severity = attrs.get("vendor_severity", details.get("vendor_severity"))
     if not isinstance(vendor_severity, int) or isinstance(vendor_severity, bool) or not (0 <= vendor_severity <= 7):
         vendor_severity = None
 
-    interface_val = attrs.get("interface")
+    interface_val = attrs.get("interface_name", attrs.get("interface"))
     interface = interface_val.strip() if isinstance(interface_val, str) and interface_val.strip() else None
 
-    state_val = attrs.get("state")
+    state_val = attrs.get("interface_state", attrs.get("state"))
     state = state_val if state_val in ("UP", "DOWN") else None
 
     return EventView(

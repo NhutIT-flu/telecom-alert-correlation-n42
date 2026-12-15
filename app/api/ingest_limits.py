@@ -1,0 +1,35 @@
+"""Bound request bodies before JSON/multipart parsing allocates or spools them."""
+
+from fastapi import HTTPException
+from starlette.responses import JSONResponse
+
+MAX_MESSAGE_BYTES = 65535
+MAX_FILE_BYTES = 10 * 1024 * 1024
+
+
+class IngestBodyLimit:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        limits = {"/api/v1/events/ingest": 1024 * 1024, "/api/v1/events/import-file": MAX_FILE_BYTES + 65536}
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] not in limits:
+            return await self.app(scope, receive, send)
+        limit = limits[scope["path"]]
+        try:
+            length = int(dict(scope["headers"]).get(b"content-length", b"0"))
+        except ValueError:
+            return await JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)(scope, receive, send)
+        if length > limit:
+            return await JSONResponse({"detail": "Ingest request too large"}, status_code=413)(scope, receive, send)
+        count = 0
+
+        async def bounded_receive():
+            nonlocal count
+            message = await receive()
+            count += len(message.get("body", b""))
+            if count > limit:
+                raise HTTPException(status_code=413, detail="Ingest request too large")
+            return message
+
+        return await self.app(scope, bounded_receive, send)

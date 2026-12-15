@@ -1,12 +1,17 @@
 import asyncio
 from datetime import datetime, timezone
 import logging
+import os
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 
 from app.models.ingest import BatchImportResponse, IngestRequest, IngestResponse
 from app.models.raw_event import RawEvent
+from app.api.ingest_limits import MAX_FILE_BYTES, MAX_MESSAGE_BYTES
+from app.api.admin_auth import require_admin_actor
+from app.pipeline.contracts import IngressEnvelope
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +19,39 @@ router = APIRouter(prefix="/v1/events", tags=["Ingestion"])
 
 # Hàng đợi trung chuyển trong bộ nhớ (M1 -> BE2 Pipeline)
 ingest_queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=10_000)
+
+
+def get_ingest_queue(request: Request) -> asyncio.Queue[RawEvent]:
+    runtime = getattr(request.app.state, "normalization_runtime", None)
+    if runtime is not None and (runtime.stopping or runtime.state not in ("running", "degraded")):
+        raise HTTPException(status_code=503, detail="Normalization pipeline is unavailable")
+    return getattr(request.app.state, "ingest_queue", ingest_queue)
+
+
+def authenticate_device(request):
+    cache = getattr(request.app.state, "device_registry_cache", None)
+    if cache is None or os.getenv("N42_REQUIRE_REST_DEVICE_AUTH", "true").lower() in ("false", "0", "no"):
+        return None
+    token = request.headers.get("X-Device-Token")
+    authorization = request.headers.get("Authorization")
+    bearer = None
+    if authorization:
+        parts = authorization.split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            bearer = parts[1]
+    if token is not None and bearer is not None and token != bearer:
+        raise HTTPException(400, detail="Conflicting device authentication tokens")
+    token = token if token is not None else bearer
+    if not token:
+        raise HTTPException(401, detail="Missing device authentication token", headers={"WWW-Authenticate": "Bearer"})
+    device = cache.token_device(token)
+    if device is None:
+        raise HTTPException(401, detail="Invalid device authentication token", headers={"WWW-Authenticate": "Bearer"})
+    if device.status != "active":
+        raise HTTPException(403, detail="Device is disabled")
+    if "api" not in device.channels:
+        raise HTTPException(403, detail="REST ingestion channel is not enabled for this device")
+    return device
 
 
 @router.post(
@@ -29,20 +67,31 @@ async def ingest_event(
     """Tiếp nhận bản tin thô qua REST API, đóng gói thành RawEvent và đẩy vào queue.
 
     Không thực hiện parse nghiệp vụ tại đây (theo nguyên tắc BE1).
+    HTTP 201 là ACK hàng đợi, chưa phải commit DB. Với normalization runtime,
+    event_id được giữ làm raw receipt ID và event ID nếu parse tạo được event.
     """
     client_ip = request.client.host if request.client else "127.0.0.1"
+    device = authenticate_device(request)
     now_utc = datetime.now(timezone.utc)
     event_id = uuid4()
+    encoded = payload.raw_message.encode("utf-8")
+    if len(encoded) > MAX_MESSAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Raw message exceeds 65535 bytes")
+    queue = get_ingest_queue(request)
 
     raw_event = RawEvent(
-        payload=payload.raw_message.encode("utf-8"),
+        payload=encoded,
         source_ip=client_ip,
         received_at=now_utc,
         channel="api",
     )
 
     try:
-        ingest_queue.put_nowait(raw_event)
+        runtime = getattr(request.app.state, "normalization_runtime", None)
+        item = IngressEnvelope(
+            raw_event, device.device_id if device else None, "device_token" if device else None, event_id
+        )
+        queue.put_nowait(item if runtime is not None or device else raw_event)
     except asyncio.QueueFull:
         logger.warning("Ingest queue is full; dropping REST event %s", event_id)
         raise HTTPException(
@@ -65,6 +114,7 @@ async def ingest_event(
 )
 async def import_log_file(
     request: Request,
+    actor: Annotated[str, Depends(require_admin_actor)],
     file: UploadFile = File(..., description="Tệp tin log định dạng text"),
 ) -> BatchImportResponse:
     """Đọc từng dòng trong file log, chuyển thành RawEvent đưa vào queue.
@@ -72,6 +122,9 @@ async def import_log_file(
     Xử lý an toàn: kiểm tra chống Path Traversal (TC-SEC-006), an toàn với file rỗng
     0 byte (TC-ING-013), chịu lỗi dòng hỏng mà không gián đoạn tiến trình (TC-ING-012).
     Không thực hiện parse nghiệp vụ tại đây (theo nguyên tắc BE1).
+    Dòng rỗng, NUL, quá dài hoặc UTF-8 lỗi bị từ chối tại HTTP và có trong
+    error_lines; các dòng đó không được tạo raw receipt. success là số dòng
+    vào queue, không phải số event đã ghi DB.
     """
     filename = file.filename or ""
 
@@ -82,7 +135,10 @@ async def import_log_file(
             detail="Tên tệp không hợp lệ: phát hiện dấu hiệu Path Traversal",
         )
 
-    content = await file.read()
+    content = await file.read(MAX_FILE_BYTES + 1)
+    if len(content) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Log file exceeds 10 MiB")
+    queue = get_ingest_queue(request)
 
     # Bước 3.4 (TC-ING-013): File kích thước 0 byte
     if not content:
@@ -106,7 +162,7 @@ async def import_log_file(
     for line_idx, line in enumerate(raw_lines, 1):
         try:
             decoded = line.decode("utf-8")
-            if "\x00" in decoded or not decoded.strip():
+            if len(line) > MAX_MESSAGE_BYTES or "\x00" in decoded or not decoded.strip():
                 failed += 1
                 error_lines.append(line_idx)
                 continue
@@ -119,7 +175,7 @@ async def import_log_file(
             )
 
             try:
-                ingest_queue.put_nowait(raw_event)
+                queue.put_nowait(raw_event)
                 success += 1
             except asyncio.QueueFull:
                 logger.warning("Ingest queue full during batch file import at line %d", line_idx)
@@ -129,6 +185,9 @@ async def import_log_file(
             failed += 1
             error_lines.append(line_idx)
 
+    runtime = getattr(request.app.state, "normalization_runtime", None)
+    if failed and runtime is not None:
+        runtime.coverage.gap = True
     return BatchImportResponse(
         total=total,
         success=success,

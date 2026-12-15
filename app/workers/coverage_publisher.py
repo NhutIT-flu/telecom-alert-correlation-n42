@@ -8,6 +8,10 @@ from typing import Any
 from app.services.source_coverage import upstream_receipt_blocks, utc_instant
 
 
+class CoverageClockRegression(ValueError):
+    """A time barrier cannot advance until the wall clock catches up."""
+
+
 @dataclass(frozen=True)
 class CoverageProof:
     safe_received_through: datetime
@@ -40,7 +44,7 @@ class PostgresCoveragePublisher:
         if proof.safe_received_through > now_utc:
             raise ValueError("coverage cannot extend into the future")
         if proof.safe_since is not None and proof.safe_since > proof.safe_received_through:
-            raise ValueError("safe_since cannot exceed coverage")
+            raise CoverageClockRegression("safe_since cannot exceed coverage")
         with self.connection:
             with self.connection.cursor() as cursor:
                 cursor.execute(
@@ -55,10 +59,13 @@ class PostgresCoveragePublisher:
                 )
                 heartbeat, prior = cursor.fetchone()
                 if heartbeat > now_utc:
-                    raise ValueError("coverage heartbeat cannot move backwards")
+                    raise CoverageClockRegression(
+                        "coverage heartbeat cannot move backwards: "
+                        f"stored={heartbeat.isoformat()} proposed={now_utc.isoformat()}"
+                    )
                 previous = utc_instant(prior.get("safe_received_through"))
                 if previous is not None and proof.safe_received_through < previous:
-                    raise ValueError("coverage cannot move backwards")
+                    raise CoverageClockRegression("coverage cannot move backwards")
                 cursor.execute(
                     """SELECT EXISTS(SELECT 1 FROM raw_syslogs
                          WHERE correlation_scope=%s AND received_at<=%s

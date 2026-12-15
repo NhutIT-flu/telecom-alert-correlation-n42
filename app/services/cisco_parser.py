@@ -58,7 +58,7 @@ SEVERITY_NUMBER_TO_NORMALIZED: dict[int, NormalizedSeverityType] = {
 
 # Regex kiểm tra PRI hợp lệ (0 hoặc 1-191, không leading zero)
 RE_PRI_PREFIX = re.compile(r"^<(?P<pri_str>[^>]*)>(?P<rest>.*)$", re.DOTALL)
-RE_VALID_PRI = re.compile(r"^(?:0|[1-9]\d{0,2})$")
+RE_VALID_PRI = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
 
 # Regex nhận diện định dạng ngoài phạm vi Cisco (ví dụ Fortinet KV hoặc chữ ký Juniper Junos)
 RE_FORTINET_KV = re.compile(r"^date=\d{4}-\d{2}-\d{2}\s+time=\d{2}:\d{2}:\d{2}\b")
@@ -618,7 +618,11 @@ def parse_cisco_syslog(
     if len(raw) == 0:
         return _make_cisco_fallback(raw, source_ip, received_at, "empty_input")
 
-    if len(raw.encode("utf-8")) > MAX_CISCO_PAYLOAD_BYTES:
+    try:
+        payload_size = len(raw.encode("utf-8"))
+    except UnicodeEncodeError:
+        return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
+    if payload_size > MAX_CISCO_PAYLOAD_BYTES:
         return _make_cisco_fallback(raw, source_ip, received_at, "payload_too_large")
 
     if raw.endswith("\r\n"):
@@ -632,7 +636,7 @@ def parse_cisco_syslog(
         return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
 
     for ch in work_raw:
-        if ord(ch) < 32:
+        if ord(ch) < 32 or ord(ch) == 127:
             return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
 
     if RE_FORTINET_KV.match(work_raw):

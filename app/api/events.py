@@ -25,6 +25,7 @@ from app.store.event_read import (
     compute_filter_hash,
     decode_event_cursor,
 )
+from app.api.event_stream import catch_up
 
 router = APIRouter(prefix="/v1/events", tags=["Events"])
 
@@ -53,6 +54,7 @@ Store = Annotated[EventReader, Depends(event_store)]
 @router.get(
     "",
     response_model=EventListResponse,
+    response_model_exclude_unset=True,
     summary="Truy vấn danh sách sự kiện phân trang theo Cursor",
 )
 def list_events(
@@ -62,8 +64,8 @@ def list_events(
         alias="from",
         description="Mốc thời gian bắt đầu (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
     ),
-    to_time: str = Query(
-        ...,
+    to_time: str | None = Query(
+        None,
         alias="to",
         description="Mốc thời gian kết thúc (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
     ),
@@ -72,8 +74,15 @@ def list_events(
     vendor: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     cursor: Optional[str] = Query(default=None),
+    after: Optional[str] = Query(default=None),
 ) -> EventListResponse:
     """Truy vấn danh sách sự kiện đã chuẩn hóa (`correlation_scope='live'`) theo bộ lọc và con trỏ."""
+    if after is not None:
+        if cursor is not None:
+            raise HTTPException(422, detail={"code": "CURSOR_CONFLICT"})
+        return catch_up(from_time, to_time, hostname, vendor, severity, after, limit)
+    if to_time is None:
+        raise HTTPException(422, detail={"code": "TO_REQUIRED"})
     try:
         query = EventListQuery.model_validate(
             {

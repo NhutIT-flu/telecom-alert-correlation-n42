@@ -14,6 +14,10 @@ class RawEvent:
     payload: bytes
     source_ip: str
     received_at: datetime
-    channel: Literal["udp", "tcp", "file", "api"]
+    channel: Literal["udp", "file", "api"]
     payload_truncated: bool = False
     original_payload_size: Optional[int] = None
+
+    def __post_init__(self):
+        if self.channel not in ("udp", "api", "file"):
+            raise ValueError("unsupported ingestion channel")

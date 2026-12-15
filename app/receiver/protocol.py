@@ -39,12 +39,14 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
         queue: asyncio.Queue[RawEvent],
         metrics: Optional[ReceiverMetrics] = None,
         max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
+        device_cache=None,
     ) -> None:
         if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
             raise ValueError(f"max_payload_bytes phải là số nguyên lớn hơn 0, nhận được: {max_payload_bytes!r}")
         self.queue = queue
         self.metrics = metrics or ReceiverMetrics()
         self.max_payload_bytes = max_payload_bytes
+        self.device_cache = device_cache
         self.transport: Optional[asyncio.DatagramTransport] = None
 
     def connection_made(self, transport: asyncio.DatagramTransport) -> None:  # type: ignore[override]
@@ -61,6 +63,12 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
                 return
 
             source_ip = _extract_source_ip(addr)
+            if self.device_cache is not None and not self.device_cache.authorize_udp(source_ip):
+                if source_ip in self.device_cache.snapshot.disabled_or_non_udp_ips:
+                    self.metrics.udp_rejected_disabled_device += 1
+                else:
+                    self.metrics.udp_rejected_unregistered_ip += 1
+                return
             received_at = datetime.now(timezone.utc)
 
             # TC-ING-004/005 & UC-03 (E2): Giữ trọn gói <= B; gói > B cắt về đúng B

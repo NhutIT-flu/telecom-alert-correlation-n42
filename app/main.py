@@ -1,15 +1,34 @@
-from contextlib import asynccontextmanager
 import asyncio
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 
 from app.api.events import router as events_router
+from app.api.event_raws import router as event_raws_router
+from app.api.event_stream import router as event_stream_router
+from app.api.alert_stream import router as alert_stream_router
+from app.api.alerts import router as alerts_router
+from app.api.statistics import router as statistics_router
+from app.api.devices import router as devices_router
+from app.pipeline.device_cache import DeviceRegistryCache
+from app.store.device_registry import DeviceRegistryStore
 from app.api.health import router as health_router
 from app.api.rules import router as rules_router, rule_read_lifespan
 from app.api.ingest import ingest_queue, router as ingest_router
+from app.api.validation import request_validation_handler
+from app.api.pipeline_health import router as pipeline_health_router
+from app.api.ingest_limits import IngestBodyLimit
+from app.pipeline.runtime import NormalizationRuntime
+from app.pipeline.source_context import SourceInventory
+from app.store.normalization import NormalizationStore
+from app.store import event_stream as stream_store
+from app.store import alert_stream as alert_stream_store
+from app.store.event_read import EventStoreUnavailable
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
     DEFAULT_ROTATION_MODE,
@@ -25,6 +44,7 @@ from app.receiver.server import (
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
 )
+
 from app.workers.batch_insert import (
     DEFAULT_DEAD_LETTER_FALLBACK_PATH,
     BatchInsertWorker,
@@ -34,6 +54,18 @@ from app.workers.batch_insert import (
 from app.services.rule_bootstrap import bootstrap_rules_from_environment
 
 logger = logging.getLogger(__name__)
+
+
+async def _stream_retention_loop(dsn: str, hours: int, prune, label: str) -> None:
+    while True:
+        try:
+            before = datetime.now(timezone.utc) - timedelta(hours=hours)
+            removed = await asyncio.to_thread(prune, dsn, before=before)
+            if removed:
+                logger.info("Pruned %d expired %s stream locators", removed, label)
+        except EventStoreUnavailable:
+            logger.warning("%s stream retention pass failed; will retry", label)
+        await asyncio.sleep(3600)
 
 
 def _parse_int_env(
@@ -105,128 +137,243 @@ async def _pipeline_lifespan(application: FastAPI):
     enable_udp = os.getenv("N42_ENABLE_UDP_RECEIVER", "true").lower() in ("true", "1", "yes")
     enable_udp_consumer = os.getenv("N42_ENABLE_UDP_CONSUMER", "false").lower() in ("true", "1", "yes")
 
-    if enable_udp:
-        udp_host = os.getenv("N42_UDP_HOST", DEFAULT_UDP_HOST)
-        udp_port = _parse_int_env("N42_UDP_PORT", DEFAULT_UDP_PORT, min_value=0, max_value=65535)
-        udp_so_rcvbuf = _parse_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF, min_value=0)
-        udp_queue_size = _parse_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, min_value=1)
-        udp_max_payload_bytes = _parse_int_env("N42_UDP_MAX_PAYLOAD_BYTES", DEFAULT_MAX_UDP_PAYLOAD_BYTES, min_value=1)
-        source_timezone = parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE"))
-        receiver = SyslogReceiverServer(
-            host=udp_host,
-            port=udp_port,
-            queue_size=udp_queue_size,
-            so_rcvbuf=udp_so_rcvbuf,
-            max_payload_bytes=udp_max_payload_bytes,
-        )
-        await receiver.start()
-        application.state.syslog_receiver = receiver
-        application.state.udp_queue = receiver.queue
-
-        if enable_udp_consumer:
-            udp_consumer = RawEventQueueConsumer(queue=receiver.queue, source_timezone=source_timezone)
-            await udp_consumer.start()
-            application.state.udp_consumer = udp_consumer
-
-    # Tích hợp File Watcher / Tailer vào vòng đời ứng dụng (DoD N42-22)
-    file_tailer: Optional[FileTailer] = None
-    enable_tailer = os.getenv("N42_ENABLE_FILE_TAILER", "false").lower() in ("true", "1", "yes")
-    tailer_path = os.getenv("N42_FILE_TAILER_PATH")
-
-    if enable_tailer and tailer_path:
-        lab_dir = os.getenv("N42_LAB_LOGS_DIR")
-        rotation_mode = cast(
-            Literal["rename", "rename_or_truncate"],
-            os.getenv("N42_FILE_TAILER_ROTATION_MODE", DEFAULT_ROTATION_MODE),
-        )
-        rotation_naming = cast(
-            Literal["auto", "logrotate", "sequential"],
-            os.getenv("N42_FILE_TAILER_ROTATION_NAMING", DEFAULT_ROTATION_NAMING),
-        )
-        poll_interval_raw = os.getenv("N42_FILE_TAILER_POLL_INTERVAL", "0.1")
-        try:
-            poll_interval = float(poll_interval_raw)
-        except ValueError as err:
-            raise ValueError(f"N42_FILE_TAILER_POLL_INTERVAL không hợp lệ: '{poll_interval_raw}'") from err
-        config = FileTailerConfig(
-            file_path=tailer_path,
-            allowed_dir=lab_dir,
-            poll_interval=poll_interval,
-            from_beginning=os.getenv("N42_FILE_TAILER_FROM_BEGINNING", "false").lower() in ("true", "1", "yes"),
-            rotation_mode=rotation_mode,
-            rotation_naming=rotation_naming,
-        )
-        file_tailer = FileTailer(config=config, queue=ingest_queue)
-        await file_tailer.start()
-        application.state.file_tailer = file_tailer
-
-    # Tích hợp BatchInsertWorker vào vòng đời ứng dụng (N42-31)
     batch_writer: Optional[BatchInsertWorker] = None
     enable_batch_writer = os.getenv("N42_ENABLE_BATCH_WRITER", "false").lower() in ("true", "1", "yes")
-    if enable_batch_writer:
-        batch_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL") or ""
-        if not batch_dsn.strip():
-            raise ValueError("N42_ENABLE_BATCH_WRITER=true yêu cầu N42_DATABASE_DSN hoặc DATABASE_URL")
-        batch_source = os.getenv("N42_BATCH_WRITER_SOURCE", "udp" if receiver is not None else "ingest").lower()
-        if batch_source not in ("udp", "ingest"):
-            raise ValueError(f"N42_BATCH_WRITER_SOURCE không hợp lệ: '{batch_source}' (chỉ hỗ trợ 'udp' hoặc 'ingest')")
-        if batch_source == "udp":
-            if receiver is None:
-                raise ValueError("N42_BATCH_WRITER_SOURCE=udp yêu cầu N42_ENABLE_UDP_RECEIVER=true")
-            if enable_udp_consumer:
-                raise ValueError(
-                    "Không thể bật đồng thời N42_ENABLE_UDP_CONSUMER và N42_ENABLE_BATCH_WRITER trên cùng udp_queue"
-                )
-        target_queue = receiver.queue if (batch_source == "udp" and receiver is not None) else ingest_queue
-        batch_size = _parse_int_env("N42_BATCH_SIZE", 100, min_value=1)
-        default_max_buffer = max(batch_size * 10, 1000)
-        raw_dlq_path = os.getenv("N42_BATCH_DEAD_LETTER_FALLBACK_PATH")
-        dead_letter_fallback_path = (
-            raw_dlq_path.strip()
-            if raw_dlq_path is not None and raw_dlq_path.strip() != ""
-            else DEFAULT_DEAD_LETTER_FALLBACK_PATH
-        )
-        batch_config = BatchWriterConfig(
-            dsn=batch_dsn,
-            batch_size=batch_size,
-            flush_interval_seconds=_parse_float_env("N42_BATCH_FLUSH_INTERVAL", 1.0, min_value=0.0, allow_equal=False),
-            max_retries=_parse_int_env("N42_BATCH_MAX_RETRIES", 3, min_value=0),
-            retry_backoff_seconds=_parse_float_env("N42_BATCH_RETRY_BACKOFF", 0.5, min_value=0.0, allow_equal=True),
-            correlation_scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
-            max_buffer_size=_parse_int_env("N42_BATCH_MAX_BUFFER_SIZE", default_max_buffer, min_value=batch_size),
-            dead_letter_fallback_path=dead_letter_fallback_path,
-        )
-        batch_writer = BatchInsertWorker(
-            queue=target_queue,
-            config=batch_config,
-            source_timezone=parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE")),
-        )
-        await batch_writer.start()
-        application.state.batch_writer = batch_writer
+    file_tailer: Optional[FileTailer] = None
+    pipeline = None
+    device_cache = None
+    retention_tasks = []
+    queue = ingest_queue
 
     try:
+        enable_normalization = os.getenv("N42_ENABLE_NORMALIZATION", "false").lower() in ("true", "1", "yes")
+        factory = getattr(application.state, "normalization_store_factory", None)
+        if enable_batch_writer and (enable_normalization or factory is not None):
+            raise ValueError("N42_ENABLE_NORMALIZATION and N42_ENABLE_BATCH_WRITER cannot be enabled together")
+        if enable_normalization or factory is not None:
+            dsn = os.getenv("N42_DATABASE_DSN")
+            if factory is None and not dsn:
+                raise ValueError("N42_DATABASE_DSN is required for normalization")
+            normalization_store = factory() if factory else NormalizationStore(dsn)
+            inventory = getattr(application.state, "source_inventory", None)
+            registry_factory = getattr(application.state, "device_registry_store_factory", None)
+            registry_dsn = getattr(normalization_store, "dsn", None)
+            if registry_factory is not None or (registry_dsn and inventory is None):
+                registry_store = registry_factory() if registry_factory else DeviceRegistryStore(registry_dsn)
+                await asyncio.to_thread(registry_store.seed_legacy, os.getenv("N42_SOURCE_INVENTORY"))
+                device_cache = DeviceRegistryCache(
+                    registry_store, float(os.getenv("N42_DEVICE_CACHE_REFRESH_SECONDS", "5"))
+                )
+                device_cache.allowlist_enabled = os.getenv("N42_UDP_ALLOWLIST_ENABLED", "true").lower() not in (
+                    "false",
+                    "0",
+                    "no",
+                )
+                await device_cache.start()
+                application.state.device_registry_store = registry_store
+                application.state.device_registry_cache = device_cache
+                inventory = device_cache
+            if inventory is None:
+                inventory = SourceInventory.from_file(
+                    os.getenv("N42_SOURCE_INVENTORY"), timezone_name=os.getenv("N42_SOURCE_TIMEZONE", "UTC")
+                )
+            pipeline = NormalizationRuntime(
+                normalization_store,
+                inventory=inventory,
+                scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
+                queue_size=_parse_int_env("N42_NORMALIZATION_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, min_value=1),
+            )
+            application.state.normalization_runtime = pipeline
+            queue = pipeline.queue
+            application.state.ingest_queue = queue
+            await pipeline.start()
+        if enable_udp:
+            udp_host = os.getenv("N42_UDP_HOST", DEFAULT_UDP_HOST)
+            udp_port = _parse_int_env("N42_UDP_PORT", DEFAULT_UDP_PORT, min_value=0, max_value=65535)
+            udp_so_rcvbuf = _parse_int_env("N42_UDP_SO_RCVBUF", DEFAULT_SO_RCVBUF, min_value=0)
+            udp_queue_size = _parse_int_env("N42_UDP_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, min_value=1)
+            udp_max_payload_bytes = _parse_int_env(
+                "N42_UDP_MAX_PAYLOAD_BYTES", DEFAULT_MAX_UDP_PAYLOAD_BYTES, min_value=1
+            )
+            source_timezone = parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE"))
+            receiver = SyslogReceiverServer(
+                host=udp_host,
+                port=udp_port,
+                queue_size=udp_queue_size,
+                so_rcvbuf=udp_so_rcvbuf,
+                max_payload_bytes=udp_max_payload_bytes,
+                queue=queue if pipeline else None,
+                device_cache=device_cache,
+            )
+            await receiver.start()
+            application.state.syslog_receiver = receiver
+            application.state.udp_queue = receiver.queue
+
+            if enable_udp_consumer and pipeline is None:
+                udp_consumer = RawEventQueueConsumer(queue=receiver.queue, source_timezone=source_timezone)
+                await udp_consumer.start()
+                application.state.udp_consumer = udp_consumer
+
+        # Tích hợp File Watcher / Tailer vào vòng đời ứng dụng (DoD N42-22)
+        enable_tailer = os.getenv("N42_ENABLE_FILE_TAILER", "false").lower() in ("true", "1", "yes")
+        tailer_path = os.getenv("N42_FILE_TAILER_PATH")
+
+        if enable_tailer and tailer_path:
+            lab_dir = os.getenv("N42_LAB_LOGS_DIR")
+            rotation_mode = cast(
+                Literal["rename", "rename_or_truncate"],
+                os.getenv("N42_FILE_TAILER_ROTATION_MODE", DEFAULT_ROTATION_MODE),
+            )
+            rotation_naming = cast(
+                Literal["auto", "logrotate", "sequential"],
+                os.getenv("N42_FILE_TAILER_ROTATION_NAMING", DEFAULT_ROTATION_NAMING),
+            )
+            poll_interval_raw = os.getenv("N42_FILE_TAILER_POLL_INTERVAL", "0.1")
+            try:
+                poll_interval = float(poll_interval_raw)
+            except ValueError as err:
+                raise ValueError(f"N42_FILE_TAILER_POLL_INTERVAL không hợp lệ: '{poll_interval_raw}'") from err
+            config = FileTailerConfig(
+                file_path=tailer_path,
+                allowed_dir=lab_dir,
+                poll_interval=poll_interval,
+                from_beginning=os.getenv("N42_FILE_TAILER_FROM_BEGINNING", "false").lower() in ("true", "1", "yes"),
+                rotation_mode=rotation_mode,
+                rotation_naming=rotation_naming,
+            )
+            file_tailer = FileTailer(config=config, queue=queue)
+            await file_tailer.start()
+            application.state.file_tailer = file_tailer
+
+        # Tích hợp BatchInsertWorker vào vòng đời ứng dụng (N42-31)
+        if enable_batch_writer:
+            batch_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL") or ""
+            if not batch_dsn.strip():
+                raise ValueError("N42_ENABLE_BATCH_WRITER=true yêu cầu N42_DATABASE_DSN hoặc DATABASE_URL")
+            batch_source = os.getenv("N42_BATCH_WRITER_SOURCE", "udp" if receiver is not None else "ingest").lower()
+            if batch_source not in ("udp", "ingest"):
+                raise ValueError(
+                    f"N42_BATCH_WRITER_SOURCE không hợp lệ: '{batch_source}' (chỉ hỗ trợ 'udp' hoặc 'ingest')"
+                )
+            if batch_source == "udp":
+                if receiver is None:
+                    raise ValueError("N42_BATCH_WRITER_SOURCE=udp yêu cầu N42_ENABLE_UDP_RECEIVER=true")
+                if enable_udp_consumer:
+                    raise ValueError(
+                        "Không thể bật đồng thời N42_ENABLE_UDP_CONSUMER và N42_ENABLE_BATCH_WRITER trên cùng udp_queue"
+                    )
+            target_queue = receiver.queue if (batch_source == "udp" and receiver is not None) else ingest_queue
+            batch_size = _parse_int_env("N42_BATCH_SIZE", 100, min_value=1)
+            default_max_buffer = max(batch_size * 10, 1000)
+            raw_dlq_path = os.getenv("N42_BATCH_DEAD_LETTER_FALLBACK_PATH")
+            dead_letter_fallback_path = (
+                raw_dlq_path.strip()
+                if raw_dlq_path is not None and raw_dlq_path.strip() != ""
+                else DEFAULT_DEAD_LETTER_FALLBACK_PATH
+            )
+            batch_config = BatchWriterConfig(
+                dsn=batch_dsn,
+                batch_size=batch_size,
+                flush_interval_seconds=_parse_float_env(
+                    "N42_BATCH_FLUSH_INTERVAL", 1.0, min_value=0.0, allow_equal=False
+                ),
+                max_retries=_parse_int_env("N42_BATCH_MAX_RETRIES", 3, min_value=0),
+                retry_backoff_seconds=_parse_float_env("N42_BATCH_RETRY_BACKOFF", 0.5, min_value=0.0, allow_equal=True),
+                correlation_scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
+                max_buffer_size=_parse_int_env("N42_BATCH_MAX_BUFFER_SIZE", default_max_buffer, min_value=batch_size),
+                dead_letter_fallback_path=dead_letter_fallback_path,
+            )
+            batch_writer = BatchInsertWorker(
+                queue=target_queue,
+                config=batch_config,
+                source_timezone=parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE")),
+            )
+            await batch_writer.start()
+            application.state.batch_writer = batch_writer
+
+        if pipeline:
+            pipeline.producer_health = lambda: (
+                (not enable_udp or (receiver is not None and receiver.is_running))
+                and (not enable_tailer or (file_tailer is not None and file_tailer.is_running))
+            )
+            pipeline.drop_count = lambda: (
+                (receiver.metrics.udp_queue_full_drops if receiver else 0)
+                + (file_tailer.metrics.dropped_lines if file_tailer else 0)
+            )
+
+        if os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes"):
+            retention_hours = _parse_int_env("N42_EVENT_STREAM_RETENTION_HOURS", 168, min_value=24)
+            retention_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
+            if retention_dsn:
+                retention_tasks.append(
+                    asyncio.create_task(
+                        _stream_retention_loop(retention_dsn, retention_hours, stream_store.prune, "event")
+                    )
+                )
+        if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
+            retention_hours = _parse_int_env("N42_ALERT_STREAM_RETENTION_HOURS", 168, min_value=24)
+            retention_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
+            if retention_dsn:
+                retention_tasks.append(
+                    asyncio.create_task(
+                        _stream_retention_loop(retention_dsn, retention_hours, alert_stream_store.prune, "alert")
+                    )
+                )
+
         yield
     finally:
+        for retention_task in retention_tasks:
+            retention_task.cancel()
+        for retention_task in retention_tasks:
+            with suppress(asyncio.CancelledError):
+                await retention_task
+        if receiver and receiver.is_running:
+            await receiver.stop()
         if file_tailer and file_tailer.is_running:
             await file_tailer.stop()
         if udp_consumer and udp_consumer.is_running:
             await udp_consumer.stop()
-        if receiver and receiver.is_running:
-            await receiver.stop()
         if batch_writer is not None:
             await batch_writer.stop()
+        if pipeline:
+            await pipeline.stop()
+        if device_cache:
+            await device_cache.stop()
 
 
-def create_app() -> FastAPI:
+def create_app(
+    *, normalization_store_factory=None, source_inventory=None, device_registry_store_factory=None
+) -> FastAPI:
     application = FastAPI(
         title="N42 — Hệ thống phân tích cảnh báo mạng",
         version="0.1.0",
         description="Khung ứng dụng khởi đầu cho dự án N4.2.",
         lifespan=lifespan,
     )
+    application.add_exception_handler(RequestValidationError, request_validation_handler)
+    application.add_middleware(IngestBodyLimit)
+    if normalization_store_factory is not None:
+        application.state.normalization_store_factory = normalization_store_factory
+    if source_inventory is not None:
+        application.state.source_inventory = source_inventory
+    if device_registry_store_factory is not None:
+        application.state.device_registry_store_factory = device_registry_store_factory
+    if os.getenv("N42_ENABLE_DEVICE_REGISTRY_API", "true").lower() not in ("false", "0", "no"):
+        application.include_router(devices_router, prefix="/api")
+    application.include_router(pipeline_health_router, prefix="/api")
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
+    if os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes"):
+        application.include_router(event_stream_router, prefix="/api")
     application.include_router(events_router, prefix="/api")
+    # Raw syslog payloads are more sensitive than normalized events; opt-in for the lab drill-down.
+    if os.getenv("N42_ENABLE_RAW_READ_API", "false").lower() in ("true", "1", "yes"):
+        application.include_router(event_raws_router, prefix="/api")
+    if os.getenv("N42_ENABLE_ALERT_API", "false").lower() in ("true", "1", "yes"):
+        if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
+            application.include_router(alert_stream_router, prefix="/api")
+        application.include_router(alerts_router, prefix="/api")
+        application.include_router(statistics_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
     if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(rules_router, prefix="/api")

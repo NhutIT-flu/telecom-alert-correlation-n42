@@ -50,6 +50,7 @@ class SyslogReceiverServer:
         metrics: Optional[ReceiverMetrics] = None,
         so_rcvbuf: int = DEFAULT_SO_RCVBUF,
         max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
+        device_cache=None,
     ) -> None:
         _require_int(port, "port", min_value=0, max_value=65535)
         if queue is None:
@@ -57,6 +58,7 @@ class SyslogReceiverServer:
         _require_int(so_rcvbuf, "so_rcvbuf", min_value=0)
         _require_int(max_payload_bytes, "max_payload_bytes", min_value=1)
 
+        self.device_cache = device_cache
         self.host = host
         self.port = port
         self.queue_size = queue.maxsize if queue is not None else queue_size
@@ -102,6 +104,7 @@ class SyslogReceiverServer:
                 queue=self.queue,
                 metrics=self.metrics,
                 max_payload_bytes=self.max_payload_bytes,
+                device_cache=self.device_cache,
             ),
             local_addr=(self.host, self.port),
         )

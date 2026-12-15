@@ -40,7 +40,7 @@ RE_ISO_HEADER = re.compile(r"^<(?:\d{1,3})>[12]\d{3}-\d{2}-\d{2}T")
 
 # Regex kiểm tra PRI hợp lệ (0 hoặc 1-191 không có số 0 ở đầu)
 RE_PRI_CHECK = re.compile(r"^<(?P<pri_str>[^>]*)>")
-RE_VALID_PRI = re.compile(r"^(?:0|[1-9]\d{0,2})$")
+RE_VALID_PRI = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
 
 # Regex bóc tách header RFC 3164: <PRI>Mmm dd hh:mm:ss HOST MSG
 RE_RFC3164_HEADER = re.compile(
@@ -149,7 +149,11 @@ def parse_syslog_rfc3164(
         return _make_fallback(raw, source_ip, received_at, "empty_input")
 
     # Thứ tự 2: Vượt trần dung lượng UTF-8 bytes
-    if len(raw.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+    try:
+        payload_size = len(raw.encode("utf-8"))
+    except UnicodeEncodeError:
+        return _make_fallback(raw, source_ip, received_at, "malformed_header")
+    if payload_size > MAX_PAYLOAD_BYTES:
         return _make_fallback(raw, source_ip, received_at, "payload_too_large")
 
     # Thứ tự 3: Xử lý ký tự xuống dòng và kiểm tra control characters
@@ -167,7 +171,7 @@ def parse_syslog_rfc3164(
 
     # Kiểm tra các ký tự điều khiển ASCII < 32 khác
     for ch in work_raw:
-        if ord(ch) < 32:
+        if ord(ch) < 32 or ord(ch) == 127:
             return _make_fallback(raw, source_ip, received_at, "malformed_header")
 
     # Thứ tự 4: Nhận diện định dạng ngoài phạm vi (Unsupported format)
@@ -206,6 +210,8 @@ def parse_syslog_rfc3164(
     minute = int(header_match.group("min"))
     second = int(header_match.group("sec"))
     hostname = header_match.group("host")
+    if not hostname.isascii():
+        return _make_fallback(raw, source_ip, received_at, "malformed_header")
     msg_raw = header_match.group("msg") or ""
 
     # Thứ tự 8: Kiểm tra tính hợp lệ của ngày/giờ và suy diễn năm

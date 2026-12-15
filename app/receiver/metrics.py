@@ -12,6 +12,8 @@ class ReceiverMetrics:
     udp_dropped_empty: int = 0
     udp_queue_full_drops: int = 0
     udp_errors: int = 0
+    udp_rejected_unregistered_ip: int = 0
+    udp_rejected_disabled_device: int = 0
 
     def snapshot(self) -> Dict[str, int]:
         """Trả về bản sao các chỉ số hiện tại."""
@@ -22,6 +24,8 @@ class ReceiverMetrics:
             "udp_dropped_empty": self.udp_dropped_empty,
             "udp_queue_full_drops": self.udp_queue_full_drops,
             "udp_errors": self.udp_errors,
+            "udp_rejected_unregistered_ip": self.udp_rejected_unregistered_ip,
+            "udp_rejected_disabled_device": self.udp_rejected_disabled_device,
         }
 
     def reset(self) -> None:
@@ -32,3 +36,5 @@ class ReceiverMetrics:
         self.udp_dropped_empty = 0
         self.udp_queue_full_drops = 0
         self.udp_errors = 0
+        self.udp_rejected_unregistered_ip = 0
+        self.udp_rejected_disabled_device = 0

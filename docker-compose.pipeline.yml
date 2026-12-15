@@ -1,0 +1,79 @@
+# Standalone isolated lab: docker compose -p n42-pipeline -f docker-compose.pipeline.yml ...
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
+    environment:
+      POSTGRES_DB: n42_pipeline
+      POSTGRES_USER: n42_lab
+      POSTGRES_PASSWORD: ${N42_LAB_DB_PASSWORD:?Set an isolated lab owner password}
+      N42_APP_USER: n42_pipeline_app
+      N42_APP_PASSWORD: ${N42_LAB_APP_PASSWORD:?Set an isolated lab application password}
+    volumes:
+      - pipeline-data:/var/lib/postgresql/data
+      - ./docker/migrations/20261201_n42_storage_v2_fresh.sql:/docker-entrypoint-initdb.d/10-storage.sql:ro
+      - ./docker/migrations/20261210_n42_38_activation_guard.sql:/docker-entrypoint-initdb.d/11-rule-activation.sql:ro
+      - ./docker/migrations/20261210_n42_38_seed_rules.sql:/docker-entrypoint-initdb.d/12-seed-rules.sql:ro
+      - ./docker/migrations/20261210_n42_65_evidence_roles.sql:/docker-entrypoint-initdb.d/13-bgp-evidence-roles.sql:ro
+      - ./docker/migrations/20261213_n42_67_events_query_index.sql:/docker-entrypoint-initdb.d/20-query-index.sql:ro
+      - ./docker/migrations/20261215_n42_004_event_stream.sql:/docker-entrypoint-initdb.d/21-event-stream.sql:ro
+      - ./docker/migrations/20261215_n42_alert_stream.sql:/docker-entrypoint-initdb.d/22-alert-stream.sql:ro
+      - ./docker/init-app-role.sh:/docker-entrypoint-initdb.d/30-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n42_lab -d n42_pipeline"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  app:
+    build: .
+    init: true
+    stop_grace_period: 20s
+    environment:
+      N42_ENABLE_NORMALIZATION: "true"
+      N42_ENABLE_BATCH_WRITER: "false"
+      N42_ENABLE_ALERT_API: "true"
+      N42_ENABLE_RULE_READ_API: "true"
+      N42_ENABLE_EVENT_STREAM: "true"
+      N42_ENABLE_ALERT_STREAM: "true"
+      N42_ENABLE_RAW_READ_API: "true"
+      N42_ALERT_STREAM_RETENTION_HOURS: "168"
+      N42_EVENT_STREAM_RETENTION_HOURS: "168"
+      N42_LAB_OPERATOR_TOKEN: ${N42_LAB_OPERATOR_TOKEN:?Set lab operator token}
+      N42_DATABASE_DSN: ${N42_LAB_APP_DSN:?Set DSN for db/n42_pipeline using n42_pipeline_app}
+      N42_UDP_HOST: 0.0.0.0
+      N42_UDP_PORT: "5514"
+      N42_SOURCE_TIMEZONE: ${N42_SOURCE_TIMEZONE:-UTC}
+      N42_SOURCE_INVENTORY: /config/sources.json
+      N42_CORRELATION_SCOPE: live
+    volumes:
+      - ${N42_LAB_SOURCE_INVENTORY:?Set path to trusted source inventory JSON}:/config/sources.json:ro
+    ports:
+      - "127.0.0.1:${N42_LAB_HTTP_PORT:-18080}:8080"
+      - "127.0.0.1:${N42_LAB_UDP_PORT:-15514}:5514/udp"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/pipeline/health',timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rule-worker:
+    profiles: ["rule"]
+    build: .
+    init: true
+    stop_grace_period: 45s
+    command: ["python", "-m", "app.workers.correlation_poller"]
+    environment:
+      N42_DATABASE_DSN: ${N42_LAB_APP_DSN:?Set isolated lab application DSN}
+      N42_CORRELATION_SCOPE: live
+      N42_COVERAGE_COMPONENT: normalizer
+      N42_RULE_HEARTBEAT_SECONDS: "5"
+      N42_CORRELATION_POLL_SECONDS: "0.2"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pipeline-data:
