@@ -1,0 +1,401 @@
+{
+  "base": "f0ddba80cb0c5363ce1a8ba3c6a2ceeb2d888b3c",
+  "source": "C:\\Projects\\vnpt\\telecom-alert-correlation-n42",
+  "target": "C:\\Users\\ayemq\\.codex\\worktrees\\n42-65-bgp-peer-down\\telecom-alert-correlation-n42",
+  "backup": "C:\\Projects\\vnpt\\tmp\\n42-65-split-6744e10571",
+  "classification": {
+    "app/main.py": "MOVE_N42_65_TRACKED",
+    "app/models/correlation_batch.py": "MOVE_N42_65_TRACKED",
+    "app/services/correlation_input.py": "MOVE_N42_65_TRACKED",
+    "app/services/handler_contract.py": "MOVE_N42_65_TRACKED",
+    "app/services/rule_registry.py": "MOVE_N42_65_TRACKED",
+    "app/store/correlation_batch.py": "MOVE_N42_65_TRACKED",
+    "app/workers/correlation_batch.py": "MOVE_N42_65_TRACKED",
+    "app/workers/correlation_poller.py": "MOVE_N42_65_TRACKED",
+    "docs/REQUIREMENTS_TRACEABILITY_MATRIX.md": "MOVE_N42_65_TRACKED",
+    "docs/TEST_CASE_SPECIFICATION.md": "MOVE_N42_65_TRACKED",
+    "docs/scenarios/KB-05-bgp-neighbor-down.md": "MOVE_N42_65_TRACKED",
+    "tests/test_rule_startup.py": "MOVE_N42_65_TRACKED",
+    "app/handlers/bgp_peer_down.py": "MOVE_N42_65_NEW",
+    "app/models/bgp_rule.py": "MOVE_N42_65_NEW",
+    "app/services/bgp_history.py": "MOVE_N42_65_NEW",
+    "app/services/bgp_rule_draft.yaml": "MOVE_N42_65_NEW",
+    "app/services/bgp_runtime.py": "MOVE_N42_65_NEW",
+    "app/services/rule_bootstrap.py": "MOVE_N42_65_NEW",
+    "app/store/bgp_batch.py": "MOVE_N42_65_NEW",
+    "app/store/bgp_results.py": "MOVE_N42_65_NEW",
+    "docs/N42-65_DEPENDENCIES.md": "MOVE_N42_65_NEW",
+    "docs/N42-65_EXECUTION.md": "MOVE_N42_65_NEW",
+    "docs/N42-65_HANDOVER.md": "MOVE_N42_65_NEW",
+    "tests/performance/bgp_rule_load.py": "MOVE_N42_65_NEW",
+    "tests/performance/rule_evidence_resource_probe.py": "MOVE_N42_65_NEW",
+    "tests/performance/test_bgp_rule_load.py": "MOVE_N42_65_NEW",
+    "tests/test_bgp_completeness.py": "MOVE_N42_65_NEW",
+    "tests/test_bgp_history_runtime.py": "MOVE_N42_65_NEW",
+    "tests/test_bgp_peer_down_core.py": "MOVE_N42_65_NEW",
+    "tests/test_bgp_postgres.py": "MOVE_N42_65_NEW",
+    "tests/test_rule_bootstrap.py": "MOVE_N42_65_NEW",
+    "tests/test_rule_completeness_postgres.py": "MOVE_N42_65_NEW",
+    "docker-compose.yml": "SHARED_DEPENDENCY_COPY",
+    "docker/default-rules.sql": "SHARED_DEPENDENCY_COPY",
+    "docker/migrations/20261210_n42_65_evidence_roles.sql": "SHARED_DEPENDENCY_COPY",
+    "tests/test_n42_38_reload.py": "SHARED_DEPENDENCY_COPY",
+    "tests/test_postgres_correlation_integration.py": "SHARED_DEPENDENCY_COPY",
+    "docs/evidence/N42-65/LAB_MIGRATION_PLAN.md": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/RULE_COMPLETENESS.md": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/RULE_FINAL_REVIEW.md": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/RULE_HANDOVER_CHECKLIST.md": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/RULE_RESOURCE_HANDOVER.md": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/bgp-load-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/bgp-review-regression-py312.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/lab-migration-preflight.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/lab-post-startup-checks.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/lab-reset-applied.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/lab-reset-preflight.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/lab-schema-before-storage-v2-20261210T152450Z.sql": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/link-flap-load-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/link-flap-load-resources-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-bgp-evidence-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-bgp-group-metadata-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-bgp-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-handover-manifest.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-lab-final-check.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-link-burst-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-link-steady-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-rule-regression-py312.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/resource-writer-budget-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-acceptance-extra-py312.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-bootstrap-py312.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-completeness-extra.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-environment-py312.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-final-lab-check.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-final-review-summary.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-handover-checklist.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-input-load-extra-py312.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-load-resources.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-load.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-py312-test-selection.txt": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-regression-py312.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-regression.xml": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-resource-handover-summary.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-review-source-manifest.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "docs/evidence/N42-65/rule-spec-traceability.json": "ARCHIVED_COMBINED_EVIDENCE_COPY",
+    "app/services/result_committer.py": "SPLIT_BGP_METHODS_KEEP_GENERIC_CLOSE_GUARD",
+    "app/store/postgres_correlation.py": "SPLIT_BGP_ADAPTER_KEEP_GENERIC_LF_GUARD_FIX",
+    "docker/init-db.sql": "ORIGINAL_PRESERVED_TARGET_EXCLUDES_OTHER_EVENT_COUNT_MIGRATION",
+    "tests/test_timescaledb_integration.py": "ORIGINAL_OTHER_CHANGES_UNTOUCHED_TARGET_MOUNT_ONLY",
+    "tests/performance/rule_handler_load.py": "KEEP_LF_REMOVE_MOVED_BGP_MINI_LOAD",
+    "tests/performance/rule_resource_probe.py": "SPLIT_LF_AND_BGP_RESOURCE_COMMANDS",
+    "tests/performance/rule_writer_budget_probe.py": "SPLIT_LF_AND_BGP_WRITER_BUDGET_PROBES",
+    "tests/performance/verify_rule_resources.py": "SHARED_ARCHIVED_EVIDENCE_VALIDATOR_NO_LIVE_BGP_IMPORT"
+  },
+  "preserved_original_paths": [
+    ".gitignore",
+    "N42-CICD/apply_event_count_lab.py",
+    "N42-CICD/event-count-probe-dedup.json",
+    "N42-CICD/event-count-probe.json",
+    "N42-CICD/lab-event-count-migration/applied.json",
+    "N42-CICD/lab-event-count-migration/schema-before.sql",
+    "N42-CICD/lab-event-count-migration/verify-dedup.sql",
+    "app/handlers/link_flap.py",
+    "app/models/correlation_state.py",
+    "app/store/database.py",
+    "docker-compose.yml",
+    "docker/default-rules.sql",
+    "docker/init-db.sql",
+    "docker/migrations/20261201_n42_storage_v2_verify.sql",
+    "docker/migrations/20261210_n42_65_evidence_roles.sql",
+    "docker/migrations/20261211_n42_event_count_dedup.sql",
+    "docs/N42-64_CLARIFICATION_REPORT.md",
+    "docs/NORMALIZATION_INPUT_REQUIREMENTS_LINK_FLAP_BGP_DOWN.md",
+    "docs/evidence/N42-65/LAB_MIGRATION_PLAN.md",
+    "docs/evidence/N42-65/RULE_COMPLETENESS.md",
+    "docs/evidence/N42-65/RULE_FINAL_REVIEW.md",
+    "docs/evidence/N42-65/RULE_HANDOVER_CHECKLIST.md",
+    "docs/evidence/N42-65/RULE_RESOURCE_HANDOVER.md",
+    "docs/evidence/N42-65/bgp-load-py312.json",
+    "docs/evidence/N42-65/bgp-review-regression-py312.xml",
+    "docs/evidence/N42-65/lab-migration-preflight.json",
+    "docs/evidence/N42-65/lab-post-startup-checks.json",
+    "docs/evidence/N42-65/lab-reset-applied.json",
+    "docs/evidence/N42-65/lab-reset-preflight.json",
+    "docs/evidence/N42-65/lab-schema-before-storage-v2-20261210T152450Z.sql",
+    "docs/evidence/N42-65/link-flap-load-py312.json",
+    "docs/evidence/N42-65/link-flap-load-resources-py312.json",
+    "docs/evidence/N42-65/resource-bgp-evidence-py312.json",
+    "docs/evidence/N42-65/resource-bgp-group-metadata-py312.json",
+    "docs/evidence/N42-65/resource-bgp-py312.json",
+    "docs/evidence/N42-65/resource-handover-manifest.json",
+    "docs/evidence/N42-65/resource-lab-final-check.json",
+    "docs/evidence/N42-65/resource-link-burst-py312.json",
+    "docs/evidence/N42-65/resource-link-steady-py312.json",
+    "docs/evidence/N42-65/resource-rule-regression-py312.xml",
+    "docs/evidence/N42-65/resource-writer-budget-py312.json",
+    "docs/evidence/N42-65/rule-acceptance-extra-py312.xml",
+    "docs/evidence/N42-65/rule-bootstrap-py312.xml",
+    "docs/evidence/N42-65/rule-completeness-extra.xml",
+    "docs/evidence/N42-65/rule-environment-py312.json",
+    "docs/evidence/N42-65/rule-final-lab-check.json",
+    "docs/evidence/N42-65/rule-final-review-summary.json",
+    "docs/evidence/N42-65/rule-handover-checklist.json",
+    "docs/evidence/N42-65/rule-input-load-extra-py312.xml",
+    "docs/evidence/N42-65/rule-load-resources.json",
+    "docs/evidence/N42-65/rule-load.json",
+    "docs/evidence/N42-65/rule-py312-test-selection.txt",
+    "docs/evidence/N42-65/rule-regression-py312.xml",
+    "docs/evidence/N42-65/rule-regression.xml",
+    "docs/evidence/N42-65/rule-resource-handover-summary.json",
+    "docs/evidence/N42-65/rule-review-source-manifest.json",
+    "docs/evidence/N42-65/rule-spec-traceability.json",
+    "specs/storage-database-design.md",
+    "tests/performance/alert_event_count_probe.py",
+    "tests/performance/test_correlation_load.py",
+    "tests/test_alert_event_count_postgres.py",
+    "tests/test_correlation_history.py",
+    "tests/test_database_bootstrap.py",
+    "tests/test_n42_38_reload.py",
+    "tests/test_postgres_correlation_integration.py",
+    "tests/test_rule_group_isolation.py",
+    "tests/test_rule_resources.py",
+    "tests/test_timescaledb_integration.py"
+  ],
+  "original_variants": {
+    "app/main.py": {
+      "remove": false,
+      "sha256": "68b80ad60ee1969a780825a3e56ccefebcc98b00544f6bcf27d58147cdd11513"
+    },
+    "app/models/correlation_batch.py": {
+      "remove": false,
+      "sha256": "04d9d4a93bdbd0990304505fed925d3c540c5c5a3b17479c67236f8913ef06de"
+    },
+    "app/services/correlation_input.py": {
+      "remove": false,
+      "sha256": "f76dc25ba1f0eced6a744a95f5b58b318c049ece27e9012658722ec08d55da0d"
+    },
+    "app/services/handler_contract.py": {
+      "remove": false,
+      "sha256": "ab555f341ba7858c1dba0924c96bd90dc4921d61b36c96faecc9e981c5ed9ef9"
+    },
+    "app/services/rule_registry.py": {
+      "remove": false,
+      "sha256": "0bac2a1050ba8a4effda85f6f60c54c075f86f1d84ba6863f099fcf2b79b027d"
+    },
+    "app/store/correlation_batch.py": {
+      "remove": false,
+      "sha256": "a6c56b65f855a29ddaac51e2cb027645048a5246d14d58aefdae6a0d20989d77"
+    },
+    "app/workers/correlation_batch.py": {
+      "remove": false,
+      "sha256": "9912de0fa6c67cdbb91b1f765e6287ea6f5622b017fcd968f04d4822ab3d2823"
+    },
+    "app/workers/correlation_poller.py": {
+      "remove": false,
+      "sha256": "a09ebe839451fed1207063adff46cba57668274073c7f4fc3d4ef9cf6b9397c0"
+    },
+    "docs/REQUIREMENTS_TRACEABILITY_MATRIX.md": {
+      "remove": false,
+      "sha256": "eb1288d7f6193e61f97c069f47dcca71978749f8573e7c9662e09c04c7d589d6"
+    },
+    "docs/TEST_CASE_SPECIFICATION.md": {
+      "remove": false,
+      "sha256": "e9540047243155ade463dde2c8ac66fd3f92e0c877775d6fb6acf8f342bdc3f0"
+    },
+    "docs/scenarios/KB-05-bgp-neighbor-down.md": {
+      "remove": false,
+      "sha256": "e5a23b24e2754f43964e02ff8fb240c1d07b84f34e8b541b8ad93aa459944ee8"
+    },
+    "tests/test_rule_startup.py": {
+      "remove": false,
+      "sha256": "d70715ad271bc4c6fbb2414d15749a533ded6334c48d1fd1c33e31b400eac0f7"
+    },
+    "app/handlers/bgp_peer_down.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/models/bgp_rule.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/services/bgp_history.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/services/bgp_rule_draft.yaml": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/services/bgp_runtime.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/services/rule_bootstrap.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/store/bgp_batch.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/store/bgp_results.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "docs/N42-65_DEPENDENCIES.md": {
+      "remove": true,
+      "sha256": null
+    },
+    "docs/N42-65_EXECUTION.md": {
+      "remove": true,
+      "sha256": null
+    },
+    "docs/N42-65_HANDOVER.md": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/performance/bgp_rule_load.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/performance/rule_evidence_resource_probe.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/performance/test_bgp_rule_load.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/test_bgp_completeness.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/test_bgp_history_runtime.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/test_bgp_peer_down_core.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/test_bgp_postgres.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/test_rule_bootstrap.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "tests/test_rule_completeness_postgres.py": {
+      "remove": true,
+      "sha256": null
+    },
+    "app/services/result_committer.py": {
+      "remove": false,
+      "sha256": "7c23787728e9292dc9646eea48a9bd588ff0e236498140d283c8d006a7af8641"
+    },
+    "app/store/postgres_correlation.py": {
+      "remove": false,
+      "sha256": "590f58202260235663d1d04660c7afd834059c72988949a1e6898df85ae3be18"
+    },
+    "tests/performance/rule_handler_load.py": {
+      "remove": false,
+      "sha256": "cf294c5ae21165294ba1d5c9af19f19181edf500850e5452579ec6ab558f1a45"
+    },
+    "tests/performance/rule_resource_probe.py": {
+      "remove": false,
+      "sha256": "351c907f70ddece64be08814708fc54b86a35e4f2fe327f84a457af8cd476466"
+    },
+    "tests/performance/rule_writer_budget_probe.py": {
+      "remove": false,
+      "sha256": "e201029ad1ca173c4e9529620b073285c22daf05dbbb5a4f5cdc43b415f59ac3"
+    },
+    "tests/performance/verify_rule_resources.py": {
+      "remove": false,
+      "sha256": "9b050f1ab88aae139292e87b7eb6594cca6328ab543051426ded9c03e3f08ca9"
+    }
+  },
+  "target_hashes": {
+    "app/main.py": "2abb74d9b23f8089e6f4c9e296b184c4548a98b0286587d96e5d69925803b27a",
+    "app/models/correlation_batch.py": "99034e23e19482a14eff3441c206970301649b7ef3d5c33a4b8e939cd81b56f8",
+    "app/services/correlation_input.py": "6599099dfc05bf3c5d54fe8371c999e856101dbfa0d0cd05abb63a91441cfe0a",
+    "app/services/handler_contract.py": "a0c973ead37d255fb7df21cc65b426e94de9fdf95f39b6af29d9b625fc9798aa",
+    "app/services/rule_registry.py": "c149b2fc9e48a03e7819e0801c1381072a221c05b81496654cde76b0809e9e1b",
+    "app/store/correlation_batch.py": "2061bc8dc8d0409fc7a613f8cd32a9987e7291bac2f491f99f5d89392f0115c1",
+    "app/workers/correlation_batch.py": "4b10a6ce87bc84a3f3d9dd580a9de769765715cf7c1d741c21c640c90e052c00",
+    "app/workers/correlation_poller.py": "15754454799ba8687c689c6a8915cc3fa8745c3ec1da2c25956da7101ae81663",
+    "docs/REQUIREMENTS_TRACEABILITY_MATRIX.md": "d3e373154645af1ed0d85ab332ad04de27efba003fc45e0f6ecb5cf72ab69ebd",
+    "docs/TEST_CASE_SPECIFICATION.md": "431413787d518d61ef71a993d743ff1de83e4900738c62af490d7c0bba180c4f",
+    "docs/scenarios/KB-05-bgp-neighbor-down.md": "b8784783317323ee168dd44361dbea78fbcd9e9a57257685c1683ee35be81da4",
+    "tests/test_rule_startup.py": "74f8fd7d2d7f76ae5cbf89b8e1a96efc2495ba6717b0753f9e7b1356c127f601",
+    "app/handlers/bgp_peer_down.py": "a0ec6571058e6267ade934df63f0435c7883b6783f800f627c89d5e338c1c5c6",
+    "app/models/bgp_rule.py": "23b7564d6821ea192b0f0d41c619dd91056306e8cd70d61dd217a22f0d12b963",
+    "app/services/bgp_history.py": "63b3c71ca61415acb90983afe267c3d8a0ecd9dfc6e815db082d61ca993474b9",
+    "app/services/bgp_rule_draft.yaml": "5caba8ff377ba4f4301c44c564e4fe0554603c67c9a32c5e3914c697abd6c75f",
+    "app/services/bgp_runtime.py": "75849bcf45584ec7cb9c8e0f741243cb30084e037f857a6d28e44fe36792bafe",
+    "app/services/rule_bootstrap.py": "1a0bd2a7fee770d0aaf2bffa6c456baf158da3d7642039fff6391c6364893353",
+    "app/store/bgp_batch.py": "2ac897de32eafd5009fdb72ea9b25b0e7893b28a68a42e4590fb5ecfe7bc5d42",
+    "app/store/bgp_results.py": "003e07f6300b45fbe09d84420c0a200316bc3f60c5d9a29453543b15fe2f22cb",
+    "docs/N42-65_DEPENDENCIES.md": "2514e11b853aea783a2fcfe664096848b865622fbb4ffe01aeecc7a7a6aefdff",
+    "docs/N42-65_EXECUTION.md": "a934a6be4446ac8dcdf8d2015516234b5208d1a4c779720256c02a3b79ca24c9",
+    "docs/N42-65_HANDOVER.md": "401a27d3451522f68ec67d452e4dc00010a2876fe359a087fbfcd811e15e2657",
+    "tests/performance/bgp_rule_load.py": "3277f9cce8401ec010026b41176e3b961b2be0626306c507771f3c55392e2829",
+    "tests/performance/rule_evidence_resource_probe.py": "49465edd0625873c47d5c21067c4b5b9771d40dd7d85b55659ec95a446331fd2",
+    "tests/performance/test_bgp_rule_load.py": "a5e0f31670fe6ec732822eac085756920b8c17cba35b2b913e71911d7561d84d",
+    "tests/test_bgp_completeness.py": "202991e951bcf8e96bb18568ed2e27bc955c0a3732a7674206d90363d6d92f41",
+    "tests/test_bgp_history_runtime.py": "d95b681467663a59ce6d89c07198f4298a7e2e94ee9846c2433fa94c2429b563",
+    "tests/test_bgp_peer_down_core.py": "d443db820bffbc167715e5a406406ad39406e60f9cb523b0b5d04cc2eabe6ff8",
+    "tests/test_bgp_postgres.py": "d9dc89471c4688f8d1ce36b8add5ff8a7f484003a27a49b616e1ab235a1e1b77",
+    "tests/test_rule_bootstrap.py": "ba3d00da835cf88b514b0d3b7c4be5def754fa684826b22d0c51e3a437087331",
+    "tests/test_rule_completeness_postgres.py": "d0db430e6d7e57a2597e59aa292dc668b22d96669b56da438d2160e7730b4313",
+    "docker-compose.yml": "a39de0f86f949b20c0541ba51ccfa856b68e4f5d92f5e63cdcabea73e156bd80",
+    "docker/default-rules.sql": "533ec43aea92bbba7c13d58584282010c9e4d3b9dfa1939fe5b417176c94c50a",
+    "docker/migrations/20261210_n42_65_evidence_roles.sql": "67d9f6ce8542767e48233c47a542a55c533382a747bcbc7216e1a87e7af477e3",
+    "tests/test_n42_38_reload.py": "a731a4d9e0498d1b9021c06ee653dbfbb739af7ab252d141c17951283f484753",
+    "tests/test_postgres_correlation_integration.py": "7cad95bfdb908a61fc0743e4cb205da6772220ce3f29aa8547600276cddbaa69",
+    "docs/evidence/N42-65/LAB_MIGRATION_PLAN.md": "a440ad9f05d315ad4d227c67a3093e23124b504d1f4fcd5ed19592183eff5654",
+    "docs/evidence/N42-65/RULE_COMPLETENESS.md": "08fdc70040660d563e8772d373849287bfdf62a9b327e2b457d418299f927406",
+    "docs/evidence/N42-65/RULE_FINAL_REVIEW.md": "7ba80063dcaca056ef571e7425cd2933b100d5e9ffc41343bd918541a9c63bb1",
+    "docs/evidence/N42-65/RULE_HANDOVER_CHECKLIST.md": "3394335432aa94ca744419ac4b5b597b8b511dbe67f9d50a390d0e5440d2260e",
+    "docs/evidence/N42-65/RULE_RESOURCE_HANDOVER.md": "79d104e18323edd38e966e55260bbd8c826458539500902edd8f1b0999c11362",
+    "docs/evidence/N42-65/bgp-load-py312.json": "58df9fc6731cd40c521f51413f44522b3aa99515f4fa9a428302ace1b2a00a8c",
+    "docs/evidence/N42-65/bgp-review-regression-py312.xml": "8b56314a4da28fe62c05a6ed1998a4b85a19a4a05e29330e6f6678a6fec982da",
+    "docs/evidence/N42-65/lab-migration-preflight.json": "bd79e0e57ca07b08d4acde66cdb6bd01f1ee0cd9671d11d581f76f86eea73b36",
+    "docs/evidence/N42-65/lab-post-startup-checks.json": "c573f6ed174600211bd0f690c168d3d2d0deb848e9100868384c8dda91dd98d8",
+    "docs/evidence/N42-65/lab-reset-applied.json": "28b84ece9d3eee23c026a02c25a364c1849dfe004ae1254fcfa2eaa0803dd8ca",
+    "docs/evidence/N42-65/lab-reset-preflight.json": "f5ac9227bff0e29b02c3ce579a459358f088ad5fd30b8f970a93dbc5f45f23b2",
+    "docs/evidence/N42-65/lab-schema-before-storage-v2-20261210T152450Z.sql": "437c3c71d8a7246aba5718c856dc4486a6d5fb5afeb6f00d5a82aaee29d2a940",
+    "docs/evidence/N42-65/link-flap-load-py312.json": "5c090acaaf2ea6b5c3221700e73f3e0439b4230089e92c43bad08f64353b5260",
+    "docs/evidence/N42-65/link-flap-load-resources-py312.json": "cf64fa46c33172289dfff088a16ac908d8ca84497438e8433738c53eeb8e56fc",
+    "docs/evidence/N42-65/resource-bgp-evidence-py312.json": "8c604dd36dc690a3c094400ec1ecd5add56f6224c13af04ab6c3d22970f33fb5",
+    "docs/evidence/N42-65/resource-bgp-group-metadata-py312.json": "3051e4dbc4890020772cc096af65ad35aa4722d280c658e291f07ff1bb537a69",
+    "docs/evidence/N42-65/resource-bgp-py312.json": "a6dbce333368aa2d76e040a68977ef5d157b700aad5e4809e1fd94d5adc9153b",
+    "docs/evidence/N42-65/resource-handover-manifest.json": "c6cee3421a7ae1b3488c366ea1c8cbef8a8ca77e8fdacc0e1eea56e302f1d541",
+    "docs/evidence/N42-65/resource-lab-final-check.json": "e3c55fb1bcd5188f4ced1d35bfd8e7e94557cfebb3154455c348d6efc15afee9",
+    "docs/evidence/N42-65/resource-link-burst-py312.json": "fcbffea601c493fbb78bb4ed7300b2b0e35facc66545bc4c68ee1fe0d58d04a6",
+    "docs/evidence/N42-65/resource-link-steady-py312.json": "4c365ac1c53d01b80c791f26d91fd16f46b1dc43010ac77d58a37f5a04621af7",
+    "docs/evidence/N42-65/resource-rule-regression-py312.xml": "fefa4dfc589ff29c613947666119db24ec30ffce867a97f0932278ce31e1616b",
+    "docs/evidence/N42-65/resource-writer-budget-py312.json": "614e94573f6a71e6ae0870c2fa28ccd175269cd9c31ebfc644f55e3a170a3a8b",
+    "docs/evidence/N42-65/rule-acceptance-extra-py312.xml": "5f90e2c0fb08013e5c6a209ab5119f4bb443464c5a5a9e52881186305d02d375",
+    "docs/evidence/N42-65/rule-bootstrap-py312.xml": "aaae3ddb961f1f51f1baa3af220d5606dc73329fb80a37fb4d1e76792b88235d",
+    "docs/evidence/N42-65/rule-completeness-extra.xml": "e571622f257f48b7a468360bf6ac2251dbfc275e19bd045bb9b82781b638ec25",
+    "docs/evidence/N42-65/rule-environment-py312.json": "eb33ed5eeebc1de4193f7d73f18149eda8b82ae157b31c398b18cec690f5de9d",
+    "docs/evidence/N42-65/rule-final-lab-check.json": "11984d9186714b2741efedcc8564549293f9429887c17196d9cb2fc02d42c1d6",
+    "docs/evidence/N42-65/rule-final-review-summary.json": "72994dc452c53edec616a222365302719023fbc083c4c8a6aef4cfddb306cdd1",
+    "docs/evidence/N42-65/rule-handover-checklist.json": "2e42f564146d5a4096ddfbdacca35ca6e87da3270f7f3163cb8fa772e6d4305b",
+    "docs/evidence/N42-65/rule-input-load-extra-py312.xml": "d57554b513af83481bc44bd6bd11bfb9b360fa891d98a453c8793a88128db29e",
+    "docs/evidence/N42-65/rule-load-resources.json": "aa59e08ca36f7cbeb670f7b0f28703ec095f77f6599d5d446be14ad2bb67024b",
+    "docs/evidence/N42-65/rule-load.json": "2969e19414ab14840c29aa4acbcec175800915567021500775ec09f54272fd91",
+    "docs/evidence/N42-65/rule-py312-test-selection.txt": "529c143d7ac584a4f83dcd97603f2805137729d780a045256203d02c23825fde",
+    "docs/evidence/N42-65/rule-regression-py312.xml": "b57fbad314ded6c3954a8229f27f71f3630df6d4de51634f6e146ae0dd0e9da7",
+    "docs/evidence/N42-65/rule-regression.xml": "ea2559cc756952ac515aeafdb22eda7630e027f058827e8b6185912cf122a929",
+    "docs/evidence/N42-65/rule-resource-handover-summary.json": "6f53735c0c37d34aff5b216df9a02bc17b612434856b8ba0a85620a8cf19fc3a",
+    "docs/evidence/N42-65/rule-review-source-manifest.json": "004e4aa105633b31f1ef5dff2e68d9a8f306807f881bec527c1dac492a1949c8",
+    "docs/evidence/N42-65/rule-spec-traceability.json": "c452d5b158cabcde806b0f9c03c047d2eab1d1619ba27742324fb986a7729419",
+    "app/services/result_committer.py": "9bcd629d1c921b8dda7551780a324136159faa3e382b29f23e857479760efc81",
+    "app/store/postgres_correlation.py": "088148703b971e984c70ee1147ed3e9e311dd1c119a667ac8e8159d6fb6db86a",
+    "docker/init-db.sql": "fabe0ef4147d931629dfe9bc36c4631619564ca16eca3f717a88107879a732c9",
+    "tests/test_timescaledb_integration.py": "aa5d34d1ebe7e8d8f9b1212f865309fa5a2e8ebc040d10ea0100a6b5455c39ca",
+    "tests/performance/rule_resource_probe.py": "d0f7e9aabcd2564e7827b7cf462468d0d90c95f16ad227c333a6641441c02ec8",
+    "tests/performance/rule_writer_budget_probe.py": "756a55a48bf4b76a50a5a0d563a94417d594ce90ac0cd1f709227d252d47e74e",
+    "tests/performance/verify_rule_resources.py": "9b050f1ab88aae139292e87b7eb6594cca6328ab543051426ded9c03e3f08ca9"
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "checked_at_utc": "2026-12-10T15:28:29.927595+00:00",
+  "database": "n42",
+  "schema": {
+    "required_columns": "PASS",
+    "hypertables": "PASS",
+    "constraints_validated": "PASS",
+    "storage_rollback_verifier": "PASS"
+  },
+  "evidence": {
+    "five_evidence_roles_and_counts": "PASS",
+    "zero_current_counts_with_historical_evidence": "PASS",
+    "negative_count_rejected": "PASS",
+    "closed_evidence_immutable": "PASS",
+    "all_fixture_rows_rolled_back": "PASS"
+  },
+  "api_restarts": [
+    {
+      "startup": 1,
+      "health": "UP",
+      "catalog_rule_count": 2,
+      "bgp_enabled": false
+    },
+    {
+      "startup": 2,
+      "health": "UP",
+      "catalog_rule_count": 2,
+      "bgp_enabled": false
+    }
+  ],
+  "worker_startup": {
+    "processed": 0,
+    "state": "waiting_coverage",
+    "reason": "COVERAGE_UNSAFE",
+    "executable_handlers": [
+      "link_flap"
+    ],
+    "drafts": [
+      "bgp_peer_down"
+    ]
+  },
+  "existing_config_skips_sql": "PASS",
+  "final": {
+    "rules": [
+      [
+        "633cad8f-f7ce-43dc-ba87-1c2167304dd9",
+        "bgp_peer_down",
+        "1",
+        false,
+        null,
+        {
+          "group_by": [
+            "device_id",
+            "routing_instance",
+            "peer_ip"
+          ],
+          "recovery": {
+            "mode": "observed_state",
+            "state": "ESTABLISHED"
+          },
+          "parameters": {
+            "hold_down_seconds": 30
+          },
+          "subscribed_event_types": [
+            "bgp_session_observation",
+            "bgp_session_diagnostic"
+          ]
+        },
+        "2026-12-10 15:24:50.558377+00:00"
+      ],
+      [
+        "4232fdc5-10df-4f36-b15c-dacf44a03e02",
+        "interface_link_flap",
+        "1",
+        true,
+        "2026-12-10 15:24:50.558377+00:00",
+        {
+          "group_by": [
+            "device_id",
+            "interface_name"
+          ],
+          "recovery": {
+            "mode": "quiet_period",
+            "quiet_seconds": 60
+          },
+          "parameters": {
+            "window_seconds": 60,
+            "interface_layer": "physical",
+            "min_transitions": 5
+          },
+          "subscribed_event_types": [
+            "interface_state_change"
+          ]
+        },
+        "2026-12-10 15:24:50.558377+00:00"
+      ]
+    ],
+    "devices": 0,
+    "raw_syslogs": 0,
+    "events": 0,
+    "alerts": 0,
+    "alert_events": 0,
+    "alert_state_history": 0,
+    "rule_group_states": 0
+  },
+  "status": "PASS"
+}

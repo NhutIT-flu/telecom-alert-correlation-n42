@@ -145,6 +145,7 @@ def test_cisco_xr_up_down_storage_v2_timescaledb_validation() -> None:
         ROOT / "docker" / "init-db.sql": "/docker-entrypoint-initdb.d/10-init-n42.sql",
         ROOT / "docker" / "init-sonar-db.sql": "/docker-entrypoint-initdb.d/20-init-sonar.sql",
         DDL_DIR: "/opt/n42/migrations",
+        ROOT / "docker" / "default-rules.sql": "/opt/n42/default-rules.sql",
     }
     mount_args: list[str] = []
     for src, dst in mounts.items():

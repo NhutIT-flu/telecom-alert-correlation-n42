@@ -1,0 +1,7 @@
+{
+  "bgp_enabled": false,
+  "revisions": [
+    "1"
+  ],
+  "check": "read-only lab check"
+}

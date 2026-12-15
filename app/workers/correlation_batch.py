@@ -114,6 +114,8 @@ class BatchExecutor:
             raise BatchFailed("registry/workset scope mismatch")
         pinned = set()
         cache = self.worker.cache.copy()
+        for group in getattr(self.store, "_invalidated_cache_groups", ()):
+            cache.pop(group, None)
         receipt = self._receipt(snapshot, [], decision, clock_verified, uuid4())
         receipt_bytes = len(receipt_json(receipt).encode()) + RECEIPT_METADATA_RESERVE_BYTES
         dispatcher = RuleDispatcher(snapshot)
@@ -249,6 +251,18 @@ class BatchExecutor:
                     dispositions[-1].update(kind="NOT_APPLICABLE", reason_code="BEFORE_CURRENT_COVERAGE_EPOCH")
                     continue
                 group = group_for(candidate, event)
+                if rule.handler_key == "bgp_peer_down":
+                    from app.store.bgp_batch import evaluate_bgp_event
+
+                    self.metrics.counts["handler_calls"] += 1
+                    rebuilt.append(
+                        evaluate_bgp_event(
+                            transaction, candidate, group, event, timer_decision, receipt["clock_verified"], owner
+                        )
+                    )
+                    if rebuilt[-1]["status"] == "CLOSED_CONFLICT":
+                        dispositions[-1].update(kind="NOT_APPLICABLE", reason_code="LATE_CONFLICT_CLOSED")
+                    continue
                 if transaction.blocked_history(rule.rule_id, event):
                     raise BatchDeferred(event, rule.rule_id, group, "GROUP_REBUILD_BARRIER")
                 state = transaction.checkpoint(group)
@@ -337,6 +351,8 @@ class BatchExecutor:
         cache = {group: state for group, state in cache.items() if state.version}
         evicted = len(set(self.worker.cache) - set(cache))
         self.worker.cache = cache
+        if hasattr(self.store, "_invalidated_cache_groups"):
+            self.store._invalidated_cache_groups.clear()
         self.worker.cache_evictions += evicted
         for rule in snapshot.rules:
             version = canonical_rule_version(rule.version)
@@ -368,6 +384,8 @@ class BatchExecutor:
         if existing is None:
             receipt, cache = self.prepare(snapshot, decision, clock_verified, limit)
             if receipt is None:
+                if getattr(self.store, "_invalidated_cache_groups", None):
+                    self.publish_cache(cache, snapshot)
                 return 0
         else:
             receipt = existing

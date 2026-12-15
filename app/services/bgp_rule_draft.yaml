@@ -1,0 +1,12 @@
+# Design-only BGP revision. Not loaded or published by the runtime registry.
+rule_key: bgp_peer_down
+version: '1'
+handler_key: bgp_peer_down
+handler_revision: '1'
+enabled: false
+alert_severity: 3
+definition:
+  subscribed_event_types: [bgp_session_observation, bgp_session_diagnostic]
+  group_by: [device_id, routing_instance, peer_ip]
+  parameters: {hold_down_seconds: 30}
+  recovery: {mode: observed_state, state: ESTABLISHED}

@@ -1,0 +1,2396 @@
+{
+  "scope": "50 FR linked to actual test definitions; execution results and external requirements are assessed separately",
+  "functional_requirements": [
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-001",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 111,
+      "text": "Rule MUST chỉ dùng sự kiện trạng thái interface đã chuẩn hóa, đủ thiết bị, interface, trạng thái UP/DOWN, lớp tín hiệu và thời gian có căn cứ.",
+      "test_references": {
+        "test_rule_decisions_for_missing_or_unrelated_input": [
+          "tests/test_correlation_input.py:114"
+        ]
+      },
+      "notes": "test_rule_decisions_for_missing_or_unrelated_input",
+      "external_dependency": false,
+      "execution": {
+        "test_rule_decisions_for_missing_or_unrelated_input": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_rule_decisions_for_missing_or_unrelated_input[changes0-expected0]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes1-expected1]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes2-expected2]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes3-expected3]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes4-expected4]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes5-expected5]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes6-expected6]"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-002",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 112,
+      "text": "Trạng thái MUST độc lập theo phiên bản rule, ngữ cảnh, thiết bị, interface và lớp đã chọn; không tự gộp alias chưa xác minh.",
+      "test_references": {
+        "test_groups_and_revisions_are_isolated": [
+          "tests/test_sliding_window.py:80"
+        ],
+        "test_device_and_interface_groups_do_not_combine_transitions": [
+          "tests/test_postgres_correlation_integration.py:664"
+        ],
+        "test_thousand_interfaces_with_repeated_names_never_share_transition_evidence": [
+          "tests/test_rule_group_isolation.py:13"
+        ]
+      },
+      "notes": "test_groups_and_revisions_are_isolated; test_device_and_interface_groups_do_not_combine_transitions",
+      "external_dependency": false,
+      "execution": {
+        "test_groups_and_revisions_are_isolated": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_groups_and_revisions_are_isolated"
+          ]
+        },
+        "test_device_and_interface_groups_do_not_combine_transitions": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_device_and_interface_groups_do_not_combine_transitions"
+          ]
+        },
+        "test_thousand_interfaces_with_repeated_names_never_share_transition_evidence": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_thousand_interfaces_with_repeated_names_never_share_transition_evidence"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-003",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 113,
+      "text": "Mỗi lần UP↔DOWN có căn cứ MUST tính một lần; không đếm chu kỳ DOWN→UP thành một lần.",
+      "test_references": {
+        "test_fifth_transition_activates_but_repeated_state_does_not_count": [
+          "tests/test_sliding_window.py:64"
+        ]
+      },
+      "notes": "test_fifth_transition_activates_but_repeated_state_does_not_count",
+      "external_dependency": false,
+      "execution": {
+        "test_fifth_transition_activates_but_repeated_state_does_not_count": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_fifth_transition_activates_but_repeated_state_does_not_count"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-004",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 114,
+      "text": "Quan sát đầu khi chưa biết trạng thái trước MUST chỉ thiết lập baseline.",
+      "test_references": {
+        "test_fifth_transition_activates_but_repeated_state_does_not_count": [
+          "tests/test_sliding_window.py:64"
+        ]
+      },
+      "notes": "test_fifth_transition_activates_but_repeated_state_does_not_count",
+      "external_dependency": false,
+      "execution": {
+        "test_fifth_transition_activates_but_repeated_state_does_not_count": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_fifth_transition_activates_but_repeated_state_does_not_count"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-005",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 115,
+      "text": "Quan sát lặp MUST không tăng đếm nhưng vẫn được xét/giữ hoặc nạp lại khi cần cho điều kiện và hiệu chỉnh.",
+      "test_references": {
+        "test_repeated_state_does_not_extend_quiet_deadline": [
+          "tests/test_postgres_correlation_integration.py:791"
+        ]
+      },
+      "notes": "test_repeated_state_does_not_extend_quiet_deadline",
+      "external_dependency": false,
+      "execution": {
+        "test_repeated_state_does_not_extend_quiet_deadline": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_repeated_state_does_not_extend_quiet_deadline"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-006",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 116,
+      "text": "Ngưỡng phát sinh MUST là ít nhất 5 chuyển trong (T-60 giây,T]; mốc đúng đầu trái bị loại.",
+      "test_references": {
+        "test_five_transition_window_excludes_left_at_60_and_61_seconds": [
+          "tests/test_sliding_window.py:49"
+        ]
+      },
+      "notes": "test_five_transition_window_excludes_left_at_60_and_61_seconds",
+      "external_dependency": false,
+      "execution": {
+        "test_five_transition_window_excludes_left_at_60_and_61_seconds": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_five_transition_window_excludes_left_at_60_and_61_seconds"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-007",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 117,
+      "text": "Cùng episode chưa đóng MUST không tạo thêm định danh cảnh báo chỉ vì ngưỡng tiếp tục đúng; áp vòng đời của nhóm vòng đời.",
+      "test_references": {
+        "test_threshold_extends_one_open_alert": [
+          "tests/test_postgres_correlation_integration.py:550"
+        ]
+      },
+      "notes": "test_threshold_extends_one_open_alert",
+      "external_dependency": false,
+      "execution": {
+        "test_threshold_extends_one_open_alert": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_threshold_extends_one_open_alert"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-008",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 118,
+      "text": "Chỉ lớp tín hiệu được chọn MUST góp vào số chuyển; không cộng đôi vật lý/giao thức.",
+      "test_references": {
+        "test_protocol_layer_is_filtered_before_other_missing_fields": [
+          "tests/test_correlation_input.py:118"
+        ]
+      },
+      "notes": "test_protocol_layer_is_filtered_before_other_missing_fields",
+      "external_dependency": false,
+      "execution": {
+        "test_protocol_layer_is_filtered_before_other_missing_fields": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_protocol_layer_is_filtered_before_other_missing_fields"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-009",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 119,
+      "text": "Sự kiện MUST qua khoảng chờ sắp thứ tự 3 giây của cơ chế chung; rule không cộng thêm lần nữa.",
+      "test_references": {
+        "test_coverage_cutoff_applies_reorder_once_and_verified_margin": [
+          "tests/test_correlation_input.py:210"
+        ]
+      },
+      "notes": "test_coverage_cutoff_applies_reorder_once_and_verified_margin",
+      "external_dependency": false,
+      "execution": {
+        "test_coverage_cutoff_applies_reorder_once_and_verified_margin": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_coverage_cutoff_applies_reorder_once_and_verified_margin"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-010",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 120,
+      "text": "Log quá khoảng chờ MUST được kiểm tra ảnh hưởng trong vùng sống 60 giây tại mốc chốt và baseline; nếu còn ảnh hưởng thì tính bù đúng nhóm.",
+      "test_references": {
+        "test_late_observation_rebuilds_affected_window": [
+          "tests/test_sliding_window.py:98"
+        ]
+      },
+      "notes": "test_late_observation_rebuilds_affected_window",
+      "external_dependency": false,
+      "execution": {
+        "test_late_observation_rebuilds_affected_window": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_observation_rebuilds_affected_window"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-011",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 121,
+      "text": "Tính bù MUST dựng lại các cạnh và mọi cửa sổ bị ảnh hưởng, gồm endpoint mới hơn log trễ; khi cần phải dùng thêm lịch sử và baseline trước đoạn.",
+      "test_references": {
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": [
+          "tests/test_sliding_window.py:113"
+        ]
+      },
+      "notes": "test_late_rebuild_checks_later_endpoints_not_only_arrival_time",
+      "external_dependency": false,
+      "execution": {
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_rebuild_checks_later_endpoints_not_only_arrival_time"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-012",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 122,
+      "text": "Log ngoài ảnh hưởng hoặc thiếu căn cứ hiệu chỉnh MUST được giữ với lý do và độ đầy đủ; không được tuyên bố đã dựng lại toàn lịch sử.",
+      "test_references": {
+        "test_late_outside_all_affected_windows_is_diagnostic_only": [
+          "tests/test_correlation_history.py:176"
+        ]
+      },
+      "notes": "test_late_outside_all_affected_windows_is_diagnostic_only",
+      "external_dependency": false,
+      "execution": {
+        "test_late_outside_all_affected_windows_is_diagnostic_only": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_outside_all_affected_windows_is_diagnostic_only"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-013",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 123,
+      "text": "Thiếu/mâu thuẫn thời gian MUST không bị giải bằng thứ tự nhận để tạo bằng chứng hoặc kết luận phục hồi.",
+      "test_references": {
+        "test_same_timestamp_conflict_requires_source_order": [
+          "tests/test_sliding_window.py:137"
+        ]
+      },
+      "notes": "test_same_timestamp_conflict_requires_source_order",
+      "external_dependency": false,
+      "execution": {
+        "test_same_timestamp_conflict_requires_source_order": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_same_timestamp_conflict_requires_source_order"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-014",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 124,
+      "text": "Rule đang bất thường MUST kết thúc khi đủ 60 giây không ghi nhận chuyển mới trong đoạn quan sát an toàn, mốc chốt đủ và không backlog ảnh hưởng; không tính khoảng mất quan sát chưa dựng lại được.",
+      "test_references": {
+        "test_quiet_timer_requires_safe_cutoff_and_is_idempotent": [
+          "tests/test_postgres_correlation_integration.py:711"
+        ]
+      },
+      "notes": "test_quiet_timer_requires_safe_cutoff_and_is_idempotent",
+      "external_dependency": false,
+      "execution": {
+        "test_quiet_timer_requires_safe_cutoff_and_is_idempotent": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_quiet_timer_requires_safe_cutoff_and_is_idempotent"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-015",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 125,
+      "text": "Kết quả kết thúc MUST phân biệt hết flap–UP và hết flap–DOWN theo trạng thái cuối.",
+      "test_references": {
+        "test_handler_detection_and_recovery_are_pure_and_repeat_safe": [
+          "tests/test_handler_contract.py:72"
+        ]
+      },
+      "notes": "test_handler_detection_and_recovery_are_pure_and_repeat_safe",
+      "external_dependency": false,
+      "execution": {
+        "test_handler_detection_and_recovery_are_pure_and_repeat_safe": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_handler_detection_and_recovery_are_pure_and_repeat_safe"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-016",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 126,
+      "text": "Cả hai kết quả MUST chỉ đề nghị tín hiệu recovered; không tự xác nhận, đóng hoặc tạo cảnh báo LinkDown.",
+      "test_references": {
+        "test_new_flap_reactivates_recovered_open_alert": [
+          "tests/test_postgres_correlation_integration.py:928"
+        ]
+      },
+      "notes": "test_new_flap_reactivates_recovered_open_alert; shared lifecycle suite",
+      "external_dependency": false,
+      "execution": {
+        "test_new_flap_reactivates_recovered_open_alert": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_new_flap_reactivates_recovered_open_alert"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-017",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 127,
+      "text": "Số chuyển dưới 5, log UP đơn lẻ hoặc dọn cửa sổ MUST không tự đủ để kết thúc; chưa phát sinh thì không có phục hồi.",
+      "test_references": {
+        "test_four_transitions_do_not_create_alert": [
+          "tests/test_postgres_correlation_integration.py:648"
+        ],
+        "test_lf03_falling_below_threshold_does_not_recover_at_85": [
+          "tests/test_rule_group_isolation.py:50"
+        ]
+      },
+      "notes": "test_four_transitions_do_not_create_alert; handler recovery prerequisites",
+      "external_dependency": false,
+      "execution": {
+        "test_four_transitions_do_not_create_alert": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_four_transitions_do_not_create_alert"
+          ]
+        },
+        "test_lf03_falling_below_threshold_does_not_recover_at_85": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_lf03_falling_below_threshold_does_not_recover_at_85"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-018",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 128,
+      "text": "Điều kiện kết thúc MUST được xét dù không có log mới; log đủ chốt đúng deadline MUST được xét trước kết luận thời gian.",
+      "test_references": {
+        "test_poller_applies_event_at_quiet_deadline_before_timer": [
+          "tests/test_postgres_correlation_integration.py:1251"
+        ]
+      },
+      "notes": "test_poller_applies_event_at_quiet_deadline_before_timer",
+      "external_dependency": false,
+      "execution": {
+        "test_poller_applies_event_at_quiet_deadline_before_timer": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_poller_applies_event_at_quiet_deadline_before_timer"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-019",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 129,
+      "text": "Tái phát sau kết thúc hợp lệ MUST đòi 5 chuyển mới sau ranh giới hợp lệ; hiệu chỉnh vô hiệu recovery cũ MUST phục hồi cách hiểu episode cũ theo bằng chứng và audit.",
+      "test_references": {
+        "test_late_transition_disproves_committed_quiet_boundary": [
+          "tests/test_correlation_history.py:93"
+        ]
+      },
+      "notes": "test_late_transition_disproves_committed_quiet_boundary",
+      "external_dependency": false,
+      "execution": {
+        "test_late_transition_disproves_committed_quiet_boundary": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_transition_disproves_committed_quiet_boundary"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-020",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 130,
+      "text": "Hiệu chỉnh có ý nghĩa MUST lưu mốc hiệu lực, lúc phát hiện, bằng chứng và dấu vết trước/sau; nếu phát sinh cũ chưa chứng minh được thì đánh dấu cần xem xét, không tự xóa/hủy/đóng.",
+      "test_references": {
+        "test_late_baseline_shift_invalidates_published_trigger_atomically": [
+          "tests/test_correlation_history.py:19"
+        ]
+      },
+      "notes": "test_late_baseline_shift_invalidates_published_trigger_atomically",
+      "external_dependency": false,
+      "execution": {
+        "test_late_baseline_shift_invalidates_published_trigger_atomically": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_baseline_shift_invalidates_published_trigger_atomically"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-021",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 131,
+      "text": "Cảnh báo đã đóng MUST bất biến; xung đột do log trễ MUST được ghi riêng để xem xét.",
+      "test_references": {
+        "test_late_closed_conflict_does_not_change_closed_evidence": [
+          "tests/test_correlation_history.py:68"
+        ]
+      },
+      "notes": "test_late_closed_conflict_does_not_change_closed_evidence",
+      "external_dependency": false,
+      "execution": {
+        "test_late_closed_conflict_does_not_change_closed_evidence": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_closed_conflict_does_not_change_closed_evidence"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-022",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 132,
+      "text": "Dữ liệu nhóm MUST chỉ tạo/nạp khi cần, dùng chung cơ chế thực thi, không cần tiến trình hoặc bộ đếm giờ riêng cho từng interface.",
+      "test_references": {
+        "test_multi_rule_catalog_uses_atomic_executor_for_every_candidate": [
+          "tests/test_postgres_correlation_integration.py:223"
+        ]
+      },
+      "notes": "test_multi_rule_catalog_uses_atomic_executor_for_every_candidate",
+      "external_dependency": false,
+      "execution": {
+        "test_multi_rule_catalog_uses_atomic_executor_for_every_candidate": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_multi_rule_catalog_uses_atomic_executor_for_every_candidate"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-023",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 133,
+      "text": "Tối ưu giữ 5 mốc ngưỡng MUST không thay thế các quan sát/baseline, ranh giới và bằng chứng cần để khôi phục/tính bù.",
+      "test_references": {
+        "test_checkpoint_observation_limit_roundtrips_and_rejects_overflow_on_write": [
+          "tests/test_handler_contract.py:37"
+        ],
+        "test_threshold_buffer_has_five_markers_without_truncating_evidence_or_observations": [
+          "tests/test_rule_resources.py:24"
+        ]
+      },
+      "notes": "test_checkpoint_observation_limit_roundtrips_and_rejects_overflow_on_write",
+      "external_dependency": false,
+      "execution": {
+        "test_checkpoint_observation_limit_roundtrips_and_rejects_overflow_on_write": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_checkpoint_observation_limit_roundtrips_and_rejects_overflow_on_write"
+          ]
+        },
+        "test_threshold_buffer_has_five_markers_without_truncating_evidence_or_observations": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_threshold_buffer_has_five_markers_without_truncating_evidence_or_observations"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-024",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 134,
+      "text": "Dọn mốc hết hạn và thu hồi toàn bộ bộ nhớ nhóm MUST tách biệt; chưa đủ 5 không cho phép xóa 4 mốc còn hợp lệ.",
+      "test_references": {
+        "test_recovered_episode_prune_preserves_true_transition_deadline": [
+          "tests/test_postgres_correlation_integration.py:1032"
+        ],
+        "test_prune_expires_threshold_markers_and_preserves_recovery_baseline": [
+          "tests/test_rule_resources.py:48"
+        ]
+      },
+      "notes": "test_recovered_episode_prune_preserves_true_transition_deadline",
+      "external_dependency": false,
+      "execution": {
+        "test_recovered_episode_prune_preserves_true_transition_deadline": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_recovered_episode_prune_preserves_true_transition_deadline"
+          ]
+        },
+        "test_prune_expires_threshold_markers_and_preserves_recovery_baseline": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_prune_expires_threshold_markers_and_preserves_recovery_baseline"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-025",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 135,
+      "text": "Thu hồi MUST chỉ được phép khi không còn chuyển/dữ liệu cần giữ nóng, log chờ, việc đang chạy hoặc cảnh báo active, đủ nhàn rỗi và trạng thái đã lưu an toàn. Recovered chưa đóng được thu hồi khi không deadline cần giữ nóng và cold-load đầy đủ; cập nhật mới hoặc lỗi lưu phải hủy thu hồi.",
+      "test_references": {
+        "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards": [
+          "tests/test_postgres_correlation_integration.py:304"
+        ]
+      },
+      "notes": "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards",
+      "external_dependency": false,
+      "execution": {
+        "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[None]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[active]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[pending]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[failed]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[inflight]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[generation]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[idle]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[deadline]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[guard]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[guard_array]",
+            "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards[algorithm_history]"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-026",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 136,
+      "text": "Sau thu hồi/gián đoạn MUST khôi phục đúng baseline, quan sát, chu kỳ và kết luận cần thiết; thử lại cùng định danh sự kiện không đếm hoặc tạo cảnh báo hai lần.",
+      "test_references": {
+        "test_db_commit_and_restart_after_cache_swap_failure": [
+          "tests/test_postgres_correlation_integration.py:414"
+        ],
+        "test_threshold_buffer_codec_is_optional_for_old_checkpoints_and_validates_references": [
+          "tests/test_rule_resources.py:31"
+        ]
+      },
+      "notes": "test_db_commit_and_restart_after_cache_swap_failure",
+      "external_dependency": false,
+      "execution": {
+        "test_db_commit_and_restart_after_cache_swap_failure": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_db_commit_and_restart_after_cache_swap_failure"
+          ]
+        },
+        "test_threshold_buffer_codec_is_optional_for_old_checkpoints_and_validates_references": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_threshold_buffer_codec_is_optional_for_old_checkpoints_and_validates_references"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-027",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 137,
+      "text": "Rule MUST dùng điều phối, lịch, lưu trạng thái, dọn chung và vòng đời đã đặc tả; không tự tác động thiết bị hoặc gửi dữ liệu trực tiếp cho giao diện.",
+      "test_references": {
+        "test_handler_has_five_operations_and_versioned_metadata": [
+          "tests/test_handler_contract.py:45"
+        ]
+      },
+      "notes": "test_handler_has_five_operations_and_versioned_metadata; shared writer/worker suite",
+      "external_dependency": false,
+      "execution": {
+        "test_handler_has_five_operations_and_versioned_metadata": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_handler_has_five_operations_and_versioned_metadata"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-028",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 138,
+      "text": "Ngưỡng, khoảng đếm, lớp và điều kiện kết thúc MUST được kiểm tra theo phiên bản trước áp dụng; bản tài liệu tắt không được gọi là rule đã vận hành.",
+      "test_references": {
+        "test_registry_snapshot_is_db_sourced_pinned_and_preserves_immutable_revisions": [
+          "tests/test_postgres_correlation_integration.py:189"
+        ]
+      },
+      "notes": "test_registry_snapshot_is_db_sourced_pinned_and_preserves_immutable_revisions; rule registry/startup suites",
+      "external_dependency": false,
+      "execution": {
+        "test_registry_snapshot_is_db_sourced_pinned_and_preserves_immutable_revisions": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_registry_snapshot_is_db_sourced_pinned_and_preserves_immutable_revisions"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-029",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 140,
+      "text": "Rule MUST dùng [hợp đồng interface thống nhất của 001](../001-correlation-input/contracts/normalized-event.md#schema-interface_state_change-v1), không tự đoán tên field/enum/lớp hoặc parse raw.",
+      "test_references": {
+        "test_rule_decisions_for_missing_or_unrelated_input": [
+          "tests/test_correlation_input.py:114"
+        ]
+      },
+      "notes": "test_rule_decisions_for_missing_or_unrelated_input; contract/schema suite",
+      "external_dependency": false,
+      "execution": {
+        "test_rule_decisions_for_missing_or_unrelated_input": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_rule_decisions_for_missing_or_unrelated_input[changes0-expected0]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes1-expected1]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes2-expected2]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes3-expected3]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes4-expected4]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes5-expected5]",
+            "test_rule_decisions_for_missing_or_unrelated_input[changes6-expected6]"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-030",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 141,
+      "text": "Sau gap không dựng lại được MUST có đủ 60 giây quan sát an toàn mới kết thúc; nếu coverage vẫn unknown thì chưa kết luận.",
+      "test_references": {
+        "test_gap_requires_full_new_quiet_interval": [
+          "tests/test_postgres_correlation_integration.py:816"
+        ]
+      },
+      "notes": "test_gap_requires_full_new_quiet_interval",
+      "external_dependency": false,
+      "execution": {
+        "test_gap_requires_full_new_quiet_interval": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_gap_requires_full_new_quiet_interval"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-031",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 142,
+      "text": "Tính bù MUST yêu cầu/nạp history qua engine với độ đầy đủ và giới hạn rõ; state tạm thiếu lịch sử không được áp dụng.",
+      "test_references": {
+        "test_expanding_history_requests_stop_at_budget_or_no_progress": [
+          "tests/test_correlation_history.py:120"
+        ]
+      },
+      "notes": "test_expanding_history_requests_stop_at_budget_or_no_progress",
+      "external_dependency": false,
+      "execution": {
+        "test_expanding_history_requests_stop_at_budget_or_no_progress": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_expanding_history_requests_stop_at_budget_or_no_progress"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "FR-032",
+      "source": "C:\\Projects\\vnpt\\specs\\003-link-flap\\spec.md",
+      "line": 143,
+      "text": "Owner revision và baseline sau cold-load MUST theo 002; không tạo hai cảnh báo cho cùng rule logic/group/scope khi đổi revision.",
+      "test_references": {
+        "test_recovered_cold_revision_remains_owner_until_close_and_then_hands_off": [
+          "tests/test_revision_owner.py:49"
+        ]
+      },
+      "notes": "test_recovered_cold_revision_remains_owner_until_close_and_then_hands_off",
+      "external_dependency": false,
+      "execution": {
+        "test_recovered_cold_revision_remains_owner_until_close_and_then_hands_off": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_recovered_cold_revision_remains_owner_until_close_and_then_hands_off"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-001",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 129,
+      "text": "Rule MUST chờ 30 giây quan sát an toàn sau DOWN trước khi ACTIVATE; bản đầu mức Major. Một DOWN chỉ bắt đầu theo dõi.",
+      "test_references": {
+        "test_activate_then_recover_and_validate": [
+          "tests/test_bgp_peer_down_core.py:54"
+        ],
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": [
+          "tests/test_rule_completeness_postgres.py:97"
+        ]
+      },
+      "notes": "test_activate_then_recover_and_validate; test_snapshot_preserves_session_deadline_effective_and_recorded_time",
+      "external_dependency": false,
+      "execution": {
+        "test_activate_then_recover_and_validate": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_activate_then_recover_and_validate"
+          ]
+        },
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_snapshot_preserves_session_deadline_effective_and_recorded_time"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-002",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 130,
+      "text": "Thời gian chờ MUST là tham số nguyên dương có phiên bản; không dùng số log/retry/chuyển trạng thái làm ngưỡng. Thay revision theo engine chung.",
+      "test_references": {
+        "test_config_rejects_invalid_hold": [
+          "tests/test_bgp_peer_down_core.py:99"
+        ],
+        "test_replacement_publication_cancels_waiting_candidate_before_old_deadline": [
+          "tests/test_rule_completeness_postgres.py:41"
+        ]
+      },
+      "notes": "test_config_rejects_invalid_hold; test_replacement_publication_cancels_waiting_candidate_before_old_deadline",
+      "external_dependency": false,
+      "execution": {
+        "test_config_rejects_invalid_hold": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_config_rejects_invalid_hold[True]",
+            "test_config_rejects_invalid_hold[0]",
+            "test_config_rejects_invalid_hold[86401]",
+            "test_config_rejects_invalid_hold[30]"
+          ]
+        },
+        "test_replacement_publication_cancels_waiting_candidate_before_old_deadline": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_replacement_publication_cancels_waiting_candidate_before_old_deadline"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-003",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 131,
+      "text": "Nhóm MUST phân biệt scope, device, routing instance và peer IP chuẩn hóa; default instance chỉ dùng khi có căn cứ, không áp dụng khi identity thiếu.",
+      "test_references": {
+        "test_ipv6_identity_is_valid_but_never_mixed_across_groups": [
+          "tests/test_bgp_completeness.py:70"
+        ],
+        "test_revision1_rejects_link_local_and_scoped_peers_without_extra_identity": [
+          "tests/test_bgp_completeness.py:59"
+        ]
+      },
+      "notes": "test_ipv6_identity_is_valid_but_never_mixed_across_groups; test_revision1_rejects_link_local_and_scoped_peers_without_extra_identity",
+      "external_dependency": false,
+      "execution": {
+        "test_ipv6_identity_is_valid_but_never_mixed_across_groups": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_ipv6_identity_is_valid_but_never_mixed_across_groups"
+          ]
+        },
+        "test_revision1_rejects_link_local_and_scoped_peers_without_extra_identity": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_revision1_rejects_link_local_and_scoped_peers_without_extra_identity"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-004",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 132,
+      "text": "Đầu vào MUST là DOWN/Established chuẩn hóa từ format xác minh, có ID/locator, identity, giờ nguồn/căn cứ và phiên bản nguồn. Không tự coi trạng thái kết nối trung gian là DOWN/hồi phục. Với DOWN, giữ nguyên lý do nguồn và phân loại shutdown chủ động, reset chủ động, hết hold timer hoặc chưa rõ khi có căn cứ; thiếu/mơ hồ lý do không làm DOWN đủ các trường khác bị loại. Chỉ suy lý do từ định dạng đã xác minh, không suy người thao tác hoặc bảo trì từ trạng thái DOWN. Bản tin chỉ nêu lý do dùng loại diagnostic riêng, không tự là quan sát DOWN mới; normalizer chỉ gắn locator observation khi profile chứng minh quan hệ nhân quả và có duy nhất một observation đúng phiên/nguồn. Thiếu căn cứ thì giữ diagnostic không liên kết, không đổi state hoặc tạo guard giả cho một bản tin đã được xác nhận chỉ là diagnostic.",
+      "test_references": {
+        "test_diagnostic_is_supporting_without_reset_or_count": [
+          "tests/test_bgp_history_runtime.py:123"
+        ],
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": [
+          "tests/test_rule_completeness_postgres.py:97"
+        ]
+      },
+      "notes": "test_diagnostic_is_supporting_without_reset_or_count; test_snapshot_preserves_session_deadline_effective_and_recorded_time; upstream profile NOT RUN",
+      "external_dependency": true,
+      "execution": {
+        "test_diagnostic_is_supporting_without_reset_or_count": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_diagnostic_is_supporting_without_reset_or_count"
+          ]
+        },
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_snapshot_preserves_session_deadline_effective_and_recorded_time"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-005",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 133,
+      "text": "Dữ liệu thiếu/mâu thuẫn MUST được giữ kèm lý do/guard; không lấy giờ nhận thay giờ nguồn hoặc đoán điều kiện từ dữ liệu tự do.",
+      "test_references": {
+        "test_inferred_time_requires_verified_proof": [
+          "tests/test_bgp_history_runtime.py:213"
+        ],
+        "test_partial_input_guard_blocks_activation": [
+          "tests/test_bgp_postgres.py:238"
+        ]
+      },
+      "notes": "test_inferred_time_requires_verified_proof; test_partial_input_guard_blocks_activation",
+      "external_dependency": false,
+      "execution": {
+        "test_inferred_time_requires_verified_proof": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_inferred_time_requires_verified_proof"
+          ]
+        },
+        "test_partial_input_guard_blocks_activation": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_partial_input_guard_blocks_activation"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-006",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 134,
+      "text": "Mọi DOWN hợp lệ MUST bắt đầu/tiếp tục cùng chính sách chờ, gồm shutdown/reset chủ động và nguyên nhân không rõ; không tự loại hay hạ mức theo lý do. DOWN đầu MUST đặt hạn; DOWN lặp bổ sung evidence không reset hạn. Established trước/đúng hạn MUST kết thúc lần chờ không alert.",
+      "test_references": {
+        "test_established_at_or_before_deadline": [
+          "tests/test_bgp_peer_down_core.py:44"
+        ],
+        "test_all_down_reasons_keep_hold_and_major_rule_decision": [
+          "tests/test_bgp_completeness.py:84"
+        ]
+      },
+      "notes": "test_established_at_or_before_deadline; test_all_down_reasons_keep_hold_and_major_rule_decision",
+      "external_dependency": false,
+      "execution": {
+        "test_established_at_or_before_deadline": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_established_at_or_before_deadline[29]",
+            "test_established_at_or_before_deadline[30]"
+          ]
+        },
+        "test_all_down_reasons_keep_hold_and_major_rule_decision": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_all_down_reasons_keep_hold_and_major_rule_decision"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-007",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 135,
+      "text": "Hạn MUST được xét cả khi không có log mới, chỉ khi watermark/clock/coverage/backlog/guard đủ an toàn theo 002. Event đúng hạn xét trước timer cùng mốc.",
+      "test_references": {
+        "test_runtime_event_precedes_equal_timer": [
+          "tests/test_bgp_history_runtime.py:68"
+        ],
+        "test_timer_with_missing_safe_start_does_not_activate": [
+          "tests/test_bgp_history_runtime.py:291"
+        ]
+      },
+      "notes": "test_runtime_event_precedes_equal_timer; test_timer_with_missing_safe_start_does_not_activate",
+      "external_dependency": false,
+      "execution": {
+        "test_runtime_event_precedes_equal_timer": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_runtime_event_precedes_equal_timer[29]",
+            "test_runtime_event_precedes_equal_timer[30]"
+          ]
+        },
+        "test_timer_with_missing_safe_start_does_not_activate": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_timer_with_missing_safe_start_does_not_activate"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-008",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 136,
+      "text": "Sau gap không dựng lại được, lần chờ chưa phát sinh MUST chuyển thành chưa đủ căn cứ, không lập hạn mới từ DOWN cũ. Chỉ DOWN có giờ nguồn thuộc đoạn quan sát an toàn sau gap mới bắt đầu hạn mới bằng giờ DOWN đó cộng thời gian chờ cấu hình. Established hợp lệ sau gap kết thúc lần theo dõi cũ. Giữ gap và bằng chứng cũ để audit; không báo gián đoạn liên tục xuyên gap. Alert đã active giữ tín hiệu/ACK/ID cho đến recovery có căn cứ, không tạo thêm alert vì gap.",
+      "test_references": {
+        "test_gap_cancels_old_candidate_and_requires_fresh_down": [
+          "tests/test_bgp_postgres.py:430"
+        ],
+        "test_gap_never_recovers_active_alert_from_down_or_silence": [
+          "tests/test_bgp_completeness.py:118"
+        ]
+      },
+      "notes": "test_gap_cancels_old_candidate_and_requires_fresh_down; test_gap_never_recovers_active_alert_from_down_or_silence",
+      "external_dependency": false,
+      "execution": {
+        "test_gap_cancels_old_candidate_and_requires_fresh_down": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_gap_cancels_old_candidate_and_requires_fresh_down"
+          ]
+        },
+        "test_gap_never_recovers_active_alert_from_down_or_silence": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_gap_never_recovers_active_alert_from_down_or_silence"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-009",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 137,
+      "text": "Active gặp Established hợp lệ tiếp theo MUST đề nghị RECOVER tại giờ nguồn, giữ ACK/ID. Im lặng/dọn state không tự RECOVER; recovery không tự ACK/CLOSE.",
+      "test_references": {
+        "test_backlog_preserves_activation_then_recovery": [
+          "tests/test_bgp_postgres.py:109"
+        ],
+        "test_late_established_resolves_review_and_preserves_ack": [
+          "tests/test_bgp_postgres.py:148"
+        ]
+      },
+      "notes": "test_backlog_preserves_activation_then_recovery; test_late_established_resolves_review_and_preserves_ack",
+      "external_dependency": false,
+      "execution": {
+        "test_backlog_preserves_activation_then_recovery": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_backlog_preserves_activation_then_recovery"
+          ]
+        },
+        "test_late_established_resolves_review_and_preserves_ack": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_established_resolves_review_and_preserves_ack"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-010",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 138,
+      "text": "DOWN sau hồi phục MUST chờ đủ hạn mới tái kích hoạt. Trước CLOSE giữ ID/ACK; sau CLOSE tạo alert mới khi đủ điều kiện và giữ closed bất biến.",
+      "test_references": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": [
+          "tests/test_bgp_postgres.py:184"
+        ]
+      },
+      "notes": "test_recurrence_keeps_ack_and_closed_alert_is_immutable",
+      "external_dependency": false,
+      "execution": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_recurrence_keeps_ack_and_closed_alert_is_immutable"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-011",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 139,
+      "text": "Log trễ MUST dùng tính bù 002, đủ baseline/ngữ cảnh và xét mọi kết luận bị ảnh hưởng; thiếu history, ngoài horizon hoặc thứ tự mơ hồ phải có lý do. Không cam kết dựng lại mọi lịch sử; horizon/giới hạn được cụ thể hóa ở kế hoạch.",
+      "test_references": {
+        "test_shifted_activation_keeps_positive_facts_and_valid_evidence": [
+          "tests/test_bgp_completeness.py:12"
+        ]
+      },
+      "notes": "test_shifted_activation_keeps_positive_facts_and_valid_evidence; history incomplete/budget tests",
+      "external_dependency": false,
+      "execution": {
+        "test_shifted_activation_keeps_positive_facts_and_valid_evidence": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_shifted_activation_keeps_positive_facts_and_valid_evidence"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-012",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 140,
+      "text": "Correction MUST có before/after, evidence, mốc hiệu lực/ghi; activation không còn đủ căn cứ mà chưa kết thúc hợp lệ phải giữ alert/ID và cờ review, không tự xóa/đóng/phục hồi. Nếu có Established hợp lệ là trạng thái cuối được chứng minh bằng rebuild đầy đủ đến frontier không trước activation cũ, hệ thống MUST giải quyết review theo thao tác nội bộ của Lifecycle, RECOVER tại frontier và giữ audit/ACK; không tạo recovery trước activation. Thiếu bằng chứng giữ review và chặn CLOSE. Closed conflict chỉ diagnostic.",
+      "test_references": {
+        "test_review_does_not_erase_fresh_candidate_or_stop_its_timer": [
+          "tests/test_rule_completeness_postgres.py:26"
+        ],
+        "test_late_established_can_resolve_review_of_already_recovered_alert": [
+          "tests/test_rule_completeness_postgres.py:118"
+        ],
+        "test_bgp_blocked_rebuild_prevents_fresh_recovery_but_not_other_session": [
+          "tests/test_rule_completeness_postgres.py:269"
+        ]
+      },
+      "notes": "test_review_does_not_erase_fresh_candidate_or_stop_its_timer; test_late_established_can_resolve_review_of_already_recovered_alert",
+      "external_dependency": false,
+      "execution": {
+        "test_review_does_not_erase_fresh_candidate_or_stop_its_timer": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_review_does_not_erase_fresh_candidate_or_stop_its_timer"
+          ]
+        },
+        "test_late_established_can_resolve_review_of_already_recovered_alert": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_established_can_resolve_review_of_already_recovered_alert"
+          ]
+        },
+        "test_bgp_blocked_rebuild_prevents_fresh_recovery_but_not_other_session": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_bgp_blocked_rebuild_prevents_fresh_recovery_but_not_other_session"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-013",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 141,
+      "text": "Đầu ra MUST nêu phiên, Major, revision, DOWN đầu đợt, hạn, thời điểm phát hiện, hồi phục nếu có, evidence và căn cứ/gap quan sát. Đầu ra MUST giữ lý do nguồn và phân loại nguyên nhân có căn cứ hoặc chưa rõ. Không kết luận mất lưu lượng, nguyên nhân vật lý hoặc bảo trì được phê duyệt chỉ từ BGP log.",
+      "test_references": {
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": [
+          "tests/test_rule_completeness_postgres.py:97"
+        ]
+      },
+      "notes": "test_snapshot_preserves_session_deadline_effective_and_recorded_time",
+      "external_dependency": false,
+      "execution": {
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_snapshot_preserves_session_deadline_effective_and_recorded_time"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-014",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 142,
+      "text": "Số báo cáo DOWN MUST tách số đợt đủ điều kiện; recovery không tăng số DOWN, đợt dưới hạn không tăng số đợt cảnh báo. event_count là tổng locator đã liên kết trong lịch sử; số evidence/trigger hiện hành riêng có thể0 sau correction.",
+      "test_references": {
+        "test_many_downs_timer_roles_and_restore": [
+          "tests/test_bgp_postgres.py:128"
+        ],
+        "test_evidence_roles_allow_zero_current_trigger_after_resolution": [
+          "tests/test_bgp_postgres.py:273"
+        ]
+      },
+      "notes": "test_many_downs_timer_roles_and_restore; test_evidence_roles_allow_zero_current_trigger_after_resolution",
+      "external_dependency": false,
+      "execution": {
+        "test_many_downs_timer_roles_and_restore": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_many_downs_timer_roles_and_restore"
+          ]
+        },
+        "test_evidence_roles_allow_zero_current_trigger_after_resolution": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_evidence_roles_allow_zero_current_trigger_after_resolution"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-015",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 143,
+      "text": "Retry/restore MUST giữ hạn/ranh giới/owner/ACK/CLOSE; state, evidence, history và tiến độ cùng hiệu lực theo 002. Không nhân đôi sự kiện/hạn hoặc phát tác động trung gian khi rebuild.",
+      "test_references": {
+        "test_batch_failure_rolls_back_timer_alert_checkpoint_and_cache": [
+          "tests/test_bgp_postgres.py:211"
+        ],
+        "test_crash_after_commit_restores_bgp_checkpoint_without_duplicate": [
+          "tests/test_bgp_postgres.py:346"
+        ],
+        "test_late_recovery_with_fresh_waiting_candidate_recovers_old_signal": [
+          "tests/test_rule_completeness_postgres.py:148"
+        ]
+      },
+      "notes": "test_batch_failure_rolls_back_timer_alert_checkpoint_and_cache; test_crash_after_commit_restores_bgp_checkpoint_without_duplicate",
+      "external_dependency": false,
+      "execution": {
+        "test_batch_failure_rolls_back_timer_alert_checkpoint_and_cache": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_batch_failure_rolls_back_timer_alert_checkpoint_and_cache"
+          ]
+        },
+        "test_crash_after_commit_restores_bgp_checkpoint_without_duplicate": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_crash_after_commit_restores_bgp_checkpoint_without_duplicate"
+          ]
+        },
+        "test_late_recovery_with_fresh_waiting_candidate_recovers_old_signal": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_late_recovery_with_fresh_waiting_candidate_recovers_old_signal"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-016",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 144,
+      "text": "Rule MUST kế thừa đệm 3 giây, lịch, lifecycle và dọn chung; không cộng đệm riêng. Đang chờ hạn/active phải bảo toàn; recovered chưa closed chỉ evict khi đủ guard chung. 30 giây là điều kiện hiệu lực, không là SLA hiển thị.",
+      "test_references": {
+        "test_prune_releases_refs_but_preserves_candidate_and_requests_history": [
+          "tests/test_bgp_completeness.py:37"
+        ],
+        "test_bgp_eviction_checks_durable_guards": [
+          "tests/test_rule_completeness_postgres.py:218"
+        ],
+        "test_cold_bgp_group_can_evict_and_reload_without_losing_owner": [
+          "tests/test_rule_completeness_postgres.py:165"
+        ],
+        "test_bgp_cache_capacity_admits_next_session_after_safe_eviction": [
+          "tests/test_rule_completeness_postgres.py:182"
+        ]
+      },
+      "notes": "test_prune_releases_refs_but_preserves_candidate_and_requests_history; shared scheduling suite; safe default denies BGP eviction",
+      "external_dependency": false,
+      "execution": {
+        "test_prune_releases_refs_but_preserves_candidate_and_requests_history": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_prune_releases_refs_but_preserves_candidate_and_requests_history"
+          ]
+        },
+        "test_bgp_eviction_checks_durable_guards": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_bgp_eviction_checks_durable_guards[None]",
+            "test_bgp_eviction_checks_durable_guards[active]",
+            "test_bgp_eviction_checks_durable_guards[review]",
+            "test_bgp_eviction_checks_durable_guards[waiting]",
+            "test_bgp_eviction_checks_durable_guards[generation]",
+            "test_bgp_eviction_checks_durable_guards[idle]",
+            "test_bgp_eviction_checks_durable_guards[inflight]",
+            "test_bgp_eviction_checks_durable_guards[pending]",
+            "test_bgp_eviction_checks_durable_guards[pending_future]",
+            "test_bgp_eviction_checks_durable_guards[pending_missing]",
+            "test_bgp_eviction_checks_durable_guards[pending_blank]",
+            "test_bgp_eviction_checks_durable_guards[failed]",
+            "test_bgp_eviction_checks_durable_guards[guard_array]",
+            "test_bgp_eviction_checks_durable_guards[other_guard]",
+            "test_bgp_eviction_checks_durable_guards[other_session]"
+          ]
+        },
+        "test_cold_bgp_group_can_evict_and_reload_without_losing_owner": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_cold_bgp_group_can_evict_and_reload_without_losing_owner"
+          ]
+        },
+        "test_bgp_cache_capacity_admits_next_session_after_safe_eviction": {
+          "verified": true,
+          "artifact": "resource-rule-regression-py312.xml",
+          "nodes": [
+            "test_bgp_cache_capacity_admits_next_session_after_safe_eviction"
+          ]
+        }
+      },
+      "rule_evidence_status": "MAPPED_TESTS_PASS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-017",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 145,
+      "text": "Bản đầu MUST nghiệm thu toàn luồng bằng log Cisco lab: tiếp nhận, parser/chuẩn hóa DOWN và Established của cùng phiên, lưu sự kiện, đánh giá rule, cảnh báo/evidence/history và hồi phục. Chỉ bật định dạng Cisco đã kiểm chứng identity/time/coverage/lifecycle; kiểm thử sự kiện chuẩn hóa riêng không thay thế nghiệm thu toàn luồng. Replay MUST tách live và có điểm kết thúc/phạm vi quan sát rõ. Juniper và hãng khác ngoài phạm vi nghiệm thu bản đầu.",
+      "test_references": {},
+      "notes": "NOT RUN: Cisco raw→parser→event→alert→recovery; source modules external",
+      "external_dependency": true,
+      "execution": {},
+      "rule_evidence_status": "EXTERNAL_OR_DOCUMENTARY_REQUIREMENT"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "FR-018",
+      "source": "C:\\Projects\\vnpt\\specs\\004-bgp-peer-down\\spec.md",
+      "line": 146,
+      "text": "Trước triển khai/nghiệm thu MUST đồng bộ N42-65, KB-05, TC-COR-009 và RTM theo phạm vi mới; không xem spec như PASS hoặc bằng chứng parser/migration đã bàn giao.",
+      "test_references": {},
+      "notes": "Documents synchronized in prior implementation; Jira unchanged; external handoff remains",
+      "external_dependency": true,
+      "execution": {},
+      "rule_evidence_status": "EXTERNAL_OR_DOCUMENTARY_REQUIREMENT"
+    }
+  ],
+  "success_criteria": [
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-001",
+      "text": "100% chuỗi kiểm chứng quan sát đầu, log lặp, 5 chuyển/60 giây và biên trái/phải cho đúng kết quả/thời điểm; không mở khi chỉ có 4 chuyển hợp lệ.",
+      "functional_requirements": [
+        "FR-003",
+        "FR-004",
+        "FR-005",
+        "FR-006"
+      ],
+      "status": "RULE_TESTS_LINKED_SEE_EXECUTION_RESULTS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-002",
+      "text": "Với 1.000 interface có tên trùng giữa thiết bị, 100% kết quả và bằng chứng đúng nhóm; sai lớp hoặc thiếu định danh không làm đủ ngưỡng giả.",
+      "functional_requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-008"
+      ],
+      "status": "RULE_TESTS_LINKED_SEE_EXECUTION_RESULTS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-003",
+      "text": "100% chuỗi lệch thứ tự mẫu, gồm chèn giữa, đổi baseline và đọc thêm lịch sử, cho đúng kết quả hoặc ghi rõ chưa đủ căn cứ; không sửa bản đã đóng.",
+      "functional_requirements": [
+        "FR-010",
+        "FR-011",
+        "FR-012",
+        "FR-021",
+        "FR-031"
+      ],
+      "status": "RULE_TESTS_LINKED_SEE_EXECUTION_RESULTS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-004",
+      "text": "Cả hai trạng thái cuối UP/DOWN đều kết thúc đúng sau 60 giây không chuyển khi dữ liệu an toàn; không tự ACK/CLOSE/LinkDown; log đúng deadline không gây phục hồi thoáng qua.",
+      "functional_requirements": [
+        "FR-014",
+        "FR-015",
+        "FR-016",
+        "FR-018",
+        "FR-030"
+      ],
+      "status": "RULE_TESTS_LINKED_SEE_EXECUTION_RESULTS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-005",
+      "text": "Toàn bộ trường hợp dọn/khôi phục được nêu cho cùng kết quả trước và sau thu hồi, không mất log/bằng chứng; gửi lại mỗi định danh 10 lần không nhân đôi kết quả.",
+      "functional_requirements": [
+        "FR-023",
+        "FR-024",
+        "FR-025",
+        "FR-026"
+      ],
+      "status": "RULE_TESTS_LINKED_SEE_EXECUTION_RESULTS"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-006",
+      "text": "Tải 1.000 interface UP 5 giây/DOWN 3 giây, mỗi lần chuyển một sự kiện, đối chiếu đủ 900.000 chuyển/giờ (trung bình 250/giây, đợt đồng bộ 1.000); đo cả tải đều và dồn, không báo hoàn tất khi bỏ dữ liệu.",
+      "functional_requirements": [
+        "FR-006"
+      ],
+      "status": "RULE_SIMULATION_ONLY_RESOURCE_AND_END_TO_END_BUDGET_NOT_CERTIFIED"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-007",
+      "text": "Trên tải SC-006, báo cáo riêng độ trễ tiếp nhận→đủ chốt và đủ chốt→hiển thị; mục tiêu lab đề xuất cho đoạn sau là p95 2 giây/p99 5 giây, chưa phải nghiệm thu. Tổng độ trễ có thêm khoảng chờ 3 giây và tồn đọng.",
+      "functional_requirements": [
+        "FR-009"
+      ],
+      "status": "NOT_RUN_EXTERNAL_LATENCY"
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-008",
+      "text": "Đối chiếu được tài nguyên của 1.000 nhóm: tối đa 5.000 mốc ở bộ đệm ngưỡng, đo riêng toàn trạng thái và lưu trữ; không tích lũy toàn bộ 900.000 sự kiện trong bộ nhớ theo dõi hoặc lấy mô phỏng nhỏ làm ngân sách toàn hệ thống.",
+      "functional_requirements": [
+        "FR-023",
+        "FR-024"
+      ],
+      "status": "RULE_THRESHOLD_STATE_PEAK_SERIALIZE_CHECKPOINT_STORAGE_VERIFIED; FULL_APP_BUDGET_EXTERNAL",
+      "resource_evidence": [
+        "resource-link-steady-py312.json",
+        "resource-link-burst-py312.json",
+        "resource-writer-budget-py312.json"
+      ]
+    },
+    {
+      "feature": "003-link-flap",
+      "requirement": "SC-009",
+      "text": "Toàn bộ ca LF21–LF26 về field chuẩn, khoảng mất quan sát, cold-load và owner revision đạt đúng kết luận hoặc diagnostic quy định; không sửa cảnh báo closed.",
+      "functional_requirements": [
+        "FR-029",
+        "FR-030",
+        "FR-031",
+        "FR-032"
+      ],
+      "status": "RULE_TESTS_LINKED_SEE_EXECUTION_RESULTS"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "SC-001",
+      "text": "100% chuỗi lab hồi phục trước/đúng 30 không alert; vượt hạn và đủ quan sát có đúng một phát sinh mỗi đợt với hạn hiệu lực đúng; cùng kết quả cho shutdown/reset chủ động, hết hold timer và nguyên nhân chưa rõ, giữ đúng lý do nguồn mà không loại/hạ mức (US1; FR-001/002/004/006/007).",
+      "functional_requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-004",
+        "FR-006",
+        "FR-007"
+      ],
+      "status": "RULE_TESTS_ONLY_CISCO_ACCEPTANCE_PENDING"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "SC-002",
+      "text": "100% ca DOWN lặp giữ hạn đầu, recovery giữ ACK; tái phát trước/sau CLOSE cho đúng ID/lịch sử và không cho CLOSE active (US 2; FR-009/010/014).",
+      "functional_requirements": [
+        "FR-009",
+        "FR-010",
+        "FR-014"
+      ],
+      "status": "RULE_TESTS_ONLY_CISCO_ACCEPTANCE_PENDING"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "SC-003",
+      "text": "100% ca gap/backlog/clock/thứ tự không an toàn không kết luận sai; gap 10–40 không dựng lại được và DOWN 0 không phát sinh chỉ từ DOWN cũ; DOWN mới 50 có hạn 80 nếu quan sát an toàn liên tục (US 3; FR-005/007/008).",
+      "functional_requirements": [
+        "FR-005",
+        "FR-007",
+        "FR-008"
+      ],
+      "status": "RULE_TESTS_ONLY_CISCO_ACCEPTANCE_PENDING"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "SC-004",
+      "text": "100% bộ log trễ/restart/retry cho kết quả có giải thích hoặc lý do thiếu căn cứ, không bản trùng và không sửa closed (US 4; FR-011/012/015/016).",
+      "functional_requirements": [
+        "FR-011",
+        "FR-012",
+        "FR-015",
+        "FR-016"
+      ],
+      "status": "RULE_TESTS_ONLY_CISCO_ACCEPTANCE_PENDING"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "SC-005",
+      "text": "100% ca khác device/instance/peer/scope độc lập; thiếu identity không tạo nhóm giả (US 5; FR-003/004/017).",
+      "functional_requirements": [
+        "FR-003",
+        "FR-004",
+        "FR-017"
+      ],
+      "status": "RULE_TESTS_ONLY_CISCO_ACCEPTANCE_PENDING"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "requirement": "SC-006",
+      "text": "Reviewer đối chiếu đúng phiên, lý do tạo/lọc/hồi phục và số báo cáo/đợt trên toàn bộ fixture chuẩn; mỗi kết luận truy được evidence, revision và mốc hiệu lực/ghi. Bộ Cisco lab MUST chứng minh toàn luồng ít nhất đợt ngắn dưới hạn, đợt đủ hạn rồi hồi phục và tái phát; kết quả từng trường khớp dự kiến (US5; FR-013/014/017/018).",
+      "functional_requirements": [
+        "FR-013",
+        "FR-014",
+        "FR-017",
+        "FR-018"
+      ],
+      "status": "RULE_TESTS_ONLY_CISCO_ACCEPTANCE_PENDING"
+    }
+  ],
+  "acceptance_cases": [
+    {
+      "feature": "003-link-flap",
+      "case": "LF01",
+      "test_references": {
+        "test_fifth_transition_activates_but_repeated_state_does_not_count": [
+          "tests/test_sliding_window.py:64"
+        ],
+        "test_repeated_state_does_not_extend_quiet_deadline": [
+          "tests/test_postgres_correlation_integration.py:791"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF02",
+      "test_references": {
+        "test_protocol_layer_is_filtered_before_other_missing_fields": [
+          "tests/test_correlation_input.py:118"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF03",
+      "test_references": {
+        "test_five_transition_window_excludes_left_at_60_and_61_seconds": [
+          "tests/test_sliding_window.py:49"
+        ],
+        "test_four_transitions_do_not_create_alert": [
+          "tests/test_postgres_correlation_integration.py:648"
+        ],
+        "test_lf03_falling_below_threshold_does_not_recover_at_85": [
+          "tests/test_rule_group_isolation.py:50"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF04",
+      "test_references": {
+        "test_five_transition_window_excludes_left_at_60_and_61_seconds": [
+          "tests/test_sliding_window.py:49"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF05",
+      "test_references": {
+        "test_checkpoint_observation_limit_roundtrips_and_rejects_overflow_on_write": [
+          "tests/test_handler_contract.py:37"
+        ]
+      },
+      "load_artifact": "link-flap-load-py312.json"
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF06",
+      "test_references": {
+        "test_five_transition_window_excludes_left_at_60_and_61_seconds": [
+          "tests/test_sliding_window.py:49"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF07",
+      "test_references": {
+        "test_repeated_state_does_not_extend_quiet_deadline": [
+          "tests/test_postgres_correlation_integration.py:791"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF08",
+      "test_references": {
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": [
+          "tests/test_sliding_window.py:113"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF09",
+      "test_references": {
+        "test_late_observation_rebuilds_affected_window": [
+          "tests/test_sliding_window.py:98"
+        ],
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": [
+          "tests/test_sliding_window.py:113"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF10",
+      "test_references": {
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": [
+          "tests/test_sliding_window.py:113"
+        ],
+        "test_expanding_history_requests_stop_at_budget_or_no_progress": [
+          "tests/test_correlation_history.py:120"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF11",
+      "test_references": {
+        "test_quiet_timer_requires_safe_cutoff_and_is_idempotent": [
+          "tests/test_postgres_correlation_integration.py:711"
+        ],
+        "test_handler_detection_and_recovery_are_pure_and_repeat_safe": [
+          "tests/test_handler_contract.py:72"
+        ],
+        "test_new_flap_reactivates_recovered_open_alert": [
+          "tests/test_postgres_correlation_integration.py:928"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF12",
+      "test_references": {
+        "test_four_transitions_do_not_create_alert": [
+          "tests/test_postgres_correlation_integration.py:648"
+        ],
+        "test_lf03_falling_below_threshold_does_not_recover_at_85": [
+          "tests/test_rule_group_isolation.py:50"
+        ],
+        "test_recovered_episode_prune_preserves_true_transition_deadline": [
+          "tests/test_postgres_correlation_integration.py:1032"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF13",
+      "test_references": {
+        "test_late_transition_disproves_committed_quiet_boundary": [
+          "tests/test_correlation_history.py:93"
+        ],
+        "test_late_baseline_shift_invalidates_published_trigger_atomically": [
+          "tests/test_correlation_history.py:19"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF14",
+      "test_references": {
+        "test_recovered_episode_prune_preserves_true_transition_deadline": [
+          "tests/test_postgres_correlation_integration.py:1032"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF15",
+      "test_references": {
+        "test_recovered_episode_prune_preserves_true_transition_deadline": [
+          "tests/test_postgres_correlation_integration.py:1032"
+        ],
+        "test_db_commit_and_restart_after_cache_swap_failure": [
+          "tests/test_postgres_correlation_integration.py:414"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF16",
+      "test_references": {
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": [
+          "tests/test_sliding_window.py:113"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF17",
+      "test_references": {
+        "test_late_rebuild_checks_later_endpoints_not_only_arrival_time": [
+          "tests/test_sliding_window.py:113"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF18",
+      "test_references": {
+        "test_poller_applies_event_at_quiet_deadline_before_timer": [
+          "tests/test_postgres_correlation_integration.py:1251"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF19",
+      "test_references": {
+        "test_same_timestamp_conflict_requires_source_order": [
+          "tests/test_sliding_window.py:137"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF20",
+      "test_references": {
+        "test_late_closed_conflict_does_not_change_closed_evidence": [
+          "tests/test_correlation_history.py:68"
+        ],
+        "test_db_commit_and_restart_after_cache_swap_failure": [
+          "tests/test_postgres_correlation_integration.py:414"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF21",
+      "test_references": {
+        "test_rule_decisions_for_missing_or_unrelated_input": [
+          "tests/test_correlation_input.py:114"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF22",
+      "test_references": {
+        "test_gap_requires_full_new_quiet_interval": [
+          "tests/test_postgres_correlation_integration.py:816"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF23",
+      "test_references": {
+        "test_db_commit_and_restart_after_cache_swap_failure": [
+          "tests/test_postgres_correlation_integration.py:414"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF24",
+      "test_references": {
+        "test_eviction_uses_durable_lifecycle_work_idle_and_generation_guards": [
+          "tests/test_postgres_correlation_integration.py:304"
+        ],
+        "test_db_commit_and_restart_after_cache_swap_failure": [
+          "tests/test_postgres_correlation_integration.py:414"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF25",
+      "test_references": {
+        "test_recovered_cold_revision_remains_owner_until_close_and_then_hands_off": [
+          "tests/test_revision_owner.py:49"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "003-link-flap",
+      "case": "LF26",
+      "test_references": {
+        "test_expanding_history_requests_stop_at_budget_or_no_progress": [
+          "tests/test_correlation_history.py:120"
+        ]
+      },
+      "load_artifact": null
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B01",
+      "test_references": {
+        "test_established_at_or_before_deadline": [
+          "tests/test_bgp_peer_down_core.py:44"
+        ],
+        "test_boundary_no_alert": [
+          "tests/test_bgp_postgres.py:99"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B02",
+      "test_references": {
+        "test_established_at_or_before_deadline": [
+          "tests/test_bgp_peer_down_core.py:44"
+        ],
+        "test_boundary_no_alert": [
+          "tests/test_bgp_postgres.py:99"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B03",
+      "test_references": {
+        "test_activate_then_recover_and_validate": [
+          "tests/test_bgp_peer_down_core.py:54"
+        ],
+        "test_repeat_keeps_deadline_and_requires_full_evidence": [
+          "tests/test_bgp_peer_down_core.py:68"
+        ],
+        "test_many_downs_timer_roles_and_restore": [
+          "tests/test_bgp_postgres.py:128"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B04",
+      "test_references": {
+        "test_activate_then_recover_and_validate": [
+          "tests/test_bgp_peer_down_core.py:54"
+        ],
+        "test_repeat_keeps_deadline_and_requires_full_evidence": [
+          "tests/test_bgp_peer_down_core.py:68"
+        ],
+        "test_many_downs_timer_roles_and_restore": [
+          "tests/test_bgp_postgres.py:128"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B05",
+      "test_references": {
+        "test_backlog_records_activate_before_recover": [
+          "tests/test_bgp_history_runtime.py:58"
+        ],
+        "test_backlog_preserves_activation_then_recovery": [
+          "tests/test_bgp_postgres.py:109"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B06",
+      "test_references": {
+        "test_all_down_reasons_keep_hold_and_major_rule_decision": [
+          "tests/test_bgp_completeness.py:84"
+        ],
+        "test_snapshot_preserves_session_deadline_effective_and_recorded_time": [
+          "tests/test_rule_completeness_postgres.py:97"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B07",
+      "test_references": {
+        "test_diagnostic_is_supporting_without_reset_or_count": [
+          "tests/test_bgp_history_runtime.py:123"
+        ],
+        "test_unverified_or_unlinked_diagnostic_does_not_create_group": [
+          "tests/test_bgp_history_runtime.py:137"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B08",
+      "test_references": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": [
+          "tests/test_bgp_postgres.py:184"
+        ],
+        "test_reactivation_serializes_with_stale_close": [
+          "tests/test_bgp_postgres.py:303"
+        ],
+        "test_close_rejects_a_signal_without_committed_recovery_history": [
+          "tests/test_result_committer.py:56"
+        ],
+        "test_close_waits_for_reactivation_and_preserves_ack": [
+          "tests/test_result_committer.py:64"
+        ],
+        "test_ack_waits_for_close_and_later_activation_creates_new_alert": [
+          "tests/test_result_committer.py:107"
+        ],
+        "test_close_requires_db_recovery_and_preserves_ack_history": [
+          "tests/test_result_committer.py:143"
+        ],
+        "test_correction_rolls_back_and_can_invalidate_all_evidence": [
+          "tests/test_result_committer.py:165"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B09",
+      "test_references": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": [
+          "tests/test_bgp_postgres.py:184"
+        ],
+        "test_reactivation_serializes_with_stale_close": [
+          "tests/test_bgp_postgres.py:303"
+        ],
+        "test_close_rejects_a_signal_without_committed_recovery_history": [
+          "tests/test_result_committer.py:56"
+        ],
+        "test_close_waits_for_reactivation_and_preserves_ack": [
+          "tests/test_result_committer.py:64"
+        ],
+        "test_ack_waits_for_close_and_later_activation_creates_new_alert": [
+          "tests/test_result_committer.py:107"
+        ],
+        "test_close_requires_db_recovery_and_preserves_ack_history": [
+          "tests/test_result_committer.py:143"
+        ],
+        "test_correction_rolls_back_and_can_invalidate_all_evidence": [
+          "tests/test_result_committer.py:165"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B10",
+      "test_references": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": [
+          "tests/test_bgp_postgres.py:184"
+        ],
+        "test_reactivation_serializes_with_stale_close": [
+          "tests/test_bgp_postgres.py:303"
+        ],
+        "test_close_rejects_a_signal_without_committed_recovery_history": [
+          "tests/test_result_committer.py:56"
+        ],
+        "test_close_waits_for_reactivation_and_preserves_ack": [
+          "tests/test_result_committer.py:64"
+        ],
+        "test_ack_waits_for_close_and_later_activation_creates_new_alert": [
+          "tests/test_result_committer.py:107"
+        ],
+        "test_close_requires_db_recovery_and_preserves_ack_history": [
+          "tests/test_result_committer.py:143"
+        ],
+        "test_correction_rolls_back_and_can_invalidate_all_evidence": [
+          "tests/test_result_committer.py:165"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B11",
+      "test_references": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": [
+          "tests/test_bgp_postgres.py:184"
+        ],
+        "test_reactivation_serializes_with_stale_close": [
+          "tests/test_bgp_postgres.py:303"
+        ],
+        "test_close_rejects_a_signal_without_committed_recovery_history": [
+          "tests/test_result_committer.py:56"
+        ],
+        "test_close_waits_for_reactivation_and_preserves_ack": [
+          "tests/test_result_committer.py:64"
+        ],
+        "test_ack_waits_for_close_and_later_activation_creates_new_alert": [
+          "tests/test_result_committer.py:107"
+        ],
+        "test_close_requires_db_recovery_and_preserves_ack_history": [
+          "tests/test_result_committer.py:143"
+        ],
+        "test_correction_rolls_back_and_can_invalidate_all_evidence": [
+          "tests/test_result_committer.py:165"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B12",
+      "test_references": {
+        "test_recurrence_keeps_ack_and_closed_alert_is_immutable": [
+          "tests/test_bgp_postgres.py:184"
+        ],
+        "test_reactivation_serializes_with_stale_close": [
+          "tests/test_bgp_postgres.py:303"
+        ],
+        "test_close_rejects_a_signal_without_committed_recovery_history": [
+          "tests/test_result_committer.py:56"
+        ],
+        "test_close_waits_for_reactivation_and_preserves_ack": [
+          "tests/test_result_committer.py:64"
+        ],
+        "test_ack_waits_for_close_and_later_activation_creates_new_alert": [
+          "tests/test_result_committer.py:107"
+        ],
+        "test_close_requires_db_recovery_and_preserves_ack_history": [
+          "tests/test_result_committer.py:143"
+        ],
+        "test_correction_rolls_back_and_can_invalidate_all_evidence": [
+          "tests/test_result_committer.py:165"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B13",
+      "test_references": {
+        "test_gap_requires_new_down": [
+          "tests/test_bgp_peer_down_core.py:78"
+        ],
+        "test_gap_cancels_old_candidate_and_requires_fresh_down": [
+          "tests/test_bgp_postgres.py:430"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B14",
+      "test_references": {
+        "test_gap_requires_new_down": [
+          "tests/test_bgp_peer_down_core.py:78"
+        ],
+        "test_gap_cancels_old_candidate_and_requires_fresh_down": [
+          "tests/test_bgp_postgres.py:430"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B15",
+      "test_references": {
+        "test_unsafe_timer_duplicate_and_wrong_group": [
+          "tests/test_bgp_peer_down_core.py:88"
+        ],
+        "test_partial_input_guard_blocks_activation": [
+          "tests/test_bgp_postgres.py:238"
+        ],
+        "test_inferred_time_requires_verified_proof": [
+          "tests/test_bgp_history_runtime.py:213"
+        ],
+        "test_timer_with_missing_safe_start_does_not_activate": [
+          "tests/test_bgp_history_runtime.py:291"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B16",
+      "test_references": {
+        "test_unsafe_timer_duplicate_and_wrong_group": [
+          "tests/test_bgp_peer_down_core.py:88"
+        ],
+        "test_partial_input_guard_blocks_activation": [
+          "tests/test_bgp_postgres.py:238"
+        ],
+        "test_inferred_time_requires_verified_proof": [
+          "tests/test_bgp_history_runtime.py:213"
+        ],
+        "test_timer_with_missing_safe_start_does_not_activate": [
+          "tests/test_bgp_history_runtime.py:291"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B17",
+      "test_references": {
+        "test_history_incomplete_and_ambiguity_preserve_original": [
+          "tests/test_bgp_history_runtime.py:112"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B18",
+      "test_references": {
+        "test_complete_reconstructed_gap_retains_original_deadline": [
+          "tests/test_bgp_completeness.py:109"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B19",
+      "test_references": {
+        "test_late_established_resolves_review_and_preserves_ack": [
+          "tests/test_bgp_postgres.py:148"
+        ],
+        "test_late_down_adds_old_episode_evidence_without_reactivation": [
+          "tests/test_bgp_postgres.py:416"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B20",
+      "test_references": {
+        "test_late_established_resolves_review_and_preserves_ack": [
+          "tests/test_bgp_postgres.py:148"
+        ],
+        "test_late_down_adds_old_episode_evidence_without_reactivation": [
+          "tests/test_bgp_postgres.py:416"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B21",
+      "test_references": {
+        "test_closed_history_never_generates_effects": [
+          "tests/test_bgp_history_runtime.py:106"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B22",
+      "test_references": {
+        "test_batch_failure_rolls_back_timer_alert_checkpoint_and_cache": [
+          "tests/test_bgp_postgres.py:211"
+        ],
+        "test_crash_after_commit_restores_bgp_checkpoint_without_duplicate": [
+          "tests/test_bgp_postgres.py:346"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B23",
+      "test_references": {},
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B24",
+      "test_references": {
+        "test_history_budget_has_no_partial_effects": [
+          "tests/test_bgp_history_runtime.py:249"
+        ],
+        "test_sql_history_timeout_never_returns_partial_rows": [
+          "tests/test_bgp_history_runtime.py:339"
+        ],
+        "test_partial_loader_does_not_publish_intermediate_timer": [
+          "tests/test_bgp_history_runtime.py:196"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B25",
+      "test_references": {
+        "test_checkpoint_restore_preserves_locators_and_counters": [
+          "tests/test_bgp_history_runtime.py:269"
+        ],
+        "test_restore_rejects_bad_schema_and_generation": [
+          "tests/test_bgp_completeness.py:97"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B26",
+      "test_references": {
+        "test_replacement_publication_cancels_waiting_candidate_before_old_deadline": [
+          "tests/test_rule_completeness_postgres.py:41"
+        ],
+        "test_recovered_old_revision_stays_owner_after_replacement": [
+          "tests/test_rule_completeness_postgres.py:71"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B27",
+      "test_references": {
+        "test_replacement_publication_cancels_waiting_candidate_before_old_deadline": [
+          "tests/test_rule_completeness_postgres.py:41"
+        ],
+        "test_recovered_old_revision_stays_owner_after_replacement": [
+          "tests/test_rule_completeness_postgres.py:71"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B28",
+      "test_references": {
+        "test_gap_never_recovers_active_alert_from_down_or_silence": [
+          "tests/test_bgp_completeness.py:118"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B29",
+      "test_references": {
+        "test_evidence_roles_allow_zero_current_trigger_after_resolution": [
+          "tests/test_bgp_postgres.py:273"
+        ],
+        "test_review_blocks_close_and_incomplete_proof_cannot_resolve": [
+          "tests/test_bgp_postgres.py:391"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    },
+    {
+      "feature": "004-bgp-peer-down",
+      "case": "B30",
+      "test_references": {
+        "test_diagnostic_does_not_reactivate_recovered": [
+          "tests/test_bgp_postgres.py:171"
+        ]
+      },
+      "scope": "typed input/shared PostgreSQL; raw evidence pending"
+    }
+  ],
+  "latest_handover": "RULE_RESOURCE_HANDOVER.md"
+}
