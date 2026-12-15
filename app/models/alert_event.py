@@ -18,6 +18,7 @@ NormalizedSeverityType = Literal["CRITICAL", "MAJOR", "WARNING", "INFO", "DEBUG"
 PortStateType = Literal["UP", "DOWN"]
 SeveritySourceType = Literal["PRI", "VENDOR", "UNKNOWN"]
 TimestampOriginType = Literal["PARSED", "INFERRED", "RECEIVED_FALLBACK"]
+TimestampMarkerType = Literal["*", "."]
 
 
 class AlertEvent(BaseModel):
@@ -118,6 +119,10 @@ class CiscoAlertEvent(AlertEvent):
         default=None,
         description="Nguồn gốc thời gian sự kiện (PARSED, INFERRED, RECEIVED_FALLBACK)",
     )
+    timestamp_marker: Optional[TimestampMarkerType] = Field(
+        default=None,
+        description="Ký hiệu trạng thái đồng hồ Cisco IOS trước timestamp ('*' chưa đồng bộ, '.' mất NTP)",
+    )
     card_location: Optional[str] = Field(
         default=None,
         description="Vị trí card/module phần cứng (ví dụ LC/0/1/CPU0), tách riêng khỏi hostname",
@@ -180,6 +185,10 @@ class JuniperAlertEvent(AlertEvent):
     timestamp_origin: Optional[TimestampOriginType] = Field(
         default=None,
         description="Nguồn gốc thời gian sự kiện (PARSED, INFERRED, RECEIVED_FALLBACK)",
+    )
+    timestamp_marker: Optional[TimestampMarkerType] = Field(
+        default=None,
+        description="Ký hiệu trạng thái đồng hồ Cisco IOS trước timestamp ('*' chưa đồng bộ, '.' mất NTP)",
     )
     vendor_severity: Optional[int] = Field(
         default=None,
