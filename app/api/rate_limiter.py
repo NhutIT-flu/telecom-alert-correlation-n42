@@ -24,7 +24,9 @@ from starlette.datastructures import MutableHeaders
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RATE_LIMIT_ENABLED = True
+# Mặc định tắt để không tự ép 429 khi chính sách ngưỡng/khóa/endpoint chưa được phê duyệt (TC-SEC-007).
+# Bật tường minh qua biến môi trường N42_RATE_LIMIT_ENABLED=true khi triển khai chính sách đã chốt.
+DEFAULT_RATE_LIMIT_ENABLED = False
 DEFAULT_RATE_LIMIT_REQUESTS = 100
 DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 1.0
 DEFAULT_RATE_LIMIT_MAX_KEYS = 10_000
@@ -413,6 +415,21 @@ class InMemoryRateLimiter:
             return now + window
         return None
 
+    def _record_bypass(self, key: str) -> RateLimitDecision:
+        """Ghi nhận lượt đi qua không áp hạn mức khi limiter đang tắt."""
+        self.metrics.requests_total += 1
+        self.metrics.bypassed_total += 1
+        self.metrics.accepted_total += 1
+        return RateLimitDecision(
+            allowed=True,
+            limit=self.config.max_requests,
+            remaining=self.config.max_requests,
+            retry_after_seconds=0.0,
+            reset_after_seconds=0.0,
+            key=key,
+            enforced=False,
+        )
+
     def check(self, key: str) -> RateLimitDecision:
         """Kiểm tra và ghi nhận một lượt gọi theo khóa đã chuẩn hóa.
 
@@ -422,20 +439,10 @@ class InMemoryRateLimiter:
         if not key or not isinstance(key, str):
             raise ValueError("Rate-limit key phải là chuỗi khác rỗng")
 
-        self.metrics.requests_total += 1
-
         if not self.config.enabled:
-            self.metrics.bypassed_total += 1
-            self.metrics.accepted_total += 1
-            return RateLimitDecision(
-                allowed=True,
-                limit=self.config.max_requests,
-                remaining=self.config.max_requests,
-                retry_after_seconds=0.0,
-                reset_after_seconds=0.0,
-                key=key,
-                enforced=False,
-            )
+            return self._record_bypass(key)
+
+        self.metrics.requests_total += 1
 
         now = self._clock()
         window = self.config.window_seconds
@@ -509,7 +516,9 @@ class InMemoryRateLimiter:
         )
 
     def check_request(self, request: Request) -> RateLimitDecision:
-        """Trích xuất khóa từ FastAPI Request và đánh giá hạn mức."""
+        """Trích xuất khóa từ FastAPI Request và đánh giá hạn mức; bỏ qua parse khóa khi đang tắt."""
+        if not self.config.enabled:
+            return self._record_bypass("disabled")
         key = extract_client_key(
             request,
             per_route=self.config.per_route,
@@ -603,6 +612,8 @@ def create_rate_limit_dependency(
     def _dependency(request: Request, response: Response) -> RateLimitDecision:
         limiter = get_limiter(request)
         decision = limiter.check_request(request)
+        if not decision.enforced:
+            return decision
         record_rate_limit_decision(request, decision)
         if not decision.allowed:
             from fastapi import HTTPException

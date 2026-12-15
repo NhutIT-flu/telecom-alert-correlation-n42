@@ -70,6 +70,9 @@ class RateLimitedIngestRoute(APIRoute):
         async def custom_route_handler(request: Request) -> Response:
             limiter = resolve_request_rate_limiter(request, default_ingest_rate_limiter)
             decision = limiter.check_request(request)
+            if not decision.enforced:
+                return await original_route_handler(request)
+
             record_rate_limit_decision(request, decision)
             if not decision.allowed:
                 logger.warning(

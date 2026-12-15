@@ -109,7 +109,7 @@ class TestInMemoryRateLimiterUnit:
     def test_under_at_above_threshold_and_recovery(self) -> None:
         clock = _FakeClock(100.0)
         limiter = InMemoryRateLimiter(
-            RateLimitConfig(max_requests=3, window_seconds=10.0),
+            RateLimitConfig(enabled=True, max_requests=3, window_seconds=10.0),
             clock=clock,
         )
 
@@ -151,7 +151,7 @@ class TestInMemoryRateLimiterUnit:
     def test_sliding_window_prevents_boundary_double_burst(self) -> None:
         clock = _FakeClock(0.0)
         limiter = InMemoryRateLimiter(
-            RateLimitConfig(max_requests=4, window_seconds=10.0),
+            RateLimitConfig(enabled=True, max_requests=4, window_seconds=10.0),
             clock=clock,
         )
 
@@ -171,7 +171,7 @@ class TestInMemoryRateLimiterUnit:
     def test_isolates_multiple_sources_and_bounded_memory_eviction(self) -> None:
         clock = _FakeClock(50.0)
         limiter = InMemoryRateLimiter(
-            RateLimitConfig(max_requests=2, window_seconds=5.0, max_keys=3),
+            RateLimitConfig(enabled=True, max_requests=2, window_seconds=5.0, max_keys=3),
             clock=clock,
         )
 
@@ -209,7 +209,7 @@ class TestInMemoryRateLimiterUnit:
     async def test_concurrent_requests_respect_exact_limit(self) -> None:
         clock = _FakeClock(200.0)
         limiter = InMemoryRateLimiter(
-            RateLimitConfig(max_requests=25, window_seconds=5.0),
+            RateLimitConfig(enabled=True, max_requests=25, window_seconds=5.0),
             clock=clock,
         )
 
@@ -223,20 +223,37 @@ class TestInMemoryRateLimiterUnit:
         assert limiter.metrics.accepted_total == 25
         assert limiter.metrics.rejected_total == 15
 
-    def test_disabled_limiter_bypasses_all_requests(self) -> None:
+    def test_disabled_limiter_bypasses_all_requests(self, monkeypatch: pytest.MonkeyPatch) -> None:
         limiter = InMemoryRateLimiter(RateLimitConfig(enabled=False, max_requests=1, window_seconds=10.0))
         for _ in range(5):
             decision = limiter.check("10.10.1.1")
             assert decision.allowed is True
             assert decision.enforced is False
             assert decision.to_headers() == {}
-        assert limiter.metrics.bypassed_total == 5
+
+        # Khi gọi check_request lúc đang tắt, phải bỏ qua hoàn toàn bước extract_client_key
+        extract_calls = 0
+
+        def _should_not_extract(*_args, **_kwargs):
+            nonlocal extract_calls
+            extract_calls += 1
+            return "unexpected"
+
+        monkeypatch.setattr(rate_limiter_mod, "extract_client_key", _should_not_extract)
+        req = Request({"type": "http", "method": "POST", "path": "/api/v1/events/ingest", "headers": []})
+        req_decision = limiter.check_request(req)
+        assert req_decision.allowed is True
+        assert req_decision.enforced is False
+        assert extract_calls == 0
+        assert limiter.metrics.requests_total == 6
+        assert limiter.metrics.bypassed_total == 6
+        assert limiter.metrics.accepted_total == 6
         assert limiter.metrics.rejected_total == 0
 
     def test_bounded_eviction_at_default_max_keys_is_o1_fast(self) -> None:
         clock = _FakeClock(1000.0)
         limiter = InMemoryRateLimiter(
-            RateLimitConfig(max_requests=5, window_seconds=60.0, max_keys=10_000),
+            RateLimitConfig(enabled=True, max_requests=5, window_seconds=60.0, max_keys=10_000),
             clock=clock,
         )
 
@@ -275,7 +292,7 @@ class TestInMemoryRateLimiterUnit:
     def test_full_table_never_evicts_active_or_blocked_buckets(self) -> None:
         clock = _FakeClock(2000.0)
         limiter = InMemoryRateLimiter(
-            RateLimitConfig(max_requests=3, window_seconds=30.0, max_keys=5),
+            RateLimitConfig(enabled=True, max_requests=3, window_seconds=30.0, max_keys=5),
             clock=clock,
         )
 
@@ -331,7 +348,7 @@ class TestInMemoryRateLimiterUnit:
         )
 
         # Khởi tạo RateLimitConfig + gọi extract_client_ip 2.000 lần với 20 CIDR chỉ parse 1 lần duy nhất
-        cfg = RateLimitConfig(trust_proxy_headers=True, trusted_proxies=cidrs)
+        cfg = RateLimitConfig(enabled=True, trust_proxy_headers=True, trusted_proxies=cidrs)
         limiter = InMemoryRateLimiter(cfg)
         parse_calls_after_init = parse_calls
 
@@ -499,7 +516,10 @@ class TestIngestRateLimitingAPI:
 
         # Kiểm tra create_rate_limit_dependency với APIRouter mount ở nhiều prefix và HTTPException(503)
         dep_app = FastAPI()
-        dep_limiter = InMemoryRateLimiter(RateLimitConfig(max_requests=2, window_seconds=10.0), clock=clock)
+        dep_limiter = InMemoryRateLimiter(
+            RateLimitConfig(enabled=True, max_requests=2, window_seconds=10.0),
+            clock=clock,
+        )
         dep_app.add_middleware(RateLimitHeaderMiddleware)
         rate_dep = create_rate_limit_dependency(lambda _req: dep_limiter)
         sub_router = APIRouter(prefix="/v1/items")
@@ -767,3 +787,23 @@ class TestIngestRateLimitingAPI:
         monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXIES", "127.0.0.1,,10.10.0.1")
         with pytest.raises(ValueError, match="N42_RATE_LIMIT_TRUSTED_PROXIES"):
             create_app()
+
+    def test_default_app_does_not_enforce_429_until_explicitly_enabled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("N42_RATE_LIMIT_ENABLED", raising=False)
+        assert RateLimitConfig().enabled is False
+
+        test_app = create_app()
+        assert test_app.state.ingest_rate_limiter.config.enabled is False
+
+        client = TestClient(test_app)
+        payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 default-disabled"}
+        # Vượt ngưỡng tham khảo mặc định (100) nhưng chưa bật chính sách -> không tự ép 429
+        for _ in range(120):
+            resp = client.post("/api/v1/events/ingest", json=payload)
+            assert resp.status_code == 201
+            assert "X-RateLimit-Limit" not in resp.headers
+        assert test_app.state.ingest_rate_limiter.metrics.bypassed_total == 120
+        assert test_app.state.ingest_rate_limiter.metrics.rejected_total == 0
