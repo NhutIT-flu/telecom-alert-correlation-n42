@@ -5,8 +5,9 @@ from typing import Literal, Optional, cast
 
 from fastapi import FastAPI
 
+from app.api.events import router as events_router
 from app.api.health import router as health_router
-from app.api.rules import router as rules_router
+from app.api.rules import router as rules_router, rule_read_lifespan
 from app.api.ingest import ingest_queue, router as ingest_router
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
@@ -22,6 +23,11 @@ from app.receiver.server import (
     DEFAULT_UDP_HOST,
     DEFAULT_UDP_PORT,
     SyslogReceiverServer,
+)
+from app.workers.batch_insert import (
+    DEFAULT_DEAD_LETTER_FALLBACK_PATH,
+    BatchInsertWorker,
+    BatchWriterConfig,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,6 +55,22 @@ def _parse_int_env(
     return value
 
 
+def _parse_float_env(name: str, default: float, *, min_value: float, allow_equal: bool = True) -> float:
+    """Đọc cấu hình số thực từ biến môi trường và kiểm tra miền hợp lệ."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if allow_equal and value < min_value:
+        raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
+    if not allow_equal and value <= min_value:
+        raise ValueError(f"{name} phải > {min_value}, nhận được: {value}")
+    return value
+
+
 def _configure_app_logging() -> None:
     """Đảm bảo logger 'app' xuất log INFO khi chạy dưới Uvicorn (vốn không cấu hình root logger)."""
     app_logger = logging.getLogger("app")
@@ -64,6 +86,13 @@ def _configure_app_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    async with rule_read_lifespan(application):
+        async with _pipeline_lifespan(application):
+            yield
+
+
+@asynccontextmanager
+async def _pipeline_lifespan(application: FastAPI):
     _configure_app_logging()
 
     # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
@@ -127,6 +156,50 @@ async def lifespan(application: FastAPI):
         await file_tailer.start()
         application.state.file_tailer = file_tailer
 
+    # Tích hợp BatchInsertWorker vào vòng đời ứng dụng (N42-31)
+    batch_writer: Optional[BatchInsertWorker] = None
+    enable_batch_writer = os.getenv("N42_ENABLE_BATCH_WRITER", "false").lower() in ("true", "1", "yes")
+    if enable_batch_writer:
+        batch_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL") or ""
+        if not batch_dsn.strip():
+            raise ValueError("N42_ENABLE_BATCH_WRITER=true yêu cầu N42_DATABASE_DSN hoặc DATABASE_URL")
+        batch_source = os.getenv("N42_BATCH_WRITER_SOURCE", "udp" if receiver is not None else "ingest").lower()
+        if batch_source not in ("udp", "ingest"):
+            raise ValueError(f"N42_BATCH_WRITER_SOURCE không hợp lệ: '{batch_source}' (chỉ hỗ trợ 'udp' hoặc 'ingest')")
+        if batch_source == "udp":
+            if receiver is None:
+                raise ValueError("N42_BATCH_WRITER_SOURCE=udp yêu cầu N42_ENABLE_UDP_RECEIVER=true")
+            if enable_udp_consumer:
+                raise ValueError(
+                    "Không thể bật đồng thời N42_ENABLE_UDP_CONSUMER và N42_ENABLE_BATCH_WRITER trên cùng udp_queue"
+                )
+        target_queue = receiver.queue if (batch_source == "udp" and receiver is not None) else ingest_queue
+        batch_size = _parse_int_env("N42_BATCH_SIZE", 100, min_value=1)
+        default_max_buffer = max(batch_size * 10, 1000)
+        raw_dlq_path = os.getenv("N42_BATCH_DEAD_LETTER_FALLBACK_PATH")
+        dead_letter_fallback_path = (
+            raw_dlq_path.strip()
+            if raw_dlq_path is not None and raw_dlq_path.strip() != ""
+            else DEFAULT_DEAD_LETTER_FALLBACK_PATH
+        )
+        batch_config = BatchWriterConfig(
+            dsn=batch_dsn,
+            batch_size=batch_size,
+            flush_interval_seconds=_parse_float_env("N42_BATCH_FLUSH_INTERVAL", 1.0, min_value=0.0, allow_equal=False),
+            max_retries=_parse_int_env("N42_BATCH_MAX_RETRIES", 3, min_value=0),
+            retry_backoff_seconds=_parse_float_env("N42_BATCH_RETRY_BACKOFF", 0.5, min_value=0.0, allow_equal=True),
+            correlation_scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
+            max_buffer_size=_parse_int_env("N42_BATCH_MAX_BUFFER_SIZE", default_max_buffer, min_value=batch_size),
+            dead_letter_fallback_path=dead_letter_fallback_path,
+        )
+        batch_writer = BatchInsertWorker(
+            queue=target_queue,
+            config=batch_config,
+            source_timezone=parse_source_timezone(os.getenv("N42_SOURCE_TIMEZONE")),
+        )
+        await batch_writer.start()
+        application.state.batch_writer = batch_writer
+
     try:
         yield
     finally:
@@ -136,6 +209,8 @@ async def lifespan(application: FastAPI):
             await udp_consumer.stop()
         if receiver and receiver.is_running:
             await receiver.stop()
+        if batch_writer is not None:
+            await batch_writer.stop()
 
 
 def create_app() -> FastAPI:
@@ -147,6 +222,7 @@ def create_app() -> FastAPI:
     )
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
+    application.include_router(events_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
     if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(rules_router, prefix="/api")

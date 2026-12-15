@@ -1,5 +1,6 @@
 """DB-backed bootstrap, refresh, read API and receipt preservation for N42-38."""
 
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
@@ -150,19 +151,23 @@ def test_read_repository_and_pagination_from_db(isolated_db):
     db = isolated_db
     seed_rule_and_event(db)
     add_registry_rule(db)
-    store = RuleReadStore(db.dsn)
-    first = store.rules(1, None)
-    assert len(first) == 2
-    assert first[0]["enabled_revision"] == "1"
-    token = encode_cursor("rules", [first[0]["rule_key"]])
-    second = store.rules(1, decode_cursor(token, "rules", 1))
-    assert len(second) == 1
-    assert second[0]["rule_key"] != first[0]["rule_key"]
-    detail = store.detail("interface_link_flap", "1")
-    assert UUID(str(detail["id"])) == RULE
-    assert detail["definition"]["parameters"]["min_transitions"] == 5
-    assert store.revisions("missing", 50, None) is None
-    assert store.revisions("interface_link_flap", 50, ["9", str(UUID(int=999))]) == []
+    import os
+    from psycopg2.extensions import make_dsn
+
+    dsn = make_dsn(os.environ["N42_TEST_DB_DSN"], dbname=db.get_dsn_parameters()["dbname"])
+    with closing(RuleReadStore(dsn)) as store:
+        first = store.rules(1, None)
+        assert len(first) == 2
+        assert first[0]["enabled_revision"] == "1"
+        token = encode_cursor("rules", [first[0]["rule_key"]])
+        second = store.rules(1, decode_cursor(token, "rules", 1))
+        assert len(second) == 1
+        assert second[0]["rule_key"] != first[0]["rule_key"]
+        detail = store.detail("interface_link_flap", "1")
+        assert UUID(str(detail["id"])) == RULE
+        assert detail["definition"]["parameters"]["min_transitions"] == 5
+        assert store.revisions("missing", 50, None) is None
+        assert store.revisions("interface_link_flap", 50, ["9", str(UUID(int=999))]) == []
 
 
 def test_live_reload_preserves_unclosed_owner_and_rejects_layer_change(isolated_db):
