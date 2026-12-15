@@ -33,6 +33,7 @@ _EXTRA_ATTRIBUTE_FIELDS: Tuple[str, ...] = (
     "severity_source",
     "severity_conflict",
     "timestamp_origin",
+    "timestamp_marker",
     "if_admin_status",
     "if_index",
     "duplicate_ip",
