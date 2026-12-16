@@ -86,4 +86,3 @@ def get_event_statistics(
         return store.get_event_statistics(query)
     except EventStoreUnavailable:
         raise _unavailable() from None
-

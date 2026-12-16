@@ -198,4 +198,3 @@ class StatisticsReadStore:
             }
 
         return build_statistics_response(query, bucket_counts)
-

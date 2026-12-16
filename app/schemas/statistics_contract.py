@@ -146,4 +146,3 @@ class AlertStatisticsResponse(BaseModel):
     bucket: StatisticsBucket
     points: list[AlertStatisticsPoint] = Field(default_factory=list)
     summary: StatisticsSummary
-
