@@ -243,5 +243,6 @@ class JuniperAlertEvent(Event):
         return Event(**base_data)
 
 
-# Alias tương thích ngược tạm thời trong giai đoạn chuyển tiếp AlertEvent -> Event
+# DEPRECATED: Alias tương thích ngược tạm thời trong giai đoạn chuyển tiếp AlertEvent -> Event.
+# Code mới phải import và sử dụng trực tiếp `Event` từ `app.models.event` (AlertEvent is Event).
 AlertEvent = Event

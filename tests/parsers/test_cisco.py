@@ -24,8 +24,13 @@ from app.models import (
     CiscoAlertEvent as PackageCiscoAlertEvent,
     Event as PackageEvent,
 )
-from app.models.alert_event import AlertEvent as LegacyAlertEvent
-from app.models.event import CiscoAlertEvent, Event
+from app.models.alert_event import (
+    AlertEvent as LegacyAlertEvent,
+    CiscoAlertEvent as LegacyCiscoAlertEvent,
+    Event as LegacyEvent,
+    JuniperAlertEvent as LegacyJuniperAlertEvent,
+)
+from app.models.event import CiscoAlertEvent, Event, JuniperAlertEvent
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event
 from app.services.cisco_parser import CiscoNormalizer, parse_cisco_syslog
@@ -1164,3 +1169,35 @@ def test_cisco_clock_markers_synced_ntp_lost_and_unsynchronized():
     assert batch_unsync.event_row["time_status"] == "unknown"
     assert batch_unsync.event_row["event_time"] is None
     assert batch_unsync.event_row["attributes"]["timestamp_marker"] == "*"
+
+
+def test_event_model_imports_and_deprecated_aliases_parity():
+    from app.models.event import AlertEvent as DirectAliasEvent
+
+    # 1. Alias và shim trỏ đúng cùng class, không tạo subclass hoặc bản sao riêng
+    assert DirectAliasEvent is Event
+    assert PackageEvent is Event
+    assert PackageAlertEvent is Event
+    assert LegacyEvent is Event
+    assert LegacyAlertEvent is Event
+    assert PackageCiscoAlertEvent is CiscoAlertEvent
+    assert LegacyCiscoAlertEvent is CiscoAlertEvent
+    assert LegacyJuniperAlertEvent is JuniperAlertEvent
+    assert issubclass(CiscoAlertEvent, Event)
+    assert issubclass(JuniperAlertEvent, Event)
+
+    # 2. Parser Cisco trả CiscoAlertEvent (kế thừa Event) và .to_alert_event() giữ parity đủ 17 trường
+    received = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
+    raw = (
+        "<189>35: n42-11-xrv RP/0/0/CPU0:Dec 14 03:59:37.519 : ifmgr[228]: "
+        "%PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, "
+        "changed state to Administratively Down"
+    )
+    ev = parse_cisco_syslog(raw, "192.0.2.11", received_at=received, source_timezone=TZ_PLUS_7)
+    assert isinstance(ev, CiscoAlertEvent)
+    assert isinstance(ev, Event)
+
+    base = ev.to_alert_event()
+    assert type(base) is Event
+    for field_name in Event.model_fields:
+        assert getattr(base, field_name) == getattr(ev, field_name)

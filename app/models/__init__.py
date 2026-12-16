@@ -1,4 +1,9 @@
-"""Package Models: Các đối tượng dữ liệu Pydantic v2 và Dataclasses."""
+"""Package Models: Các đối tượng dữ liệu Pydantic v2 và Dataclasses.
+
+Export chuẩn: `Event`, `CiscoAlertEvent`, `JuniperAlertEvent`, `RawEvent`,
+`IngestRequest`, `IngestResponse`, `BatchImportResponse`.
+`AlertEvent` là alias DEPRECATED (`AlertEvent is Event`), chỉ giữ tạm cho tương thích ngược.
+"""
 
 from app.models.event import AlertEvent, CiscoAlertEvent, Event, JuniperAlertEvent
 from app.models.ingest import BatchImportResponse, IngestRequest, IngestResponse
