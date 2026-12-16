@@ -27,7 +27,7 @@ Theo yêu cầu người phụ trách task, thiết kế đích được chốt 
 
 ### Đồng bộ tên model `Event` theo bảng DB `events` ngày 16/12/2026
 
-Theo yêu cầu rà soát/đồng bộ từ biên bản họp 07/12/2026 và review của Technical Lead trên PR #54 (`feature/N42-67-event-list-query-api`), model cơ sở `AlertEvent` (`app/models/alert_event.py`) được đổi tên trực tiếp thành `Event` (`app/models/event.py`) để thống nhất với tên bảng DB `events`. Quyết định này thay thế phần ghi chú ngày 30/11/2026 trước đó vốn tạm giữ tên `AlertEvent`. Các lớp con chuyên biệt theo hãng (`CiscoAlertEvent`, `JuniperAlertEvent`) và tên phương thức `to_alert_event()` / `EventView.from_alert_event()` tạm giữ nguyên để tránh xáo trộn ngoài phạm vi đồng bộ model cơ sở.
+Theo xác nhận phê duyệt của Technical Lead ngày 16/12/2026 (tổng hợp đồng bộ giữa N42-23 / PR #53 và N42-67 / PR #54), model cơ sở `AlertEvent` được đổi tên chuẩn thành `Event` (`app/models/event.py`) để thống nhất với tên bảng DB `events`. Quyết định này thay thế phần ghi chú ngày 30/11/2026 trước đó vốn tạm giữ tên `AlertEvent` (lưu ý: biên bản họp 02/12 và 04/12 không chứa nội dung phê duyệt đổi tên model; hợp đồng Confluence phiên bản 23 cần cập nhật đồng bộ theo quyết định này). Các lớp con chuyên biệt theo hãng (`CiscoAlertEvent(Event)`, `JuniperAlertEvent(Event)`) và tên phương thức `to_alert_event()` / `EventView.from_alert_event()` giữ nguyên. Trong giai đoạn chuyển tiếp, `app/models/alert_event.py` được giữ làm shim deprecated với alias `AlertEvent = Event` (`AlertEvent is Event`) và chỉ xóa sau khi toàn repo cập nhật xong và có thông báo cho các module liên quan.
 
 | # | Ngày | Hoàn cảnh | Các phương án xét | Quyết định | Người quyết |
 |---|------|-----------|-------------------|-----------|-------------|
