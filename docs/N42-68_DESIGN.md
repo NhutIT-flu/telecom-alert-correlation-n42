@@ -16,9 +16,9 @@
 
 ---
 
-## 2. Mô hình `JuniperAlertEvent(AlertEvent)` tương thích ngược với DDL
+## 2. Mô hình `JuniperAlertEvent(Event)` tương thích ngược với DDL
 
-Để giữ nguyên 17 trường chuẩn của `AlertEvent` khớp 100% với bảng `events` trong `docker/init-db.sql` (`N42-16` `test_model_parity_with_ddl`), `app/models/alert_event.py` bổ sung `"juniper"` vào `VendorType` và định nghĩa lớp con `JuniperAlertEvent(AlertEvent)` (kèm `.to_alert_event()` tương tự `CiscoAlertEvent`):
+Để giữ nguyên 17 trường chuẩn của `Event` khớp 100% với bảng `events` trong `docker/init-db.sql` (`N42-16` `test_model_parity_with_ddl`), `app/models/event.py` bổ sung `"juniper"` vào `VendorType` và định nghĩa lớp con `JuniperAlertEvent(Event)` (kèm `.to_alert_event()` tương tự `CiscoAlertEvent`):
 
 | Trường mở rộng | Kiểu | Ý nghĩa |
 |---|---|---|

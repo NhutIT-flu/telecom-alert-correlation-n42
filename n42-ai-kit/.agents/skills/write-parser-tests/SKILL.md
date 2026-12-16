@@ -14,7 +14,7 @@ tests/parsers/fixtures/<vendor>.jsonl     # mỗi dòng: {"raw": "...", "expecte
 ```
 
 ## Quy trình
-1. Đọc parser và `docs/INTERFACES.md` (`RawEvent`, `AlertEvent`, thang severity 0–7).
+1. Đọc parser và `docs/INTERFACES.md` (`RawEvent`, `Event`, thang severity 0–7).
 2. Tạo fixtures ≥200 dòng từ Loghub **đã làm sạch** hoặc từ bộ sinh của QA. Thay IP/hostname thật bằng dải mẫu (10.x, 192.168.x, 203.0.113.x). Không dùng credential thật.
 3. Viết test tham số hóa (`pytest.mark.parametrize` hoặc đọc jsonl) kiểm tra: `severity`, `facility`, `hostname`, `program`, `event_timestamp` (UTC), `vendor`, `category`.
 4. Thêm ca biên bắt buộc: hostname có khoảng trắng, thiếu trường, timestamp lỗi, tiền tố PRI sai, chuỗi rỗng, Unicode, dòng rất dài.

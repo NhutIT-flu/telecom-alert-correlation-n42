@@ -7,7 +7,7 @@ description: Thiết kế và viết luật tương quan, gom nhóm cảnh báo 
 
 ## Nguyên tắc
 - **Không hardcode** `window_seconds`, `threshold_count`, `group_by`, `match_pattern`, `severity_trigger` trong mã. Thêm luật mới chỉ là thêm cấu hình (JSON hoặc dòng `correlation_rules`), không sửa/build lại mã.
-- Đầu vào là `AlertEvent` nhận qua `Pipeline.subscribe`. Không sửa `AlertEvent` nếu chưa qua `change-alertevent-schema`.
+- Đầu vào là `Event` nhận qua `Pipeline.subscribe`. Không sửa `Event` nếu chưa qua `change-alertevent-schema`.
 
 ## Cấu hình luật (ví dụ)
 ```json

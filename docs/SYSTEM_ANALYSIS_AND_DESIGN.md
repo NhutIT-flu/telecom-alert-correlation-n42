@@ -28,7 +28,7 @@ Nhánh baseline W1 hiện chỉ có khung FastAPI và `GET /api/health`. UDP/RES
 
 ## 5. Từ điển và ràng buộc
 
-- `AlertEvent`: một bản tin đã chuẩn hóa; raw message được bảo toàn.
+- `Event` (trước đây là `AlertEvent`): một bản tin đã chuẩn hóa; raw message được bảo toàn.
 - `GroupedIncident`: nhóm event được rule kết luận liên quan, có references và evidence.
 - `CorrelationRule`: cấu hình có version, điều kiện, ngưỡng và cửa sổ.
 - Lab `10.10.0.0/16` là RFC1918 private; `203.0.113.0/24` chỉ dùng làm TEST-NET-3 trong tài liệu.
