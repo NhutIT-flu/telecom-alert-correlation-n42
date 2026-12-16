@@ -408,7 +408,7 @@ deprecation và cấu hình Git riêng cho test Windows được ghi trong READM
 
 ## Phụ thuộc trước nghiệm thu end-to-end
 
-1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `AlertEvent` với `interface`
+1. API/UDP hiện đưa `RawEvent` vào queue; parser trả `Event` với `interface`
    và `state`. Chưa có producer được xác minh ghi `raw_syslogs`/`events` Storage v2
    với `device_id`, `interface_name`, `interface_state`, `interface_layer`, thời gian
    nguồn và metadata của hợp đồng 001; cũng chưa có bằng chứng coverage từ queue.

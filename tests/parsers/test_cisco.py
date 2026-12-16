@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from app.models.alert_event import AlertEvent, CiscoAlertEvent
+from app.models.event import CiscoAlertEvent, Event
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event
 from app.services.cisco_parser import CiscoNormalizer, parse_cisco_syslog
@@ -61,9 +61,9 @@ def test_mentor_ios_xr_down_and_up_samples():
     ev_up = parse_cisco_syslog(raw_up, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
 
     assert isinstance(ev_down, CiscoAlertEvent)
-    assert isinstance(ev_down, AlertEvent)
+    assert isinstance(ev_down, Event)
     base_event = ev_down.to_alert_event()
-    assert type(base_event) is AlertEvent
+    assert type(base_event) is Event
     assert base_event.facility is None
     assert base_event.severity is None
     assert base_event.mnemonic == "PKT_INFRA-LINK-3-UPDOWN"
@@ -1047,10 +1047,10 @@ def test_whitespace_only_payload_returns_fallback_without_index_error(ws_raw: st
 async def test_udp_consumer_handles_whitespace_then_valid_ios_xr_event():
     received = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
     queue: asyncio.Queue[RawEvent] = asyncio.Queue()
-    delivered: list[AlertEvent] = []
+    delivered: list[Event] = []
     done = asyncio.Event()
 
-    async def on_event(_raw: RawEvent, event: AlertEvent) -> None:
+    async def on_event(_raw: RawEvent, event: Event) -> None:
         delivered.append(event)
         if len(delivered) >= 3:
             done.set()

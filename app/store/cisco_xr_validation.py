@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
-from app.models.alert_event import CiscoAlertEvent
+from app.models.event import CiscoAlertEvent
 from app.schemas.event_contract import SEVERITY_LABELS
 from app.services.cisco_parser import parse_cisco_syslog
 

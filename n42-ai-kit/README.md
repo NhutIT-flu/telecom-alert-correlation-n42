@@ -7,7 +7,7 @@ AGENTS.md                  Bối cảnh + quy định chung (Codex, Antigravity,
 CLAUDE.md                  Trỏ tới AGENTS.md (cho Claude Code)
 docs/
 ├── roles/                 TL, BE1, BE2, BE3, FE, QA: chỉ phần riêng của từng vai
-├── INTERFACES.md          Hợp đồng AlertEvent, RawEvent, EventStore, API, DDL
+├── INTERFACES.md          Hợp đồng Event, RawEvent, EventStore, API, DDL
 ├── DECISIONS.md           Quyết định và đề xuất chờ TL chốt
 ├── templates/             Chỗ dán mẫu Daily, Mẫu 2, Mẫu 3, hồ sơ bàn giao
 └── scenarios/             Kịch bản kiểm thử (QA)
@@ -40,7 +40,7 @@ dist/chat/                 File dán cho ChatGPT/Gemini/Claude Project (tự sin
 | `review-pr` | Review PR theo chuẩn nghiệm thu | TL, reviewer |
 | `daily-report` | Viết Daily trước 18:00 | Mọi người |
 | `pm-report` | Weekly, Monthly, email PM, hồ sơ bàn giao | TL |
-| `change-alertevent-schema` | Đổi `AlertEvent`/DDL/API | Mọi người |
+| `change-alertevent-schema` | Đổi `Event`/DDL/API | Mọi người |
 | `write-parser-tests` | Test parser ≥200 mẫu/hãng | BE2 |
 | `write-correlation-rule` | Luật tương quan không hardcode | BE3 |
 | `make-test-scenario` | Kịch bản + bộ sinh dữ liệu | QA, BE3 |

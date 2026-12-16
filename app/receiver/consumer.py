@@ -8,7 +8,7 @@ import re
 from typing import Any, Awaitable, Callable, Dict, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 from app.models.raw_event import RawEvent
 from app.services.cisco_parser import (
     NON_CISCO_SYSLOG_FACILITIES,
@@ -23,7 +23,7 @@ from app.services.parser import MAX_PAYLOAD_BYTES, parse_syslog_rfc3164
 
 logger = logging.getLogger(__name__)
 
-EventHandler = Callable[[RawEvent, AlertEvent], Union[None, Awaitable[None]]]
+EventHandler = Callable[[RawEvent, Event], Union[None, Awaitable[None]]]
 
 RE_CISCO_MNEMONIC_ANYWHERE = re.compile(r"%(?P<fac>[A-Za-z0-9_-]+)-(?P<vsev>[0-7])-(?P<code>[A-Za-z0-9_-]+)\s*:")
 RE_HUAWEI_MARKER = re.compile(r"%%01[A-Za-z0-9_-]+/[0-7]/")
@@ -123,9 +123,9 @@ def _looks_like_cisco(text: str) -> bool:
     return bool(match and match.group("fac").upper() not in NON_CISCO_SYSLOG_FACILITIES)
 
 
-def _make_raw_fallback(raw: RawEvent, safe_source_ip: str, safe_text: str, parse_error: str) -> AlertEvent:
-    """Tạo AlertEvent fallback an toàn cho đầu nối queue khi payload bị cắt hoặc lỗi encoding."""
-    return AlertEvent(
+def _make_raw_fallback(raw: RawEvent, safe_source_ip: str, safe_text: str, parse_error: str) -> Event:
+    """Tạo Event fallback an toàn cho đầu nối queue khi payload bị cắt hoặc lỗi encoding."""
+    return Event(
         received_at=raw.received_at,
         event_timestamp=raw.received_at,
         timestamp_inferred=True,
@@ -144,7 +144,7 @@ def _make_raw_fallback(raw: RawEvent, safe_source_ip: str, safe_text: str, parse
     )
 
 
-def normalize_raw_event(raw: RawEvent, *, source_timezone: Optional[tzinfo] = None) -> AlertEvent:
+def normalize_raw_event(raw: RawEvent, *, source_timezone: Optional[tzinfo] = None) -> Event:
     """Chuyển RawEvent từ queue qua bộ chuẩn hóa phù hợp (Cisco -> Juniper -> RFC3164).
 
     Định tuyến cả bản tin mang chữ ký Cisco/Juniper bị lỗi timestamp/header vào đúng
@@ -257,7 +257,7 @@ class RawEventQueueConsumer:
                 self.queue.task_done()
 
     @staticmethod
-    def _log_event(raw: RawEvent, event: AlertEvent) -> None:
+    def _log_event(raw: RawEvent, event: Event) -> None:
         logger.info(
             "UDP event consumed: channel=%s source_ip=%s hostname=%s vendor=%s "
             "interface=%s state=%s parse_status=%s parse_error=%s "
