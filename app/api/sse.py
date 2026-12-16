@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import json
+import logging
+import math
 import os
 import time
-from typing import Any, Callable, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -15,21 +17,43 @@ from fastapi.responses import StreamingResponse
 from app.store.event_read import EventStoreUnavailable
 from app.store.event_stream import StreamCursorExpired
 
+logger = logging.getLogger(__name__)
+
 
 def _env_int(name: str, default: int, *, min_value: int = 1) -> int:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
-    value = int(raw)
-    return max(min_value, value)
+    try:
+        value = int(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if value < min_value:
+        raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
+    return value
 
 
 def _env_float(name: str, default: float, *, min_value: float = 0.001) -> float:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
-    value = float(raw)
-    return max(min_value, value)
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if not math.isfinite(value) or value < min_value:
+        raise ValueError(f"{name} phải là số hữu hạn >= {min_value}, nhận được: '{raw}'")
+    return value
+
+
+def validate_sse_env_config() -> tuple[int, int, float, float]:
+    """Kiểm tra cấu hình N42_SSE_* lúc khởi động ứng dụng để fail-fast thay vì 500 giữa request."""
+    return (
+        _env_int("N42_SSE_MAX_STREAMS", 20, min_value=1),
+        _env_int("N42_SSE_MAX_FRAME_BYTES", 65536, min_value=256),
+        _env_float("N42_SSE_KEEPALIVE_SECONDS", 1.0, min_value=0.01),
+        _env_float("N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS", 15.0, min_value=0.01),
+    )
 
 
 def parse_utc_datetime(raw: str) -> datetime:
@@ -86,9 +110,48 @@ class StreamSlotLimiter:
                 self._active -= 1
 
 
+class _SlotBoundStream:
+    """Bọc async generator SSE để đảm bảo giải phóng slot ngay cả khi aclose() trước anext() đầu."""
+
+    def __init__(self, inner: AsyncIterator[str], limiter: StreamSlotLimiter) -> None:
+        self._inner = inner
+        self._limiter = limiter
+        self._released = False
+
+    def __aiter__(self) -> _SlotBoundStream:
+        return self
+
+    async def _release_once(self) -> None:
+        if not self._released:
+            self._released = True
+            await self._limiter.release()
+
+    async def __anext__(self) -> str:
+        try:
+            return await anext(self._inner)
+        except StopAsyncIteration:
+            await self._release_once()
+            raise
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        try:
+            close_fn = getattr(self._inner, "aclose", None)
+            if close_fn is not None:
+                await close_fn()
+        finally:
+            await self._release_once()
+
+
 def _format_data_frame(event_name: str, cursor_token: str, batch: list[dict[str, Any]]) -> str:
     payload = {"items": batch, "count": len(batch)}
     return f"id: {cursor_token}\nevent: {event_name}\ndata: {json.dumps(payload)}\n\n"
+
+
+def _frame_byte_size(event_name: str, cursor_token: str, batch: list[dict[str, Any]]) -> int:
+    return len(_format_data_frame(event_name, cursor_token, batch).encode("utf-8"))
 
 
 def _format_reset_frame(code: str, after: Optional[str] = None) -> str:
@@ -110,64 +173,66 @@ async def build_sse_response(
     oversized_code: str,
 ) -> StreamingResponse:
     """Khởi tạo StreamingResponse SSE với batching giới hạn, heartbeat và slow-subscriber guard."""
-    max_frame_bytes = _env_int("N42_SSE_MAX_FRAME_BYTES", 65536, min_value=256)
-    keepalive_seconds = _env_float("N42_SSE_KEEPALIVE_SECONDS", 1.0, min_value=0.01)
-    slow_timeout_seconds = _env_float("N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS", 15.0, min_value=0.01)
-
+    _, max_frame_bytes, keepalive_seconds, slow_timeout_seconds = validate_sse_env_config()
     await limiter.acquire()
 
-    async def frames():
+    async def frames() -> AsyncIterator[str]:
         current = initial_position
-        try:
-            yield f"event: ready\ndata: {json.dumps({'cursor': encode_cursor(current)})}\n\n"
-            while not await request.is_disconnected():
-                try:
-                    items, more, watermark = await asyncio.to_thread(read_page, current)
-                except StreamCursorExpired:
-                    yield _format_reset_frame("CURSOR_EXPIRED", encode_cursor(current))
-                    return
-                except EventStoreUnavailable:
-                    return
+        yield f"event: ready\ndata: {json.dumps({'cursor': encode_cursor(current)})}\n\n"
+        while not await request.is_disconnected():
+            try:
+                items, more, watermark = await asyncio.to_thread(read_page, current)
+            except StreamCursorExpired:
+                yield _format_reset_frame("CURSOR_EXPIRED", encode_cursor(current))
+                return
+            except EventStoreUnavailable:
+                return
 
-                if items:
-                    batch: list[dict[str, Any]] = []
-                    batch_last = current
-                    for raw_item, sequence in items:
-                        item = serialize_item(raw_item)
-                        if len(json.dumps({"items": [item]}).encode("utf-8")) > max_frame_bytes:
-                            yield _format_reset_frame(oversized_code, encode_cursor(current))
-                            return
-                        if batch and len(json.dumps({"items": batch + [item]}).encode("utf-8")) > max_frame_bytes:
-                            deliver_started = time.monotonic()
-                            yield _format_data_frame(event_name, encode_cursor(batch_last), batch)
-                            current = batch_last
-                            if time.monotonic() - deliver_started > slow_timeout_seconds:
-                                yield _format_reset_frame("SLOW_SUBSCRIBER", encode_cursor(current))
-                                return
-                            batch = []
-                        batch.append(item)
-                        batch_last = sequence
-                    if batch:
+            if items:
+                batch: list[dict[str, Any]] = []
+                batch_last = current
+                for raw_item, sequence in items:
+                    item = serialize_item(raw_item)
+                    seq_cursor = encode_cursor(sequence)
+                    if _frame_byte_size(event_name, seq_cursor, [item]) > max_frame_bytes:
+                        yield _format_reset_frame(oversized_code, encode_cursor(current))
+                        return
+                    if batch and _frame_byte_size(event_name, seq_cursor, batch + [item]) > max_frame_bytes:
+                        frame = _format_data_frame(event_name, encode_cursor(batch_last), batch)
                         deliver_started = time.monotonic()
-                        yield _format_data_frame(event_name, encode_cursor(batch_last), batch)
+                        yield frame
                         current = batch_last
                         if time.monotonic() - deliver_started > slow_timeout_seconds:
-                            yield _format_reset_frame("SLOW_SUBSCRIBER", encode_cursor(current))
+                            logger.warning("Closing slow %s SSE subscriber at cursor=%s", event_name, current)
                             return
+                        batch = []
+                    batch.append(item)
+                    batch_last = sequence
+                if batch:
+                    frame = _format_data_frame(event_name, encode_cursor(batch_last), batch)
+                    deliver_started = time.monotonic()
+                    yield frame
+                    current = batch_last
+                    if time.monotonic() - deliver_started > slow_timeout_seconds:
+                        logger.warning("Closing slow %s SSE subscriber at cursor=%s", event_name, current)
+                        return
 
-                if not more and watermark > current:
-                    current = watermark
-                    cursor_token = encode_cursor(current)
-                    yield f"id: {cursor_token}\nevent: ready\ndata: {json.dumps({'cursor': cursor_token})}\n\n"
+            if not more and watermark > current:
+                current = watermark
+                cursor_token = encode_cursor(current)
+                yield f"id: {cursor_token}\nevent: ready\ndata: {json.dumps({'cursor': cursor_token})}\n\n"
 
-                if not items and not more:
-                    yield ": keep-alive\n\n"
-                    await asyncio.sleep(keepalive_seconds)
-        finally:
-            await limiter.release()
+            if not items and not more:
+                yield ": keep-alive\n\n"
+                await asyncio.sleep(keepalive_seconds)
 
-    return StreamingResponse(
-        frames(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
-    )
+    stream_iterator = _SlotBoundStream(frames(), limiter)
+    try:
+        return StreamingResponse(
+            stream_iterator,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+    except BaseException:
+        await stream_iterator.aclose()
+        raise

@@ -17,6 +17,8 @@ from psycopg2.extras import RealDictCursor, execute_values
 from app.schemas.event_contract import EventView
 from app.store.event_read import _EVENT_SELECT_COLUMNS, EventStoreUnavailable, _row_to_event_view
 
+MAX_BIGINT = 9223372036854775807
+
 
 class StreamCursorExpired(Exception):
     """Con trỏ stream nằm trước phần outbox còn lưu giữ."""
@@ -53,6 +55,7 @@ def decode(value: str, filter_hash: str) -> int:
             or data[1] != filter_hash
             or type(data[0]) is not int
             or data[0] < 0
+            or data[0] > MAX_BIGINT
         ):
             raise ValueError()
         return data[0]
@@ -62,7 +65,8 @@ def decode(value: str, filter_hash: str) -> int:
 
 def record_outbox_events(cursor: Any, locators: Sequence[tuple[UUID, datetime]]) -> int:
     """Ghi locator các event vừa commit ở scope 'live' vào event_stream_outbox trong cùng transaction."""
-    if not locators:
+    unique_locators = list(dict.fromkeys(locators))
+    if not unique_locators:
         return 0
     cursor.execute("""
         SELECT last_sequence
@@ -74,9 +78,36 @@ def record_outbox_events(cursor: Any, locators: Sequence[tuple[UUID, datetime]])
     if row is None:
         return 0
     current_sequence = int(row["last_sequence"] if isinstance(row, dict) else row[0])
-    outbox_rows = []
-    for offset, (event_id, received_at) in enumerate(locators, start=1):
-        outbox_rows.append((current_sequence + offset, str(event_id), received_at, "live"))
+
+    # Bỏ qua các locator đã tồn tại trong outbox để không làm nhảy cóc last_sequence khi retry.
+    cursor.execute(
+        """
+        SELECT e.event_id::text, e.event_received_at
+        FROM public.event_stream_outbox e
+        WHERE e.correlation_scope = 'live'
+          AND (e.event_id, e.event_received_at) IN %s;
+        """,
+        (tuple((str(event_id), received_at) for event_id, received_at in unique_locators),),
+    )
+    existing = {
+        (
+            str(existing_row["event_id"] if isinstance(existing_row, dict) else existing_row[0]),
+            existing_row["event_received_at"] if isinstance(existing_row, dict) else existing_row[1],
+        )
+        for existing_row in cursor.fetchall()
+    }
+    new_locators = [
+        (event_id, received_at)
+        for event_id, received_at in unique_locators
+        if (str(event_id), received_at) not in existing
+    ]
+    if not new_locators:
+        return 0
+
+    outbox_rows = [
+        (current_sequence + offset, str(event_id), received_at, "live")
+        for offset, (event_id, received_at) in enumerate(new_locators, start=1)
+    ]
     execute_values(
         cursor,
         """

@@ -105,8 +105,8 @@ async def event_stream(
     """Mở kết nối SSE theo dõi các event chuẩn hóa mới trong phạm vi live."""
     filters = _parse_event_filters(from_time, to_time, hostname, vendor, severity)
     fh = stream_store.fingerprint(**filters)
-    resume_token = last_event_id or after
-    position = _decode_event_cursor(resume_token, fh) if resume_token else 0
+    resume_token = last_event_id if last_event_id is not None else after
+    position = _decode_event_cursor(resume_token, fh) if resume_token is not None else 0
     dsn = get_store_dsn("EVENT_STORE_UNAVAILABLE")
 
     try:

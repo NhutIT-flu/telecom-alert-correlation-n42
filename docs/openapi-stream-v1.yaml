@@ -75,7 +75,8 @@ paths:
             - `event: ready` -> `{"cursor":"<opaque>"}`
             - `id: <opaque>` + `event: events` -> `{"items":[EventView...],"count":N}` (tối đa 65536 bytes/frame)
             - `: keep-alive` -> heartbeat comment mỗi ~1s khi rỗi
-            - `event: reset` -> `{"code":"CURSOR_EXPIRED"|"OVERSIZED_EVENT"|"SLOW_SUBSCRIBER","after":"<opaque>"}` rồi đóng kết nối
+            - `event: reset` -> `{"code":"CURSOR_EXPIRED"|"OVERSIZED_EVENT"}` rồi đóng kết nối
+            - Nếu client đọc chậm vượt `N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS`, server đóng kết nối ngay để tránh nghẽn/đệm bộ nhớ; client nối lại bằng `Last-Event-ID`/`after` đã nhận gần nhất.
           content:
             text/event-stream:
               schema:
@@ -156,7 +157,7 @@ paths:
             type: integer
             minimum: 1
             maximum: 500
-            default: 100
+            default: 50
       responses:
         "200":
           description: Danh sách event mới theo thứ tự commit tăng dần
@@ -318,7 +319,7 @@ paths:
             type: integer
             minimum: 1
             maximum: 500
-            default: 100
+            default: 50
       responses:
         "200":
           description: Danh sách snapshot Alert mới theo thứ tự commit tăng dần
@@ -459,7 +460,7 @@ components:
       properties:
         code:
           type: string
-          enum: ["CURSOR_EXPIRED", "OVERSIZED_EVENT", "OVERSIZED_ALERT", "SLOW_SUBSCRIBER"]
+          enum: ["CURSOR_EXPIRED", "OVERSIZED_EVENT", "OVERSIZED_ALERT"]
         after:
           type: [string, "null"]
 

@@ -13,6 +13,7 @@ from app.api.events import router as events_router
 from app.api.health import router as health_router
 from app.api.rules import router as rules_router, rule_read_lifespan
 from app.api.ingest import ingest_queue, router as ingest_router
+from app.api.sse import validate_sse_env_config
 from app.store import alert_stream as alert_stream_store, event_stream as event_stream_store
 from app.store.event_read import EventStoreUnavailable
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
@@ -263,6 +264,7 @@ async def _pipeline_lifespan(application: FastAPI):
 
 
 def create_app() -> FastAPI:
+    validate_sse_env_config()
     application = FastAPI(
         title="N42 — Hệ thống phân tích cảnh báo mạng",
         version="0.1.0",

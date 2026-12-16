@@ -28,11 +28,10 @@ from app.main import create_app
 from app.services.cisco_parser import parse_cisco_syslog
 from app.store import alert_stream as alert_store, event_stream as event_store
 from app.store.batch_writer import TimescaleBatchEventStore, map_alert_event_to_storage_v2
-from app.store.database import apply_init_ddl
 from app.store.event_stream import StreamCursorExpired
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATIONS = ROOT / "docker" / "migrations"
+DOCKER_DIR = ROOT / "docker"
 FIXTURES = ROOT / "tests" / "fixtures" / "contract_v1" / "event_view_ios_xr.json"
 COMPOSE_IMAGE = re.search(
     r"^\s+image: (timescale/timescaledb:\S+)$",
@@ -108,16 +107,56 @@ def timescaledb_dsn() -> Iterator[str]:
     )
     try:
         _wait_for_postgres(container)
-        dsn = f"postgresql://n42:n42_test_password@127.0.0.1:{port}/n42"
-        with psycopg2.connect(dsn) as conn:
-            for sql_name in (
-                "20261201_n42_storage_v2_fresh.sql",
-                "20261213_n42_67_events_query_index.sql",
-                "20261215_n42_004_event_stream.sql",
-                "20261215_n42_alert_stream.sql",
-            ):
-                apply_init_ddl(conn, MIGRATIONS / sql_name)
-        yield dsn
+        _docker("exec", container, "mkdir", "-p", "/opt/n42")
+        _docker("cp", str(DOCKER_DIR / "migrations"), f"{container}:/opt/n42/migrations")
+        _docker("cp", str(DOCKER_DIR / "default-rules.sql"), f"{container}:/opt/n42/default-rules.sql")
+        _docker("cp", str(DOCKER_DIR / "init-db.sql"), f"{container}:/opt/n42/init-db.sql")
+        _docker("cp", str(DOCKER_DIR / "init-app-role.sh"), f"{container}:/opt/n42/init-app-role.sh")
+        _docker(
+            "exec",
+            container,
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "n42",
+            "-d",
+            "n42",
+            "-f",
+            "/opt/n42/init-db.sql",
+        )
+        for migration_file in (
+            "/opt/n42/migrations/20261215_n42_004_event_stream.sql",
+            "/opt/n42/migrations/20261215_n42_alert_stream.sql",
+        ):
+            _docker(
+                "exec",
+                container,
+                "psql",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-U",
+                "n42",
+                "-d",
+                "n42",
+                "-f",
+                migration_file,
+            )
+        _docker(
+            "exec",
+            "-e",
+            "POSTGRES_USER=n42",
+            "-e",
+            "POSTGRES_DB=n42",
+            "-e",
+            "N42_APP_USER=n42_app",
+            "-e",
+            "N42_APP_PASSWORD=n42_app_test_password",
+            container,
+            "sh",
+            "/opt/n42/init-app-role.sh",
+        )
+        yield "postgresql://n42_app:n42_app_test_password@127.0.0.1:" + str(port) + "/n42"
     finally:
         _docker("rm", "-f", container, check=False)
 
@@ -141,6 +180,19 @@ def test_event_stream_end_to_end_with_ios_xr_samples(timescaledb_dsn: str, monke
 
     with psycopg2.connect(timescaledb_dsn) as conn:
         result = store.persist_batch(conn, items)
+        with conn.cursor() as cur:
+            # Verify duplicate/retry locators do NOT advance event_stream_counter.last_sequence
+            cur.execute("SELECT last_sequence FROM public.event_stream_counter WHERE correlation_scope = 'live';")
+            seq_before = cur.fetchone()[0]
+            inserted_dups = event_store.record_outbox_events(cur, [(it.event_id, it.received_at) for it in items])
+            cur.execute("SELECT last_sequence FROM public.event_stream_counter WHERE correlation_scope = 'live';")
+            seq_after = cur.fetchone()[0]
+            assert inserted_dups == 0
+            assert seq_after == seq_before
+            # Verify n42_app still cannot DELETE business tables (events / raw_syslogs)
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute("DELETE FROM public.events WHERE false;")
+        conn.rollback()
     assert result.newly_committed_events == 2
 
     client = TestClient(create_app())

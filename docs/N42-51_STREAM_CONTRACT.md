@@ -21,7 +21,7 @@
 
 ### 2.1. Kênh Event đã chuẩn hóa (`EventView`)
 - **SSE:** `GET /api/v1/events/stream?from=<UTC>[&to=<UTC>&hostname=...&vendor=...&severity=...&after=<cursor>]`
-- **REST Catch-up:** `GET /api/v1/events?from=<UTC>&after=<cursor>[&to=<UTC>&hostname=...&vendor=...&severity=...&limit=<1..500>]`
+- **REST Catch-up:** `GET /api/v1/events?from=<UTC>&after=<cursor>[&to=<UTC>&hostname=...&vendor=...&severity=...&limit=<1..500>]` (mặc định `limit=50`)
 - **Ràng buộc:**
   - `from` bắt buộc (UTC ISO-8601); `to` tùy chọn (`from <= to`); `vendor` được trim và lowercase; `severity` trong `0..7`.
   - Không dùng đồng thời `cursor` (phân trang lịch sử) và `after` (catch-up stream) → `422 CURSOR_CONFLICT`.
@@ -65,12 +65,12 @@ data: {"items":[{"id":"22222222-2222-4222-8222-222222222222","incident_name":"Ci
 - **Chống trùng phía nhận (FE):**
   - Event: khử trùng theo `(id, received_at)` (hoặc `id`).
   - Alert: upsert theo `id` và **chỉ cập nhật khi `incoming.state_version > current.state_version`**.
-- **Giới hạn tài nguyên & Client đọc chậm (`SLOW_SUBSCRIBER`):**
-  - Số kết nối SSE đồng thời tối đa: **`20` / endpoint / process** (`N42_SSE_MAX_STREAMS`, mặc định `20`); vượt ngưỡng trả `429 TOO_MANY_STREAMS`.
-  - Kích thước tối đa mỗi frame SSE: **`65536` bytes (64 KiB)** (`N42_SSE_MAX_FRAME_BYTES`). Item đơn lẻ vượt quá ngưỡng → gửi `event: reset` mã `OVERSIZED_EVENT` / `OVERSIZED_ALERT` kèm `after` và đóng kết nối.
+- **Giới hạn tài nguyên & Client đọc chậm:**
+  - Số kết nối SSE đồng thời tối đa: **`20` / endpoint / process** (`N42_SSE_MAX_STREAMS`, mặc định `20`); vượt ngưỡng trả `429 TOO_MANY_STREAMS`. Đóng stream ngay trước frame đầu vẫn giải phóng slot an toàn.
+  - Kích thước tối đa mỗi frame SSE: **`65536` bytes (64 KiB)** tính cả phần vỏ SSE (`id:`, `event:`, `data:`, `"count"`, `\n\n`) (`N42_SSE_MAX_FRAME_BYTES`). Item đơn lẻ vượt quá ngưỡng → gửi `event: reset` mã `OVERSIZED_EVENT` / `OVERSIZED_ALERT` kèm `after` và đóng kết nối.
   - Heartbeat khi rỗi: comment `: keep-alive` mỗi `N42_SSE_KEEPALIVE_SECONDS` (mặc định `1.0s`), không tăng cursor.
-  - Phát hiện client chậm / treo (`N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS`, mặc định `15.0s`): nếu khoảng thời gian đẩy/nhận giữa các frame vượt ngưỡng timeout khi đang có dữ liệu chờ đẩy, gửi `event: reset` với `{"code":"SLOW_SUBSCRIBER","after":"<last-delivered-cursor>"}` và đóng stream để giải phóng slot, không đệm phình RAM.
-  - DB query outbox luôn chạy `READ ONLY`, `REPEATABLE READ`, `statement_timeout='3s'`.
+  - Client chậm / treo (`N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS`, mặc định `15.0s`): nếu việc giao một frame vượt ngưỡng timeout, server **đóng ngay kết nối** (không đẩy thêm frame lên socket đang nghẽn) để giải phóng slot và tránh phình RAM; client kết nối lại bằng cursor cuối đã nhận.
+  - Cấu hình & DB: các biến `N42_SSE_*` được kiểm tra hợp lệ (hữu hạn, đúng miền) lúc khởi động ứng dụng; truy vấn outbox chạy `READ ONLY`, `REPEATABLE READ`, `statement_timeout='3s'`. Để giữ nguyên baseline kiểm tra 9 bảng của `docker/init-db.sql`, hai migration outbox ([20261215_n42_004_event_stream.sql](../docker/migrations/20261215_n42_004_event_stream.sql) và [20261215_n42_alert_stream.sql](../docker/migrations/20261215_n42_alert_stream.sql)) được áp dụng trước khi chạy `init-app-role.sh` (hoặc cấp quyền `DELETE` riêng trên 2 bảng outbox cho `n42_app` khi bật stream). Đo tải khi lọc thưa trên outbox sẽ đối soát thêm trong `N42-58`.
 
 ---
 

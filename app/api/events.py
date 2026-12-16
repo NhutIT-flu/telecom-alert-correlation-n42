@@ -31,6 +31,18 @@ from app.store.event_read import (
 router = APIRouter(prefix="/v1/events", tags=["Events"])
 
 
+def _is_event_stream_enabled() -> bool:
+    return os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes")
+
+
+def _guard_event_stream_catch_up(after: Optional[str] = Query(default=None)) -> None:
+    if after is not None and not _is_event_stream_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "EVENT_STREAM_DISABLED", "message": "Event stream catch-up is disabled"},
+        )
+
+
 def _unavailable() -> HTTPException:
     return HTTPException(
         status_code=503,
@@ -58,6 +70,7 @@ Store = Annotated[EventReader, Depends(event_store)]
     summary="Truy vấn danh sách sự kiện phân trang theo Cursor hoặc catch-up stream",
 )
 def list_events(
+    _stream_guard: Annotated[None, Depends(_guard_event_stream_catch_up)],
     store: Store,
     from_time: str = Query(
         ...,
@@ -78,6 +91,11 @@ def list_events(
 ) -> Union[EventListResponse, EventCatchUpResponse]:
     """Truy vấn danh sách sự kiện đã chuẩn hóa (`correlation_scope='live'`) theo bộ lọc và con trỏ."""
     if after is not None:
+        if not _is_event_stream_enabled():
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "EVENT_STREAM_DISABLED", "message": "Event stream catch-up is disabled"},
+            )
         if cursor is not None:
             raise HTTPException(
                 status_code=422,
@@ -130,7 +148,7 @@ def list_events(
 
 
 @router.get(
-    "/{id}",
+    "/{id:uuid}",
     response_model=EventView,
     summary="Lấy chi tiết đúng một sự kiện theo cặp khóa (id, event_timestamp)",
 )

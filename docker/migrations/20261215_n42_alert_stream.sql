@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS public.alert_stream_outbox (
 );
 CREATE INDEX IF NOT EXISTS alert_stream_outbox_scope_recorded_idx
   ON public.alert_stream_outbox(correlation_scope, recorded_at);
+CREATE INDEX IF NOT EXISTS alert_stream_outbox_host_seq_idx
+  ON public.alert_stream_outbox(correlation_scope, (payload->>'hostname'), publish_sequence);
+CREATE INDEX IF NOT EXISTS alert_stream_outbox_rule_seq_idx
+  ON public.alert_stream_outbox(correlation_scope, (payload->>'rule_key'), publish_sequence);
 INSERT INTO public.alert_stream_counter(correlation_scope, last_sequence)
 SELECT 'live', COALESCE(max(publish_sequence), 0) FROM public.alert_stream_outbox
 ON CONFLICT(correlation_scope) DO UPDATE SET

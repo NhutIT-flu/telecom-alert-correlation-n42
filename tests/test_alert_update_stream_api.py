@@ -92,28 +92,50 @@ def test_stream_openapi_contract_structure() -> None:
     assert {"from", "to", "hostname", "rule_key", "signal_status", "workflow_status", "after", "Last-Event-ID"} <= (
         alert_params
     )
+    events_catchup_params = {p["name"]: p for p in spec["paths"]["/api/v1/events"]["get"]["parameters"]}
+    assert events_catchup_params["limit"]["schema"]["default"] == 50
+    alerts_catchup_params = {p["name"]: p for p in spec["paths"]["/api/v1/alerts/changes"]["get"]["parameters"]}
+    assert alerts_catchup_params["limit"]["schema"]["default"] == 50
+
+
+def test_runtime_openapi_limit_defaults_match_stream_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "true")
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    runtime_spec = create_app().openapi()
+    for route_path in ("/api/v1/events", "/api/v1/alerts/changes"):
+        params = {p["name"]: p for p in runtime_spec["paths"][route_path]["get"]["parameters"]}
+        assert params["limit"]["schema"]["default"] == 50
 
 
 def test_stream_routes_hidden_when_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("N42_ENABLE_EVENT_STREAM", raising=False)
     monkeypatch.delenv("N42_ENABLE_ALERT_STREAM", raising=False)
+    monkeypatch.delenv("N42_DATABASE_DSN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     app = create_app()
     paths = {getattr(route, "path", None) for route in app.routes}
     assert "/api/v1/events/stream" not in paths
     assert "/api/v1/alerts/stream" not in paths
     assert "/api/v1/alerts/changes" not in paths
     client = TestClient(app)
+    # Disabled flags must return 404 even when no database DSN is configured.
+    assert client.get("/api/v1/events/stream", params={"from": "2026-12-16T00:00:00Z"}).status_code == 404
+    assert client.get("/api/v1/events", params={"from": "2026-12-16T00:00:00Z", "after": "abc"}).status_code == 404
     assert client.get("/api/v1/alerts/stream").status_code == 404
     assert client.get("/api/v1/alerts/changes", params={"after": "abc"}).status_code == 404
 
 
-def test_event_and_alert_cursors_are_filter_bound() -> None:
+def test_event_and_alert_cursors_are_filter_bound_and_bounded_to_bigint() -> None:
     start = datetime(2026, 12, 16, tzinfo=timezone.utc)
     ev_fh = event_store.fingerprint(start, None, "192.0.2.10", "cisco", 3)
     ev_token = event_store.encode(42, ev_fh)
     assert event_store.decode(ev_token, ev_fh) == 42
     with pytest.raises(ValueError):
         event_store.decode(ev_token, event_store.fingerprint(start, None, "192.0.2.11", "cisco", 3))
+    with pytest.raises(ValueError):
+        event_store.decode(event_store.encode(10**30, ev_fh), ev_fh)
+    with pytest.raises(ValueError):
+        event_store.decode(event_store.encode(event_store.MAX_BIGINT + 1, ev_fh), ev_fh)
 
     al_fh = alert_store.fingerprint(start, None, "192.0.2.10", "link_flap", "active", "new")
     al_token = alert_store.encode(9, al_fh)
@@ -272,7 +294,7 @@ def test_stream_expired_oversized_and_too_many_streams(monkeypatch: pytest.Monke
     assert event_stream._limiter.active_count == 0
 
 
-def test_slow_subscriber_emits_reset_and_releases_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_slow_subscriber_closes_without_extra_frame_and_releases_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
     monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
     monkeypatch.setenv("N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS", "0.02")
@@ -286,7 +308,7 @@ def test_slow_subscriber_emits_reset_and_releases_slot(monkeypatch: pytest.Monke
         lambda *_args, **kwargs: ([], False, 5) if kwargs.get("limit") == 1 else ([(al, 6)], False, 6),
     )
 
-    async def run_slow() -> tuple[str, str, str]:
+    async def run_slow() -> tuple[str, str, bool]:
         response = await alert_stream.alert_stream(
             _FakeRequest(disconnects_after=3),
             hostname="192.0.2.10",
@@ -299,17 +321,110 @@ def test_slow_subscriber_emits_reset_and_releases_slot(monkeypatch: pytest.Monke
         ready_f = await anext(it)
         data_f = await anext(it)
         await asyncio.sleep(0.05)  # Simulate slow client stalled before reading next frame
-        reset_f = await anext(it)
+        ended = False
+        try:
+            await anext(it)
+        except StopAsyncIteration:
+            ended = True
         await it.aclose()
-        return ready_f, data_f, reset_f
+        return ready_f, data_f, ended
 
-    ready_f, data_f, reset_f = asyncio.run(run_slow())
+    ready_f, data_f, ended = asyncio.run(run_slow())
     assert "event: ready" in ready_f
     assert "event: alerts" in data_f
-    assert "event: reset" in reset_f
-    assert "SLOW_SUBSCRIBER" in reset_f
-    assert alert_store.encode(6, fh) in reset_f
+    assert ended is True
     assert alert_stream._limiter.active_count == 0
+
+
+def test_closing_unstarted_stream_does_not_leak_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "true")
+    monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
+    monkeypatch.setenv("N42_SSE_MAX_STREAMS", "2")
+    monkeypatch.setattr(event_stream, "_limiter", StreamSlotLimiter())
+    monkeypatch.setattr(event_store, "read", lambda *_args, **_kwargs: ([], False, 1))
+
+    async def close_before_first_anext() -> None:
+        for _ in range(5):
+            response = await event_stream.event_stream(
+                _FakeRequest(),
+                from_time="2026-12-16T00:00:00Z",
+            )
+            assert event_stream._limiter.active_count == 1
+            await response.body_iterator.aclose()
+            assert event_stream._limiter.active_count == 0
+
+    asyncio.run(close_before_first_anext())
+
+
+def test_frame_size_limit_counts_full_sse_wire_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "true")
+    monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
+    monkeypatch.setattr(event_stream, "_limiter", StreamSlotLimiter())
+
+    ev = _sample_event_view()
+    item_only_bytes = len(json.dumps({"items": [ev.model_dump(mode="json")]}).encode("utf-8"))
+    # Set budget strictly above {"items":[item]} alone, but below full SSE wire frame (id:/event:/data:/count).
+    monkeypatch.setenv("N42_SSE_MAX_FRAME_BYTES", str(item_only_bytes + 5))
+    start = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    fh = event_store.fingerprint(start, None, None, None, None)
+    monkeypatch.setattr(
+        event_store,
+        "read",
+        lambda *_args, **kwargs: ([], False, 1) if kwargs.get("limit") == 1 else ([(ev, 2)], False, 2),
+    )
+
+    async def run_check() -> str:
+        response = await event_stream.event_stream(
+            _FakeRequest(disconnects_after=2),
+            from_time="2026-12-16T00:00:00Z",
+            after=event_store.encode(1, fh),
+        )
+        it = response.body_iterator
+        await anext(it)  # ready
+        reset_f = await anext(it)
+        await it.aclose()
+        return reset_f
+
+    reset_f = asyncio.run(run_check())
+    assert "event: reset" in reset_f
+    assert "OVERSIZED_EVENT" in reset_f
+    assert event_stream._limiter.active_count == 0
+
+
+def test_empty_after_bigint_overflow_and_invalid_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "true")
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
+    client = TestClient(create_app())
+
+    for url, params in (
+        ("/api/v1/events", {"from": "2026-12-16T00:00:00Z", "after": ""}),
+        ("/api/v1/events/stream", {"from": "2026-12-16T00:00:00Z", "after": ""}),
+        ("/api/v1/alerts/stream", {"after": ""}),
+        ("/api/v1/alerts/changes", {"after": ""}),
+    ):
+        resp = client.get(url, params=params)
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    start = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    ev_fh = event_store.fingerprint(start, None, None, None, None)
+    overflow = client.get(
+        "/api/v1/events/stream",
+        params={"from": "2026-12-16T00:00:00Z", "after": event_store.encode(10**30, ev_fh)},
+    )
+    assert overflow.status_code == 422
+    assert overflow.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    for env_name, bad_val in (
+        ("N42_SSE_MAX_STREAMS", "abc"),
+        ("N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS", "inf"),
+        ("N42_SSE_KEEPALIVE_SECONDS", "nan"),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setenv(env_name, bad_val)
+            with pytest.raises(ValueError):
+                create_app()
 
 
 def test_alert_stream_filters_and_catch_up_validation(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -75,7 +75,7 @@ def catch_up(
     rule_key: Annotated[Optional[str], Query()] = None,
     signal_status: Annotated[Optional[str], Query()] = None,
     workflow_status: Annotated[Optional[str], Query()] = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> dict[str, Any]:
     """REST catch-up cho các snapshot alert đã commit sau `after` theo bộ lọc hiện hành."""
     filters = _parse_alert_filters(from_time, to_time, hostname, rule_key, signal_status, workflow_status)
@@ -121,8 +121,8 @@ async def alert_stream(
     """Mở kết nối SSE theo dõi thay đổi trạng thái alert mới trong phạm vi live."""
     filters = _parse_alert_filters(from_time, to_time, hostname, rule_key, signal_status, workflow_status)
     fh = store.fingerprint(**filters)
-    resume_token = last_event_id or after
-    position = _decode_alert_cursor(resume_token, fh) if resume_token else 0
+    resume_token = last_event_id if last_event_id is not None else after
+    position = _decode_alert_cursor(resume_token, fh) if resume_token is not None else 0
     dsn = get_store_dsn("ALERT_STORE_UNAVAILABLE")
 
     try:
