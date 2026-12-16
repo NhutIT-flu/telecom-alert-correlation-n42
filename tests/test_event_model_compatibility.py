@@ -1,5 +1,6 @@
 """Kiểm thử tương thích import và alias chuyển tiếp cho model Event (PR #54)."""
 
+from app.models import AlertEvent as PkgAlertEvent
 from app.models import CiscoAlertEvent as PkgCiscoAlertEvent
 from app.models import Event as PkgEvent
 from app.models import JuniperAlertEvent as PkgJuniperAlertEvent
@@ -13,8 +14,9 @@ from app.models.event import CiscoAlertEvent, Event, JuniperAlertEvent
 
 
 def test_canonical_exports_match_event_module() -> None:
-    """Package `app.models` export đúng các class chuẩn từ `app.models.event`."""
+    """Package `app.models` export đúng các class chuẩn và alias tương thích."""
     assert PkgEvent is Event
+    assert PkgAlertEvent is Event
     assert PkgCiscoAlertEvent is CiscoAlertEvent
     assert PkgJuniperAlertEvent is JuniperAlertEvent
 
