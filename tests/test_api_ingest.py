@@ -5,7 +5,7 @@ import uuid
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api.ingest import ingest_queue
+from app.api.ingest import default_ingest_rate_limiter, ingest_metrics, ingest_queue
 from app.main import app
 from app.models.raw_event import RawEvent
 
@@ -14,12 +14,18 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def clear_ingest_queue():
-    """Đảm bảo hàng đợi trống trước và sau mỗi ca kiểm thử."""
+    """Đảm bảo hàng đợi và bộ đếm trống trước và sau mỗi ca kiểm thử."""
     while not ingest_queue.empty():
         ingest_queue.get_nowait()
+    app.state.ingest_rate_limiter.reset()
+    default_ingest_rate_limiter.reset()
+    ingest_metrics.reset()
     yield
     while not ingest_queue.empty():
         ingest_queue.get_nowait()
+    app.state.ingest_rate_limiter.reset()
+    default_ingest_rate_limiter.reset()
+    ingest_metrics.reset()
 
 
 class TestRESTIngestAPI:

@@ -127,13 +127,14 @@ pip install -r requirements.txt
 # 4. Kiểm tra an toàn thông tin (Quét IP thật và bảo mật)
 python tools/check_sensitive.py
 
-# 5. Khởi chạy Backend API Gateway
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+# 5. Khởi chạy Backend API Gateway (--no-proxy-headers giữ nguyên TCP peer cho trusted_proxies)
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --reload
 ```
 
 - **Health Check**: `GET http://127.0.0.1:8000/api/health`
 - **Tài liệu Swagger OpenAPI**: `http://127.0.0.1:8000/docs`
 - **Chạy kiểm thử Unit Test**: `python -m unittest discover -s tests -p "test_*.py"`
+- **Giới hạn tốc độ & Ranh giới Proxy (N42-40)**: Mặc định tắt (`N42_RATE_LIMIT_ENABLED=false`). Giữ cờ `--no-proxy-headers` khi khởi chạy Uvicorn (như `Dockerfile`) để Uvicorn không ghi đè `scope["client"]` trước ứng dụng; khi bật `N42_RATE_LIMIT_TRUST_PROXY=true`, bắt buộc khai báo `N42_RATE_LIMIT_TRUSTED_PROXIES` đúng dải IP/CIDR proxy tin cậy và không dùng `FORWARDED_ALLOW_IPS=*`.
 
 Đo tải LinkFlap trong PostgreSQL lab theo [hướng dẫn và kết quả T062](tests/performance/README.md).
 Phép đo DB và nghiệm thu độ trễ hiển thị được ghi riêng.
