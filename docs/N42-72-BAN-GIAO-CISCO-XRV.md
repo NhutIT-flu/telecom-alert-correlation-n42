@@ -8,7 +8,7 @@ Cập nhật ngày **16/12/2026**. **Kết quả kiểm thử Cisco XRv đã đ�
 | Phối hợp BE1 | Phạm Hoàng Long phối hợp kết nối receiver và xác nhận đầu vào |
 | Nhánh triển khai | `qa/N42-72-cisco-ios-xr-syslog-lab` |
 | Bản dựng BE1 dùng để nghiệm thu | `9eecaaf370342e6e8023f038ce42fb5ebd8abaa3` |
-| Trạng thái bàn giao | Hồ sơ QA đã hoàn thiện. Còn chuyển bộ bằng chứng cho N42-35 và gửi TL review N42-72. |
+| Trạng thái bàn giao | QA đã kiểm chứng và đóng gói bằng chứng. Đã bàn giao bộ dữ liệu cho N42-35. Còn gửi TL review lại N42-72 và xác nhận tiêu chí timestamp. |
 
 [N42-72 trên Jira](https://nhutp2945-1793259952237.atlassian.net/browse/N42-72) · [Biên bản kỹ thuật 30/11](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/11174023) · [Biên bản 04/12, mục 3.2 và Action Log](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/14450689)
 
@@ -98,15 +98,19 @@ Nếu Web ghi đã gửi UDP nhưng JSONL trống, kiểm tra khoảng thời gi
 
 Hai dòng `summary` ghi **0 datagram bị cắt, 0 datagram rỗng, 0 gói bị bỏ do queue đầy, 0 lỗi UDP, 0 fallback và 0 lỗi consumer**. Cả năm bản tin có tag `n42-11-xrv`, cổng `GigabitEthernet0/0/0/0`, `parse_status=parsed` và `parse_error=null`.
 
-| Ca | Sequence | Mnemonic | State | Giờ sự kiện UTC theo header | Giờ BE1 nhận UTC |
-| --- | ---: | --- | --- | --- | --- |
-| Down | 48 | `PKT_INFRA-LINK-5-CHANGED` | `DOWN` | 03:29:53.154000 | 03:33:00.212759 |
-| Up | 53 | `PKT_INFRA-LINK-3-UPDOWN` | `DOWN` | 03:34:05.287000 | 03:37:12.775693 |
-| Up | 54 | `PKT_INFRA-LINEPROTO-5-UPDOWN` | `DOWN` | 03:34:05.287000 | 03:37:12.775693 |
-| Up | 55 | `PKT_INFRA-LINK-3-UPDOWN` | `UP` | 03:34:05.327000 | 03:37:12.783639 |
-| Up | 56 | `PKT_INFRA-LINEPROTO-5-UPDOWN` | `UP` | 03:34:05.327000 | 03:37:12.783639 |
+| Ca | Sequence | Mnemonic | State | Sự kiện XRv (UTC) | PCAP relay (UTC) | BE1 nhận (UTC) | PCAP − XRv (giây) | BE1 − PCAP (giây) |
+| --- | ---: | --- | --- | --- | --- | --- | ---: | ---: |
+| Down | 48 | `PKT_INFRA-LINK-5-CHANGED` | `DOWN` | 03:29:53.154000 | 03:32:58.223397 | 03:33:00.212759 | 185,069 | 1,989 |
+| Up | 53 | `PKT_INFRA-LINK-3-UPDOWN` | `DOWN` | 03:34:05.287000 | 03:37:11.138681 | 03:37:12.775693 | 185,852 | 1,637 |
+| Up | 54 | `PKT_INFRA-LINEPROTO-5-UPDOWN` | `DOWN` | 03:34:05.287000 | 03:37:11.239971 | 03:37:12.775693 | 185,953 | 1,536 |
+| Up | 55 | `PKT_INFRA-LINK-3-UPDOWN` | `UP` | 03:34:05.327000 | 03:37:11.391618 | 03:37:12.783639 | 186,065 | 1,392 |
+| Up | 56 | `PKT_INFRA-LINEPROTO-5-UPDOWN` | `UP` | 03:34:05.327000 | 03:37:11.475558 | 03:37:12.783639 | 186,149 | 1,308 |
 
-Sequence `48` giữ nguyên cụm `Administratively Down` trong nội dung nguồn. Hai cột thời gian ghi giờ sự kiện do parser suy luận và giờ BE1 thực nhận. Số liệu lệch khoảng **187 giây**. Lượt kiểm thử chưa đo riêng độ lệch đồng hồ và thời gian truyền.
+Sequence `48` giữ nguyên cụm `Administratively Down` trong nội dung nguồn. Cột sự kiện lấy từ `actual.event_timestamp` do parser suy luận theo header XRv. Cột PCAP dùng timestamp của frame sớm nhất tại đầu vào relay có cùng payload. Cột BE1 lấy `received_at` trong JSONL. Các khoảng chênh được tính trước khi làm tròn đến mili giây.
+
+PCAP relay muộn hơn giờ sự kiện XRv **185,069–186,149 giây**. BE1 nhận muộn hơn mốc PCAP **1,308–1,989 giây**. **Nguyên nhân chưa xác minh.** Lượt này chưa đo độ lệch đồng hồ giữa XRv, relay và BE1, cũng chưa tách thời gian Web thu và chuyển tiếp khỏi chênh lệch quan sát giữa hai mốc.
+
+**Tiêu chí chấp nhận timestamp — đề xuất, chờ TL xác nhận.** Giữ riêng cả ba mốc UTC và đối chiếu đúng datagram theo sequence và payload. Kiểm tra `event_timestamp` bám nội dung header, giữ cờ `INFERRED` khi parser phải suy luận, và ghi rõ sai lệch quan sát được. Việc đặt ngưỡng chênh lệch hoặc chấm độ chính xác thời gian giữa các máy cần kết quả đo đồng hồ cùng lúc và ngưỡng được TL xác nhận.
 
 ### Nhật ký thao tác Web QA ngày 16/12
 
@@ -149,8 +153,8 @@ Theo thông tin bàn giao, BE1 đã xác nhận kết quả lượt **14/12** tr
 **Xác nhận BE1 riêng cho lượt 16/12 — đang chờ ghi nhận nếu TL yêu cầu.** Khi có xác nhận của Phạm Hoàng Long, bổ sung ngày, người xác nhận và nguồn xác nhận cho đúng bộ PCAP/JSONL ngày 16/12. Xác nhận và duyệt nêu ở đoạn trên thuộc lượt 14/12.
 
 - **N42-70** dùng kết quả và bằng chứng Cisco XRv ngày 16/12 để bổ sung phần kiểm chứng UDP và chuẩn hóa. Các bản tin Mentor `XR-001` và `XR-002` trong N42-74 v2 là bộ replay tham chiếu. [N42-70 v3](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/18186244) · [N42-74 v2](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277)
-- **N42-35** nhận Markdown, hai ảnh Web, hai PCAP, hai JSONL, SHA BE1, listener và múi giờ. Dùng sequence kết hợp SHA-256 để nhận diện payload nguồn. Khi chạy UDP → DB, ghi mã lượt chạy, phiên bản BE1/DB và đối soát các mốc gửi, nhận, parse và lưu theo bằng chứng của lượt DB. [N42-35](https://nhutp2945-1793259952237.atlassian.net/browse/N42-35)
-- **Review N42-72** dùng bảng tiêu chí mục 1, runbook mục 3 và bằng chứng mục 4. Khi chia sẻ hồ sơ, đặt các tệp bằng chứng cùng thư mục với Markdown hoặc dùng liên kết nội bộ mà người review mở được. [N42-72](https://nhutp2945-1793259952237.atlassian.net/browse/N42-72)
+- **Bàn giao N42-35 — đã bàn giao.** Ngô Châu Kiệt, người thực hiện cả N42-72 và N42-35, xác nhận đã tiếp nhận bộ dữ liệu để đối soát UDP → DB. Bộ chuyển giao gồm Markdown, hai ảnh Web, hai PCAP, hai JSONL, SHA BE1, listener và múi giờ. Dùng sequence kết hợp SHA-256 để nhận diện payload nguồn. Khi chạy UDP → DB, ghi mã lượt chạy, phiên bản BE1/DB và đối soát các mốc gửi, nhận, parse và lưu theo bằng chứng của lượt DB. [Comment #10231](https://nhutp2945-1793259952237.atlassian.net/browse/N42-35?focusedCommentId=10231)
+- **Gửi TL review lại N42-72 — đang chờ.** Trong phản hồi PR #52, ghi quyền Drive `Viewer` sau khi xác minh, dẫn link gói ZIP cập nhật và trạng thái bàn giao trong mục này, đồng thời đề nghị TL xác nhận tiêu chí timestamp. [Review PR #52](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/52#pullrequestreview-6366467564)
 
 ## Checklist hoàn thiện N42-72
 
@@ -159,4 +163,5 @@ Theo thông tin bàn giao, BE1 đã xác nhận kết quả lượt **14/12** tr
 - [x] Lập bảng expected/actual, đối chiếu thiết bị, cổng, IP đầu gửi, trạng thái và các timestamp.
 - [x] Ghi nhận xác nhận BE1 theo thông tin bàn giao của lượt 14/12.
 - [x] Chạy bổ sung ngày 16/12, lưu bằng chứng hai đầu và xác minh byte/SHA-256 cho 5/5 bản tin mục tiêu.
-- [ ] Chuyển bộ hồ sơ cho N42-35 và gửi TL review N42-72.
+- [x] Bàn giao bộ hồ sơ cho N42-35. Ngô Châu Kiệt xác nhận đã tiếp nhận bộ dữ liệu với vai trò người thực hiện N42-35. [Comment #10231](https://nhutp2945-1793259952237.atlassian.net/browse/N42-35?focusedCommentId=10231)
+- [ ] Gửi TL review lại PR #52 với gói ZIP cập nhật, quyền Drive `Viewer` đã xác minh và đề xuất tiêu chí timestamp.
