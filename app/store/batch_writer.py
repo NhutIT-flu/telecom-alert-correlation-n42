@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 import psycopg2
 from psycopg2.extras import execute_values
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 from app.schemas.event_contract import SEVERITY_LABELS
 
 VALID_INGEST_SOURCES = frozenset({"udp", "api", "file"})
@@ -78,7 +78,7 @@ class BatchPersistResult:
         return self.newly_committed_events + self.newly_committed_fallbacks + self.reconciled_duplicates
 
 
-def _resolve_time_status(event: AlertEvent) -> str:
+def _resolve_time_status(event: Event) -> str:
     """Ánh xạ trạng thái thời gian sang miền giá trị Storage v2 (parsed/inferred/unknown).
 
     Khi parser dùng giờ nhận thay thế (RECEIVED_FALLBACK) hoặc bản tin fallback,
@@ -94,7 +94,7 @@ def _resolve_time_status(event: AlertEvent) -> str:
     return "unknown"
 
 
-def _resolve_normalization_status(event: AlertEvent) -> Optional[str]:
+def _resolve_normalization_status(event: Event) -> Optional[str]:
     """Ánh xạ parse_status sang normalization_status Storage v2 hoặc None nếu fallback."""
     if event.parse_status == "parsed":
         return "success"
@@ -103,21 +103,21 @@ def _resolve_normalization_status(event: AlertEvent) -> Optional[str]:
     return None
 
 
-def _is_interface_state_change(event: AlertEvent) -> bool:
+def _is_interface_state_change(event: Event) -> bool:
     """Xác định sự kiện có đủ cặp (interface, state UP/DOWN) cho luật LinkFlap của engine tương quan."""
     interface = getattr(event, "interface", None)
     state = getattr(event, "state", None)
     return isinstance(interface, str) and bool(interface.strip()) and state in ("UP", "DOWN")
 
 
-def _resolve_event_type(event: AlertEvent) -> str:
+def _resolve_event_type(event: Event) -> str:
     """Ánh xạ event_type theo hợp đồng với correlation engine (LinkFlap -> interface_state_change)."""
     if _is_interface_state_change(event):
         return "interface_state_change"
     return f"{event.vendor}.{event.category}"
 
 
-def _build_event_attributes(event: AlertEvent) -> Dict[str, Any]:
+def _build_event_attributes(event: Event) -> Dict[str, Any]:
     """Trích xuất thuộc tính mở rộng và chuẩn hóa trường tương quan vào attributes JSONB."""
     severity_label = SEVERITY_LABELS.get(event.severity, "UNKNOWN") if event.severity is not None else "UNKNOWN"
     attributes: Dict[str, Any] = {
@@ -139,13 +139,13 @@ def _build_event_attributes(event: AlertEvent) -> Dict[str, Any]:
 
 
 def map_alert_event_to_storage_v2(
-    event: AlertEvent,
+    event: Event,
     *,
     ingest_source: str = "udp",
     correlation_scope: str = "live",
     raw_id: Optional[UUID] = None,
 ) -> StorageV2BatchItem:
-    """Ánh xạ AlertEvent (và các lớp con) sang cặp bản ghi Storage v2 với raw_id cố định để đối soát retry."""
+    """Ánh xạ Event (và các lớp con) sang cặp bản ghi Storage v2 với raw_id cố định để đối soát retry."""
     if ingest_source not in VALID_INGEST_SOURCES:
         raise ValueError(f"ingest_source không hợp lệ cho Storage v2: '{ingest_source}'")
 

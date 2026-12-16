@@ -18,7 +18,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 
 CONTRACT_VERSION = "1.0.0"
 
@@ -87,7 +87,7 @@ class EventView(BaseModel):
     @classmethod
     def from_alert_event(
         cls,
-        event: AlertEvent,
+        event: Event,
         *,
         vendor_severity: Optional[int] = None,
         interface: Optional[str] = None,

@@ -1,7 +1,7 @@
 """Bộ kiểm thử toàn diện cho Juniper vMX/vJunos Syslog Parser (N42-68).
 
 Bao phủ:
-- TC-JNP-01..03: Smoke test 2 mẫu mentor Juniper (Confluence 7602179) & parity AlertEvent
+- TC-JNP-01..03: Smoke test 2 mẫu mentor Juniper (Confluence 7602179) & parity Event
 - TC-JNP-04..08: Tách ifAdminStatus, đảo thứ tự trường, xuống dòng logic, PRI/timezone, giao năm/nhuận
 - TC-JNP-09..11: Thiếu ifName/ifOperStatus, mâu thuẫn mnemonic vs ifOperStatus, fallback không bịa PRI
 - TC-JNP-12..15: JuniperNormalizer.can_parse() chặt chẽ, cô lập lỗi, UDP Receiver -> Normalizer, ReDoS
@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.models.alert_event import AlertEvent, JuniperAlertEvent
+from app.models.event import Event, JuniperAlertEvent
 from app.models.raw_event import RawEvent
 from app.receiver.server import SyslogReceiverServer
 from app.services.cisco_parser import CiscoNormalizer
@@ -47,7 +47,7 @@ def _parse_tz(offset_str: str) -> timezone:
 
 
 # ---------------------------------------------------------------------------
-# 1. Smoke test mẫu mentor Juniper & Parity DDL AlertEvent (TC-JNP-01..03)
+# 1. Smoke test mẫu mentor Juniper & Parity DDL Event (TC-JNP-01..03)
 # ---------------------------------------------------------------------------
 
 
@@ -67,11 +67,11 @@ def test_tc_jnp_01_02_03_mentor_samples_and_ddl_parity():
     ev_down = parse_juniper_syslog(raw_down, "192.0.2.20", received_at=rec_down, source_timezone=TZ_PLUS_7)
     ev_up = parse_juniper_syslog(raw_up, "192.0.2.20", received_at=rec_up, source_timezone=TZ_PLUS_7)
 
-    # TC-JNP-03: Kế thừa AlertEvent và rút gọn đúng 17 trường cho bảng events
+    # TC-JNP-03: Kế thừa Event và rút gọn đúng 17 trường cho bảng events
     assert isinstance(ev_down, JuniperAlertEvent)
-    assert isinstance(ev_down, AlertEvent)
+    assert isinstance(ev_down, Event)
     base_event = ev_down.to_alert_event()
-    assert type(base_event) is AlertEvent
+    assert type(base_event) is Event
     assert base_event.facility is None
     assert base_event.severity is None
     assert base_event.vendor == "juniper"
@@ -801,12 +801,12 @@ def test_tc_jnp_20_model_validation_received_at_guards_and_severity_fallback():
     assert ev_now.parse_status == "parsed"
     assert ev_now.received_at.tzinfo == timezone.utc
 
-    # Chuyển về AlertEvent gốc giữ đúng 17 cột DDL; JuniperAlertEvent giữ các trường khớp EventView (N42-62)
+    # Chuyển về Event gốc giữ đúng 17 cột DDL; JuniperAlertEvent giữ các trường khớp EventView (N42-62)
     base_ev = ev_now.to_alert_event()
-    assert isinstance(base_ev, AlertEvent)
+    assert isinstance(base_ev, Event)
     assert not isinstance(base_ev, JuniperAlertEvent)
-    assert set(base_ev.model_dump().keys()) == set(AlertEvent.model_fields.keys())
-    assert len(AlertEvent.model_fields) == 17
+    assert set(base_ev.model_dump().keys()) == set(Event.model_fields.keys())
+    assert len(Event.model_fields) == 17
     for field_name in ("vendor_severity", "timestamp_origin", "interface", "state"):
         assert getattr(ev_now, field_name) is not None
 
