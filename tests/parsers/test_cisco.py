@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from app.models.alert_event import AlertEvent, CiscoAlertEvent
+from app.models.alert_event import CiscoEvent, Event
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event
 from app.services.cisco_parser import CiscoNormalizer, parse_cisco_syslog
@@ -60,10 +60,10 @@ def test_mentor_ios_xr_down_and_up_samples():
     ev_down = parse_cisco_syslog(raw_down, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
     ev_up = parse_cisco_syslog(raw_up, "192.0.2.10", received_at=received, source_timezone=TZ_PLUS_7)
 
-    assert isinstance(ev_down, CiscoAlertEvent)
-    assert isinstance(ev_down, AlertEvent)
-    base_event = ev_down.to_alert_event()
-    assert type(base_event) is AlertEvent
+    assert isinstance(ev_down, CiscoEvent)
+    assert isinstance(ev_down, Event)
+    base_event = ev_down.to_event()
+    assert type(base_event) is Event
     assert base_event.facility is None
     assert base_event.severity is None
     assert base_event.mnemonic == "PKT_INFRA-LINK-3-UPDOWN"
@@ -689,7 +689,7 @@ def test_xrv_pnetlab_sequence_and_link_changed_samples(
 
     assert normalizer.can_parse(raw_ev) is True, sample_id
     ev = normalize_raw_event(raw_ev, source_timezone=TZ_PLUS_7)
-    assert isinstance(ev, CiscoAlertEvent), sample_id
+    assert isinstance(ev, CiscoEvent), sample_id
     assert ev.parse_status == "parsed", sample_id
     assert ev.parse_error is None, sample_id
     assert ev.vendor == "cisco", sample_id
@@ -746,7 +746,7 @@ def test_n42_32_regression_samples_with_sequence_after_pri(
 
     assert normalizer.can_parse(raw_ev) is True
     ev = normalize_raw_event(raw_ev, source_timezone=TZ_PLUS_7)
-    assert isinstance(ev, CiscoAlertEvent)
+    assert isinstance(ev, CiscoEvent)
     assert ev.parse_status == "parsed"
     assert ev.parse_error is None
     assert ev.vendor == "cisco"
@@ -850,7 +850,7 @@ def test_sequence_after_pri_edge_cases_and_link_changed_partial():
             "DOWN",
             None,
         ),
-        # Lỗi 2: Message Cisco nhắc từ khóa Juniper không bị đẩy nhầm sang JuniperAlertEvent
+        # Lỗi 2: Message Cisco nhắc từ khóa Juniper không bị đẩy nhầm sang JuniperEvent
         (
             "<189>Dec 14 10:00:00 sw1 %SYS-5-CONFIG_I: Configured interface description mentioning ifOperStatus check",
             "unknown",
@@ -1004,7 +1004,7 @@ def test_adversarial_cisco_variants_and_routing_isolation(
 
     assert normalizer.can_parse(raw_ev) is True
     ev = normalize_raw_event(raw_ev, source_timezone=TZ_PLUS_7)
-    assert isinstance(ev, CiscoAlertEvent)
+    assert isinstance(ev, CiscoEvent)
     assert ev.parse_status == "parsed"
     assert ev.parse_error is None
     assert ev.vendor == "cisco"
@@ -1047,10 +1047,10 @@ def test_whitespace_only_payload_returns_fallback_without_index_error(ws_raw: st
 async def test_udp_consumer_handles_whitespace_then_valid_ios_xr_event():
     received = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
     queue: asyncio.Queue[RawEvent] = asyncio.Queue()
-    delivered: list[AlertEvent] = []
+    delivered: list[Event] = []
     done = asyncio.Event()
 
-    async def on_event(_raw: RawEvent, event: AlertEvent) -> None:
+    async def on_event(_raw: RawEvent, event: Event) -> None:
         delivered.append(event)
         if len(delivered) >= 3:
             done.set()
@@ -1087,7 +1087,7 @@ async def test_udp_consumer_handles_whitespace_then_valid_ios_xr_event():
     assert delivered[1].parse_status == "fallback"
     assert delivered[1].raw_payload == "<189>   "
 
-    assert isinstance(delivered[2], CiscoAlertEvent)
+    assert isinstance(delivered[2], CiscoEvent)
     assert delivered[2].parse_status == "parsed"
     assert delivered[2].interface == "GigabitEthernet0/0/0/0"
     assert delivered[2].state == "DOWN"

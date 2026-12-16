@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Optional
 
 from app.models.alert_event import (
-    CiscoAlertEvent,
+    CiscoEvent,
     NormalizedSeverityType,
     PortStateType,
     SeveritySourceType,
@@ -345,9 +345,9 @@ def _make_cisco_fallback(
     source_ip: str,
     received_at: datetime,
     parse_error: str,
-) -> CiscoAlertEvent:
+) -> CiscoEvent:
     """Tạo bản ghi chẩn đoán fallback an toàn, không giữ giá trị suy từ PRI và giữ nguyên raw_payload."""
-    return CiscoAlertEvent(
+    return CiscoEvent(
         received_at=received_at,
         event_timestamp=received_at,
         timestamp_inferred=True,
@@ -453,10 +453,10 @@ def _build_cisco_event(
     fac: str,
     code: str,
     msg: str,
-) -> CiscoAlertEvent:
+) -> CiscoEvent:
     normalized_sev, conflict, sev_source = map_cisco_severity(pri_severity, vendor_severity)
     category, interface, state, dup_ip, mac, parse_status, parse_error = _extract_cisco_details(fac, code, msg)
-    return CiscoAlertEvent(
+    return CiscoEvent(
         received_at=received_at,
         event_timestamp=event_timestamp,
         timestamp_inferred=timestamp_inferred,
@@ -495,7 +495,7 @@ def _parse_ios_xr(
     source_timezone: tzinfo,
     facility: Optional[int],
     pri_severity: Optional[int],
-) -> Optional[CiscoAlertEvent]:
+) -> Optional[CiscoEvent]:
     """Phân tích nhánh Cisco IOS XR (ưu tiên mẫu có card location như LC/0/1/CPU0)."""
     xr_match = RE_IOS_XR_CARD.match(after_pri)
     if not xr_match:
@@ -571,7 +571,7 @@ def _parse_ios_nexus(
     source_timezone: tzinfo,
     facility: Optional[int],
     pri_severity: Optional[int],
-) -> CiscoAlertEvent:
+) -> CiscoEvent:
     """Phân tích nhánh Cisco IOS và Cisco Nexus."""
     ts_res = _parse_cisco_timestamp(after_pri, received_at, source_timezone)
     if ts_res is None:
@@ -699,8 +699,8 @@ def parse_cisco_syslog(
     *,
     received_at: Optional[datetime] = None,
     source_timezone: Optional[tzinfo] = None,
-) -> CiscoAlertEvent:
-    """Giải mã và chuẩn hóa bản tin Syslog Cisco IOS XR, IOS và Nexus thành AlertEvent.
+) -> CiscoEvent:
+    """Giải mã và chuẩn hóa bản tin Syslog Cisco IOS XR, IOS và Nexus thành Event.
 
     Tham số:
         raw: Chuỗi bản tin syslog thô.
@@ -776,7 +776,7 @@ def parse_cisco_syslog(
 
 
 class CiscoNormalizer:
-    """Adapter chuẩn hóa theo giao diện RawEvent -> AlertEvent (tương thích INTERFACES.md)."""
+    """Adapter chuẩn hóa theo giao diện RawEvent -> Event (tương thích INTERFACES.md)."""
 
     vendor: str = "cisco"
 
@@ -836,7 +836,7 @@ class CiscoNormalizer:
         body_match = RE_CISCO_BODY.match(host_and_msg.group("body"))
         return bool(body_match and body_match.group("fac").upper() not in NON_CISCO_SYSLOG_FACILITIES)
 
-    def parse(self, raw: RawEvent) -> CiscoAlertEvent:
+    def parse(self, raw: RawEvent) -> CiscoEvent:
         """Giải mã RawEvent an toàn; không ném exception khi payload có byte lỗi."""
         if raw.payload_truncated:
             safe_raw = raw.payload[:MAX_CISCO_PAYLOAD_BYTES].decode("utf-8", errors="replace")
