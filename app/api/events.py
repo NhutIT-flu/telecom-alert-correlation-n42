@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
-from typing import Annotated, Optional
+from typing import Annotated, Optional, Union
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ValidationError
 
+from app.api.event_stream import catch_up as catch_up_events
 from app.schemas.event_contract import (
+    EventCatchUpResponse,
     EventListQuery,
     EventListResponse,
     EventLocatorQuery,
@@ -52,8 +54,8 @@ Store = Annotated[EventReader, Depends(event_store)]
 
 @router.get(
     "",
-    response_model=EventListResponse,
-    summary="Truy vấn danh sách sự kiện phân trang theo Cursor",
+    response_model=Union[EventListResponse, EventCatchUpResponse],
+    summary="Truy vấn danh sách sự kiện phân trang theo Cursor hoặc catch-up stream",
 )
 def list_events(
     store: Store,
@@ -62,18 +64,31 @@ def list_events(
         alias="from",
         description="Mốc thời gian bắt đầu (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
     ),
-    to_time: str = Query(
-        ...,
+    to_time: Optional[str] = Query(
+        default=None,
         alias="to",
-        description="Mốc thời gian kết thúc (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
+        description="Mốc thời gian kết thúc (UTC; bắt buộc với phân trang lịch sử, tùy chọn khi dùng after)",
     ),
     hostname: Optional[str] = Query(default=None),
     severity: Optional[int] = Query(default=None, ge=0, le=7),
     vendor: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     cursor: Optional[str] = Query(default=None),
-) -> EventListResponse:
+    after: Optional[str] = Query(default=None),
+) -> Union[EventListResponse, EventCatchUpResponse]:
     """Truy vấn danh sách sự kiện đã chuẩn hóa (`correlation_scope='live'`) theo bộ lọc và con trỏ."""
+    if after is not None:
+        if cursor is not None:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "CURSOR_CONFLICT", "message": "Cannot combine 'after' and 'cursor'"},
+            )
+        return catch_up_events(from_time, to_time, hostname, vendor, severity, after, limit)
+    if to_time is None:
+        raise HTTPException(
+            status_code=422,
+            detail=[{"loc": ["query", "to"], "msg": "Field required", "type": "missing"}],
+        )
     try:
         query = EventListQuery.model_validate(
             {

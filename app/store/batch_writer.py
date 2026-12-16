@@ -9,6 +9,7 @@ Căn cứ:
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -447,9 +448,20 @@ class TimescaleBatchEventStore:
                         template="(%s::uuid, %s, %s::uuid, %s)",
                     )
                     newly_committed_events = len(pending_event_items)
+                    live_outbox_locators: List[Tuple[UUID, datetime]] = []
                     for it in pending_event_items:
                         if it.event_id is not None:
                             persisted_locators.append((it.event_id, it.received_at, it.raw_id))
+                            if it.event_row is not None and it.event_row.get("correlation_scope") == "live":
+                                live_outbox_locators.append((it.event_id, it.received_at))
+                    if live_outbox_locators and os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in (
+                        "true",
+                        "1",
+                        "yes",
+                    ):
+                        from app.store.event_stream import record_outbox_events
+
+                        record_outbox_events(cur, live_outbox_locators)
 
                 if pending_fallback_items:
                     fallback_values = [(str(it.raw_id), it.raw_row["parse_error"]) for it in pending_fallback_items]
