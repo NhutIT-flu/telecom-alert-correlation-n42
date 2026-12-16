@@ -1,4 +1,4 @@
-"""Mô hình dữ liệu AlertEvent theo chuẩn Pydantic v2.
+"""Mô hình dữ liệu Event (trước đây là AlertEvent) theo chuẩn Pydantic v2.
 
 Căn cứ: docs/N42-15_DESIGN.md và n42-ai-kit/docs/INTERFACES.md.
 """
@@ -21,7 +21,7 @@ TimestampOriginType = Literal["PARSED", "INFERRED", "RECEIVED_FALLBACK"]
 TimestampMarkerType = Literal["*", "."]
 
 
-class AlertEvent(BaseModel):
+class Event(BaseModel):
     """Thực thể dữ liệu chuẩn hóa đại diện cho một sự kiện cảnh báo viễn thông (khớp DDL bảng events)."""
 
     model_config = ConfigDict(
@@ -112,8 +112,8 @@ class AlertEvent(BaseModel):
         return self.raw_payload
 
 
-class CiscoAlertEvent(AlertEvent):
-    """Mô hình mở rộng của AlertEvent cho kết quả bóc tách cảnh báo Cisco IOS XR / IOS / Nexus (N42-23)."""
+class CiscoEvent(Event):
+    """Mô hình mở rộng của Event cho kết quả bóc tách cảnh báo Cisco IOS XR / IOS / Nexus (N42-23)."""
 
     timestamp_origin: Optional[TimestampOriginType] = Field(
         default=None,
@@ -173,14 +173,18 @@ class CiscoAlertEvent(AlertEvent):
             raise ValueError("vendor_severity must be an integer")
         return v
 
-    def to_alert_event(self) -> AlertEvent:
-        """Chuyển về thực thể AlertEvent chuẩn 17 trường để lưu xuống bảng events."""
-        base_data = {name: getattr(self, name) for name in AlertEvent.model_fields}
-        return AlertEvent(**base_data)
+    def to_event(self) -> Event:
+        """Chuyển về thực thể Event chuẩn 17 trường để lưu xuống bảng events."""
+        base_data = {name: getattr(self, name) for name in Event.model_fields}
+        return Event(**base_data)
+
+    def to_alert_event(self) -> Event:
+        """Alias tương thích ngược tạm thời cho to_event()."""
+        return self.to_event()
 
 
-class JuniperAlertEvent(AlertEvent):
-    """Mô hình mở rộng của AlertEvent cho kết quả bóc tách cảnh báo Juniper vMX và vJunos (N42-68)."""
+class JuniperEvent(Event):
+    """Mô hình mở rộng của Event cho kết quả bóc tách cảnh báo Juniper vMX và vJunos (N42-68)."""
 
     timestamp_origin: Optional[TimestampOriginType] = Field(
         default=None,
@@ -237,7 +241,17 @@ class JuniperAlertEvent(AlertEvent):
             raise ValueError("Value must be an integer")
         return v
 
-    def to_alert_event(self) -> AlertEvent:
-        """Chuyển về thực thể AlertEvent chuẩn 17 trường để lưu xuống bảng events."""
-        base_data = {name: getattr(self, name) for name in AlertEvent.model_fields}
-        return AlertEvent(**base_data)
+    def to_event(self) -> Event:
+        """Chuyển về thực thể Event chuẩn 17 trường để lưu xuống bảng events."""
+        base_data = {name: getattr(self, name) for name in Event.model_fields}
+        return Event(**base_data)
+
+    def to_alert_event(self) -> Event:
+        """Alias tương thích ngược tạm thời cho to_event()."""
+        return self.to_event()
+
+
+# Alias tương thích ngược tạm thời trong giai đoạn chuyển tiếp AlertEvent -> Event
+AlertEvent = Event
+CiscoAlertEvent = CiscoEvent
+JuniperAlertEvent = JuniperEvent
