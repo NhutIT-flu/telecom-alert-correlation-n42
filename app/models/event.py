@@ -241,8 +241,3 @@ class JuniperAlertEvent(Event):
         """Chuyển về thực thể Event chuẩn 17 trường để lưu xuống bảng events."""
         base_data = {name: getattr(self, name) for name in Event.model_fields}
         return Event(**base_data)
-
-
-# DEPRECATED: Alias tương thích ngược tạm thời trong giai đoạn chuyển tiếp AlertEvent -> Event.
-# Code mới phải import và sử dụng trực tiếp `Event` từ `app.models.event` (AlertEvent is Event).
-AlertEvent = Event

@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 from app.services.parser import parse_syslog_rfc3164
 
 # Môi trường mặc định theo thiết kế
@@ -300,7 +300,7 @@ def test_n15_24_empty_message():
 def test_pydantic_strict_model_validation():
     # Cấm extra field
     with pytest.raises(ValidationError):
-        AlertEvent(
+        Event(
             received_at=DEFAULT_RECEIVED,
             event_timestamp=DEFAULT_RECEIVED,
             source_ip="10.10.0.1",
@@ -313,7 +313,7 @@ def test_pydantic_strict_model_validation():
 
     # Cấm bool cho facility / severity
     with pytest.raises(ValidationError):
-        AlertEvent(
+        Event(
             received_at=DEFAULT_RECEIVED,
             event_timestamp=DEFAULT_RECEIVED,
             source_ip="10.10.0.1",

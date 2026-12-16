@@ -1172,10 +1172,7 @@ def test_cisco_clock_markers_synced_ntp_lost_and_unsynchronized():
 
 
 def test_event_model_imports_and_deprecated_aliases_parity():
-    from app.models.event import AlertEvent as DirectAliasEvent
-
     # 1. Alias và shim trỏ đúng cùng class, không tạo subclass hoặc bản sao riêng
-    assert DirectAliasEvent is Event
     assert PackageEvent is Event
     assert PackageAlertEvent is Event
     assert LegacyEvent is Event

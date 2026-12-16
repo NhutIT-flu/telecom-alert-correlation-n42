@@ -1,13 +1,13 @@
-"""DEPRECATED: Module shim tương thích ngược tạm thời cho `app.models.alert_event`.
+"""Shim tương thích chuyển tiếp (DEPRECATED) cho `app.models.event`.
 
-Module chuẩn hiện tại là `app.models.event` (`Event`, `CiscoAlertEvent`,
-`JuniperAlertEvent`). File này chỉ re-export để tránh gãy import cũ trong giai
-đoạn chuyển tiếp và tuyệt đối không định nghĩa lại model tại đây. Chỉ xóa sau
-khi rà soát toàn repo không còn import cũ và thông báo đầy đủ cho nhóm.
+Quy ước từ 16/12/2026: model cơ sở chuẩn của hệ thống là `Event` trong
+`app/models/event.py`. Module này chỉ giữ làm shim tương thích trong giai đoạn
+chuyển tiếp (`AlertEvent is Event`); code mới phải import trực tiếp từ
+`app/models.event` hoặc `app.models`. Chỉ xóa sau khi rà soát toàn repo
+không còn import cũ và thông báo đầy đủ cho nhóm.
 """
 
 from app.models.event import (
-    AlertEvent,
     CiscoAlertEvent,
     Event,
     JuniperAlertEvent,
@@ -20,9 +20,12 @@ from app.models.event import (
     VendorType,
 )
 
+# Alias tương thích ngược (DEPRECATED); trỏ trực tiếp tới cùng class Event.
+AlertEvent = Event
+
 __all__ = [
-    "Event",
     "AlertEvent",
+    "Event",
     "CiscoAlertEvent",
     "JuniperAlertEvent",
     "VendorType",
@@ -30,6 +33,6 @@ __all__ = [
     "NormalizedSeverityType",
     "PortStateType",
     "SeveritySourceType",
-    "TimestampOriginType",
     "TimestampMarkerType",
+    "TimestampOriginType",
 ]

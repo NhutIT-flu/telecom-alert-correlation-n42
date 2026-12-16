@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timezone, tzinfo
 from typing import Optional
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 
 # Giới hạn dung lượng tối đa cho payload RFC 3164 (đo theo UTF-8 bytes)
 MAX_PAYLOAD_BYTES = 1024
@@ -79,9 +79,9 @@ def _make_fallback(
     source_ip: str,
     received_at: datetime,
     parse_error: str,
-) -> AlertEvent:
+) -> Event:
     """Tạo bản ghi chẩn đoán fallback an toàn khi gặp log lỗi hoặc không hỗ trợ."""
-    return AlertEvent(
+    return Event(
         received_at=received_at,
         event_timestamp=received_at,
         timestamp_inferred=True,
@@ -106,8 +106,8 @@ def parse_syslog_rfc3164(
     *,
     received_at: Optional[datetime] = None,
     source_timezone: Optional[tzinfo] = None,
-) -> AlertEvent:
-    """Giải mã bản tin thô Syslog RFC 3164 thành đối tượng AlertEvent toàn vẹn.
+) -> Event:
+    """Giải mã bản tin thô Syslog RFC 3164 thành đối tượng Event toàn vẹn.
 
     Tham số:
         raw: Chuỗi bản tin syslog thô.
@@ -116,7 +116,7 @@ def parse_syslog_rfc3164(
         source_timezone: Múi giờ nguồn để suy diễn năm (mặc định UTC).
 
     Trả về:
-        AlertEvent: Bản ghi chuẩn hóa (parse_status='parsed' hoặc 'fallback').
+        Event: Bản ghi chuẩn hóa (parse_status='parsed' hoặc 'fallback').
     """
     # 1. Kiểm tra ranh giới hợp đồng gọi hàm (Contract Boundary)
     if not isinstance(raw, str):
@@ -278,7 +278,7 @@ def parse_syslog_rfc3164(
                 mnemonic = None
                 message = linux_match.group("rest")
 
-    return AlertEvent(
+    return Event(
         received_at=received_at,
         event_timestamp=event_timestamp,
         timestamp_inferred=True,

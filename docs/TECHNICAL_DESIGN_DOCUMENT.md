@@ -26,7 +26,7 @@
 
 ## 3. Pipeline đích
 
-`Transport Adapter → Input Guard → Raw Envelope → Parser → Validated AlertEvent → Bounded Queue → Correlation + Persistence → Query API → Dashboard`
+`Transport Adapter → Input Guard → Raw Envelope → Parser → Validated Event → Bounded Queue → Correlation + Persistence → Query API → Dashboard`
 
 - Adapter ghi nguồn, received time và monotonic timestamp đo latency.
 - Parser không thực hiện I/O; giữ raw và ghi parse status.

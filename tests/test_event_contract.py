@@ -20,7 +20,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 from app.services.cisco_parser import parse_cisco_syslog
 from app.schemas.event_contract import (
     CONTRACT_VERSION,
@@ -61,9 +61,9 @@ def test_event_view_from_fixture() -> None:
 
 
 def test_event_view_from_alert_event() -> None:
-    """Xác thực chuyển đổi tự động từ AlertEvent sang EventView."""
+    """Xác thực chuyển đổi tự động từ Event sang EventView."""
     now = datetime.now(timezone.utc)
-    alert = AlertEvent(
+    alert = Event(
         id=uuid.uuid4(),
         received_at=now,
         event_timestamp=now,
@@ -567,7 +567,7 @@ def test_reference_pagination_sql_reads_events() -> None:
 )
 def test_adapter_preserves_time_origin_and_explicit_metadata(parse_status: str, inferred: bool, origin: str) -> None:
     now = datetime(2026, 11, 13, 2, 6, 45, tzinfo=timezone.utc)
-    event = AlertEvent(
+    event = Event(
         received_at=now,
         event_timestamp=now,
         source_ip="192.0.2.10",
