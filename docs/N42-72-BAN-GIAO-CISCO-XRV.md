@@ -8,7 +8,7 @@ Cập nhật ngày **16/12/2026**. **Kết quả kiểm thử Cisco XRv đã đ�
 | Phối hợp BE1 | Phạm Hoàng Long phối hợp kết nối receiver và xác nhận đầu vào |
 | Nhánh triển khai | `qa/N42-72-cisco-ios-xr-syslog-lab` |
 | Bản dựng BE1 dùng để nghiệm thu | `9eecaaf370342e6e8023f038ce42fb5ebd8abaa3` |
-| Trạng thái bàn giao | QA đã kiểm chứng và đóng gói bằng chứng. Đã bàn giao bộ dữ liệu cho N42-35. Còn gửi TL review lại N42-72 và xác nhận tiêu chí timestamp. |
+| Trạng thái bàn giao | QA đã kiểm chứng và đóng gói bằng chứng. Đã bàn giao bộ dữ liệu cho N42-35 và ghi nhận giới hạn đối chiếu timestamp của lab. Còn gửi TL review lại N42-72. |
 
 [N42-72 trên Jira](https://nhutp2945-1793259952237.atlassian.net/browse/N42-72) · [Biên bản kỹ thuật 30/11](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/11174023) · [Biên bản 04/12, mục 3.2 và Action Log](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/14450689)
 
@@ -110,7 +110,9 @@ Sequence `48` giữ nguyên cụm `Administratively Down` trong nội dung ngu�
 
 PCAP relay muộn hơn giờ sự kiện XRv **185,069–186,149 giây**. BE1 nhận muộn hơn mốc PCAP **1,308–1,989 giây**. **Nguyên nhân chưa xác minh.** Lượt này chưa đo độ lệch đồng hồ giữa XRv, relay và BE1, cũng chưa tách thời gian Web thu và chuyển tiếp khỏi chênh lệch quan sát giữa hai mốc.
 
-**Tiêu chí chấp nhận timestamp — đề xuất, chờ TL xác nhận.** Giữ riêng cả ba mốc UTC và đối chiếu đúng datagram theo sequence và payload. Kiểm tra `event_timestamp` bám nội dung header, giữ cờ `INFERRED` khi parser phải suy luận, và ghi rõ sai lệch quan sát được. Việc đặt ngưỡng chênh lệch hoặc chấm độ chính xác thời gian giữa các máy cần kết quả đo đồng hồ cùng lúc và ngưỡng được TL xác nhận.
+**Tiêu chí nghiệm thu timestamp trong phạm vi lab.** Đối chiếu `event_timestamp` với giờ trong header XRv theo múi giờ nguồn UTC và kiểm tra cờ `INFERRED` khi parser suy luận năm hoặc offset. Lưu riêng giờ sự kiện XRv, mốc PCAP relay và giờ BE1 nhận. Ghép bản tin theo sequence và payload để kiểm tra ba mốc thuộc cùng datagram.
+
+**Giới hạn của lượt 16/12.** Chênh lệch khoảng 185–186 giây giữa giờ sự kiện XRv và mốc PCAP relay là số liệu quan sát trong lab, với nguyên nhân chưa xác minh. Không dùng lượt này để kết luận độ trễ truyền hoặc độ chính xác đồng hồ giữa XRv, relay và BE1. [Review PR #52](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/52)
 
 ### Nhật ký thao tác Web QA ngày 16/12
 
@@ -154,7 +156,7 @@ Theo thông tin bàn giao, BE1 đã xác nhận kết quả lượt **14/12** tr
 
 - **N42-70** dùng kết quả và bằng chứng Cisco XRv ngày 16/12 để bổ sung phần kiểm chứng UDP và chuẩn hóa. Các bản tin Mentor `XR-001` và `XR-002` trong N42-74 v2 là bộ replay tham chiếu. [N42-70 v3](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/18186244) · [N42-74 v2](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277)
 - **Bàn giao N42-35 — đã bàn giao.** Ngô Châu Kiệt, người thực hiện cả N42-72 và N42-35, xác nhận đã tiếp nhận bộ dữ liệu để đối soát UDP → DB. Bộ chuyển giao gồm Markdown, hai ảnh Web, hai PCAP, hai JSONL, SHA BE1, listener và múi giờ. Dùng sequence kết hợp SHA-256 để nhận diện payload nguồn. Khi chạy UDP → DB, ghi mã lượt chạy, phiên bản BE1/DB và đối soát các mốc gửi, nhận, parse và lưu theo bằng chứng của lượt DB. [Comment #10231](https://nhutp2945-1793259952237.atlassian.net/browse/N42-35?focusedCommentId=10231)
-- **Gửi TL review lại N42-72 — đang chờ.** Trong phản hồi PR #52, ghi quyền Drive `Viewer` sau khi xác minh, dẫn link gói ZIP cập nhật và trạng thái bàn giao trong mục này, đồng thời đề nghị TL xác nhận tiêu chí timestamp. [Review PR #52](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/52#pullrequestreview-6366467564)
+- **Gửi TL review lại N42-72 — đang chờ.** Trong phản hồi PR #52, ghi quyền Drive `Viewer` sau khi xác minh, dẫn link gói ZIP cập nhật, comment bàn giao N42-35 và mục giới hạn timestamp. Đề nghị review lại trên HEAD chứa bản cập nhật. [PR #52](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/52)
 
 ## Checklist hoàn thiện N42-72
 
@@ -164,4 +166,5 @@ Theo thông tin bàn giao, BE1 đã xác nhận kết quả lượt **14/12** tr
 - [x] Ghi nhận xác nhận BE1 theo thông tin bàn giao của lượt 14/12.
 - [x] Chạy bổ sung ngày 16/12, lưu bằng chứng hai đầu và xác minh byte/SHA-256 cho 5/5 bản tin mục tiêu.
 - [x] Bàn giao bộ hồ sơ cho N42-35. Ngô Châu Kiệt xác nhận đã tiếp nhận bộ dữ liệu với vai trò người thực hiện N42-35. [Comment #10231](https://nhutp2945-1793259952237.atlassian.net/browse/N42-35?focusedCommentId=10231)
-- [ ] Gửi TL review lại PR #52 với gói ZIP cập nhật, quyền Drive `Viewer` đã xác minh và đề xuất tiêu chí timestamp.
+- [ ] Sửa mã ticket `[N42-722]` thành `[N42-72]` trong mô tả PR #52.
+- [ ] Gửi TL review lại trên HEAD mới với gói ZIP cập nhật, quyền Drive `Viewer` đã xác minh và giới hạn timestamp của lab.
