@@ -16,7 +16,7 @@ import yaml
 from app.api import alert_stream, event_stream
 from app.api.sse import StreamSlotLimiter
 from app.main import create_app
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 from app.schemas.event_contract import EventView
 from app.store import alert_stream as alert_store, event_stream as event_store
 from app.store.batch_writer import TimescaleBatchEventStore, map_alert_event_to_storage_v2
@@ -39,7 +39,7 @@ class _FakeRequest:
 
 def _sample_event_view(*, hostname: str = "192.0.2.10", state: str = "DOWN") -> EventView:
     now = datetime(2026, 12, 16, 6, 0, 0, tzinfo=timezone.utc)
-    alert = AlertEvent(
+    event = Event(
         id=uuid4(),
         received_at=now,
         event_timestamp=now,
@@ -54,7 +54,7 @@ def _sample_event_view(*, hostname: str = "192.0.2.10", state: str = "DOWN") -> 
         raw_payload=f"LC/0/0/CPU0:Nov 13 02:06:45.781 : ifmgr[397]: %PKT_INFRA-LINK-3-UPDOWN : {state}",
     )
     return EventView.from_alert_event(
-        alert,
+        event,
         vendor_severity=3,
         interface="TenGigE0/1/0/4",
         state=state,
@@ -491,7 +491,7 @@ def test_store_unavailable_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_batch_writer_records_outbox_only_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded: list[tuple[Any, ...]] = []
     now = datetime(2026, 12, 16, 6, 0, 0, tzinfo=timezone.utc)
-    ev = AlertEvent(
+    ev = Event(
         id=uuid4(),
         received_at=now,
         event_timestamp=now,
