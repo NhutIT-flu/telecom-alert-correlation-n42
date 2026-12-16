@@ -1,7 +1,10 @@
 """Kiểm thử giới hạn tốc độ tiếp nhận API (Rate Limiting - N42-40 / TC-SEC-007)."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
+import socket
 import time
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -9,6 +12,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 from starlette.requests import Request
+import uvicorn
 
 from app.api.ingest import default_ingest_rate_limiter, ingest_metrics, ingest_queue
 import app.api.rate_limiter as rate_limiter_mod
@@ -807,3 +811,169 @@ class TestIngestRateLimitingAPI:
             assert "X-RateLimit-Limit" not in resp.headers
         assert test_app.state.ingest_rate_limiter.metrics.bypassed_total == 120
         assert test_app.state.ingest_rate_limiter.metrics.rejected_total == 0
+
+
+class _NoSignalUvicornServer(uvicorn.Server):
+    """Uvicorn server nhúng trong pytest, bỏ qua đăng ký signal handler trên event loop."""
+
+    def install_signal_handlers(self) -> None:
+        return
+
+
+@asynccontextmanager
+async def _running_uvicorn_server(
+    app: FastAPI,
+    *,
+    proxy_headers: bool,
+    forwarded_allow_ips: str = "127.0.0.1",
+):
+    """Khởi chạy Uvicorn trên TCP socket 127.0.0.1:0 thật để kiểm chứng ranh giới proxy end-to-end."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(128)
+    port = sock.getsockname()[1]
+
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+        proxy_headers=proxy_headers,
+        forwarded_allow_ips=forwarded_allow_ips,
+    )
+    server = _NoSignalUvicornServer(config)
+    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        deadline = time.monotonic() + 5.0
+        while not server.started:
+            if serve_task.done():
+                await serve_task
+                raise RuntimeError("Uvicorn server dừng trước khi sẵn sàng")
+            if time.monotonic() > deadline:
+                raise TimeoutError("Hết thời gian chờ Uvicorn server khởi động")
+            await asyncio.sleep(0.01)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        await serve_task
+        sock.close()
+
+
+class TestUvicornProxyBoundaryIntegration:
+    """Kiểm chứng tương tác giữa Uvicorn ProxyHeadersMiddleware và lớp trusted_proxies của ứng dụng."""
+
+    async def test_uvicorn_real_server_proxy_boundary_with_proxy_headers_disabled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 uvicorn-proxy-off"}
+        monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+        monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_REQUESTS", "1")
+        monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "10")
+
+        # 1. N42_RATE_LIMIT_TRUST_PROXY=false + Uvicorn proxy_headers=False -> bỏ qua XFF, chặn theo TCP peer 127.0.0.1
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUST_PROXY", "false")
+        monkeypatch.delenv("N42_RATE_LIMIT_TRUSTED_PROXIES", raising=False)
+        app_no_trust = create_app()
+        async with _running_uvicorn_server(app_no_trust, proxy_headers=False) as base_url:
+            async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+                r1 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.10"},
+                )
+                r2 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.11"},
+                )
+                assert r1.status_code == 201
+                assert r2.status_code == 429
+
+        # 2. trust_proxy=true nhưng peer 127.0.0.1 KHÔNG nằm trong trusted_proxies -> bỏ qua XFF, chặn theo 127.0.0.1
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUST_PROXY", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXIES", "10.10.0.0/24")
+        app_untrusted_peer = create_app()
+        async with _running_uvicorn_server(app_untrusted_peer, proxy_headers=False) as base_url:
+            async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+                r1 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.20"},
+                )
+                r2 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.21"},
+                )
+                assert r1.status_code == 201
+                assert r2.status_code == 429
+
+        # 3. trust_proxy=true và peer 127.0.0.1 thuộc trusted_proxies + Uvicorn proxy_headers=False -> bóc đúng XFF
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXIES", "127.0.0.1")
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUSTED_PROXY_HOPS", "1")
+        app_trusted_peer = create_app()
+        async with _running_uvicorn_server(app_trusted_peer, proxy_headers=False) as base_url:
+            async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+                ok_1 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.50"},
+                )
+                blocked_1 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "198.51.100.100, 203.0.113.50"},
+                )
+                ok_other = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.51"},
+                )
+                assert ok_1.status_code == 201
+                assert blocked_1.status_code == 429
+                assert ok_other.status_code == 201
+
+    async def test_uvicorn_real_server_default_proxy_headers_rewrites_client_before_app(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Tái hiện hành vi mặc định của Uvicorn (proxy_headers=True) ghi đè scope['client'] trước FastAPI."""
+        payload = {"raw_message": "<134>Nov 06 15:10:00 fw-01 uvicorn-proxy-on"}
+        monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+        monkeypatch.setenv("N42_RATE_LIMIT_ENABLED", "true")
+        monkeypatch.setenv("N42_RATE_LIMIT_REQUESTS", "1")
+        monkeypatch.setenv("N42_RATE_LIMIT_WINDOW_SECONDS", "10")
+        monkeypatch.setenv("N42_RATE_LIMIT_TRUST_PROXY", "false")
+
+        test_app = create_app()
+        async with _running_uvicorn_server(
+            test_app,
+            proxy_headers=True,
+            forwarded_allow_ips="127.0.0.1",
+        ) as base_url:
+            async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+                # Uvicorn thấy TCP peer 127.0.0.1 khớp forwarded_allow_ips nên ghi đè client thành IP trong XFF
+                r1 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.71"},
+                )
+                r2 = await client.post(
+                    "/api/v1/events/ingest",
+                    json=payload,
+                    headers={"X-Forwarded-For": "203.0.113.72"},
+                )
+                assert r1.status_code == 201
+                assert r2.status_code == 201
+                assert any(k.startswith("203.0.113.71|") for k in test_app.state.ingest_rate_limiter._buckets)
+                assert any(k.startswith("203.0.113.72|") for k in test_app.state.ingest_rate_limiter._buckets)
+
+    def test_dockerfile_disables_uvicorn_proxy_headers_override(self) -> None:
+        """Đảm bảo Dockerfile tắt ProxyHeadersMiddleware của Uvicorn để giữ TCP peer thật cho app."""
+        dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
+        content = dockerfile_path.read_text(encoding="utf-8")
+        assert "--no-proxy-headers" in content
