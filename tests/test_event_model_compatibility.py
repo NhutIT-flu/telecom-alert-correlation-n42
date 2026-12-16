@@ -31,4 +31,3 @@ def test_vendor_subclasses_inherit_from_event() -> None:
     """Các model chuyên biệt theo hãng kế thừa trực tiếp `Event`."""
     assert issubclass(CiscoAlertEvent, Event)
     assert issubclass(JuniperAlertEvent, Event)
-

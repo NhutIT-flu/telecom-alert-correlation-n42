@@ -35,4 +35,3 @@ __all__ = [
     "TimestampMarkerType",
     "TimestampOriginType",
 ]
-
