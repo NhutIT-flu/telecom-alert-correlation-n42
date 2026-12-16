@@ -273,17 +273,13 @@ class DeviceRegistryCache:
             active_udp_ips=len(self.snapshot.by_active_udp_ip),
             last_refreshed_at=self.snapshot.loaded_at.isoformat(),
             snapshot_age_seconds=(
-                time.monotonic() - self._last_success_monotonic
-                if self._last_success_monotonic is not None
-                else None
+                time.monotonic() - self._last_success_monotonic if self._last_success_monotonic is not None else None
             ),
             max_stale_seconds=self.max_stale_seconds,
             status=(
                 "unavailable"
                 if self._last_success_monotonic is None
-                else "fresh"
-                if self._snapshot_is_fresh()
-                else "expired"
+                else "fresh" if self._snapshot_is_fresh() else "expired"
             ),
             last_refresh_error_at=self._last_refresh_error_at.isoformat() if self._last_refresh_error_at else None,
             refresh_errors=self.refresh_errors,
