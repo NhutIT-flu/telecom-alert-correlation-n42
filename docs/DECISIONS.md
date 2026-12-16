@@ -25,6 +25,10 @@ Chủ task BE2 xác nhận trong phiên làm việc rằng phần đổi tên b�
 
 Theo yêu cầu người phụ trách task, thiết kế đích được chốt theo `specs/external-interfaces/storage.md`: TimescaleDB, UUID, hypertable `events` phân vùng `received_at`, FK locator tổ hợp, raw-first, evidence correction có lý do, FK xóa RESTRICT và chưa bật retention tự động. Đây là quyết định mới thay thế baseline vật lý N42-16 cho triển khai tiếp theo; chưa suy ra đã áp DB dùng chung hoặc đã được BE2/TL phê duyệt độc lập. Chi tiết schema hiện hành và kiểm chứng ở [N42_STORAGE_V2.md](N42_STORAGE_V2.md).
 
+### Đồng bộ tên model `Event` theo bảng DB `events` ngày 16/12/2026
+
+Theo yêu cầu rà soát/đồng bộ từ biên bản họp 07/12/2026 và review của Technical Lead trên PR #54 (`feature/N42-67-event-list-query-api`), model cơ sở `AlertEvent` (`app/models/alert_event.py`) được đổi tên trực tiếp thành `Event` (`app/models/event.py`) để thống nhất với tên bảng DB `events`. Quyết định này thay thế phần ghi chú ngày 30/11/2026 trước đó vốn tạm giữ tên `AlertEvent`. Các lớp con chuyên biệt theo hãng (`CiscoAlertEvent`, `JuniperAlertEvent`) và tên phương thức `to_alert_event()` / `EventView.from_alert_event()` tạm giữ nguyên để tránh xáo trộn ngoài phạm vi đồng bộ model cơ sở.
+
 | # | Ngày | Hoàn cảnh | Các phương án xét | Quyết định | Người quyết |
 |---|------|-----------|-------------------|-----------|-------------|
 |   |      |           |                   |           |             |

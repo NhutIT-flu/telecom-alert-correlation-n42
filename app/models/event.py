@@ -113,7 +113,7 @@ class Event(BaseModel):
 
 
 class CiscoAlertEvent(Event):
-    """Mô hình mở rộng của AlertEvent cho kết quả bóc tách cảnh báo Cisco IOS XR / IOS / Nexus (N42-23)."""
+    """Mô hình mở rộng của Event cho kết quả bóc tách cảnh báo Cisco IOS XR / IOS / Nexus (N42-23)."""
 
     timestamp_origin: Optional[TimestampOriginType] = Field(
         default=None,
@@ -180,7 +180,7 @@ class CiscoAlertEvent(Event):
 
 
 class JuniperAlertEvent(Event):
-    """Mô hình mở rộng của AlertEvent cho kết quả bóc tách cảnh báo Juniper vMX và vJunos (N42-68)."""
+    """Mô hình mở rộng của Event cho kết quả bóc tách cảnh báo Juniper vMX và vJunos (N42-68)."""
 
     timestamp_origin: Optional[TimestampOriginType] = Field(
         default=None,

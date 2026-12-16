@@ -15,7 +15,7 @@
 ## 1. Phạm vi kỹ thuật
 
 Thiết kế kiến trúc cơ sở dữ liệu chuỗi thời gian (Time-Series Database) cho Hệ thống thu thập và phân tích cảnh báo mạng viễn thông N4.2:
-1. Định nghĩa lược đồ bảng dữ liệu sự kiện chuẩn hóa `events` có các trường của model Pydantic v2 `AlertEvent`; khác biệt nullable theo review được ghi ở mục 5.4, không suy ra parser đã hỗ trợ hợp đồng mới.
+1. Định nghĩa lược đồ bảng dữ liệu sự kiện chuẩn hóa `events` có các trường của model Pydantic v2 `Event` (trước đây là `AlertEvent`); khác biệt nullable theo review được ghi ở mục 5.4, không suy ra parser đã hỗ trợ hợp đồng mới.
 2. Thiết lập Hypertable TimescaleDB với khóa phân vùng thời gian `event_timestamp` và chu kỳ phân đoạn chunk 1 ngày (`INTERVAL '1 day'`) theo Quyết định D-02.
 3. Thiết kế hệ thống chỉ mục B-tree đa chiều tối ưu hóa cho các truy vấn thời gian thực và tổng hợp thống kê.
 4. Thiết kế lược đồ bảng sự cố gốc `alerts` và bảng quan hệ liên kết `alert_events` phục vụ Module tương quan M6.
@@ -158,7 +158,7 @@ Lần kiểm chứng lịch sử có 18 ca static/SQLite và một ca opt-in Tim
    - Kiểm chứng ca **cùng `id`, khác `event_timestamp`** (`T1`, `T2`): DB cho phép cả 2 bản ghi tồn tại; truy vấn đơn `id` trả về 2 bản ghi; truy vấn theo cặp khóa chuẩn `(id, event_timestamp)` trả về chính xác 1 bản ghi duy nhất.
    - `EXPLAIN QUERY PLAN` chứng minh truy vấn dùng index `pk_alert_events`, không dùng `SCAN TABLE`.
 6. **Không kích hoạt Retention/Compression tại Bootstrap:** Khẳng định 100% không có lệnh `add_retention_policy` hoặc `add_compression_policy` nào chạy chủ động trong DDL khởi tạo.
-7. **Model Parity:** Kiểm chứng sự hiện diện tên trường của `AlertEvent` trong DDL; không kiểm chứng kiểu/nullable xuyên module (xem mục 5.4).
+7. **Model Parity:** Kiểm chứng sự hiện diện tên trường của `Event` trong DDL; không kiểm chứng kiểu/nullable xuyên module (xem mục 5.4).
 8. **Bảo mật & Chất lượng mã nguồn:** Quét `tools/check_sensitive.py` không rò rỉ credential hay IP thật; Flake8 & Black đạt chuẩn PEP 8.
 
 ### 5.2. Bằng chứng lịch sử trước đổi tên bảng (run 27/11/2026)
@@ -205,7 +205,7 @@ Xem [quy trình và evidence lịch sử](evidence/N42-16/recovery-20261130/READ
 
 Theo xác nhận của chủ task: `alert_events` (sự kiện) -> `events`; `incidents` -> `alerts`; `incident_events` (bảng nối) -> `alert_events`.
 
-- Chỉ đổi tên ba bảng. Model `AlertEvent`, UUID, locator `(id,event_timestamp)`, hypertable 1 ngày và các ràng buộc không đổi. Chưa triển khai mô hình 8 bảng của BE3.
+- Chỉ đổi tên ba bảng. Model cơ sở khi đó tạm giữ `AlertEvent` (đã được đồng bộ thành `Event` vào 16/12/2026 theo PR #54), UUID, locator `(id,event_timestamp)`, hypertable 1 ngày và các ràng buộc không đổi. Chưa triển khai mô hình 8 bảng của BE3.
 - Tên index/constraint và cột bảng nối `incident_id`/`alert_id` giữ nguyên để giới hạn phạm vi. Trong bảng nối mới, `incident_id` tham chiếu `alerts.id`; `alert_id` vẫn là ID sự kiện. Đổi tên cột là thay đổi riêng.
 - Quy trình N42-16 cũ dùng script đổi tên bảng. DB lab hiện hành được tạo mới bằng `docker/init-db.sql`.
 - Script đổi tên trong một transaction, giải phóng tên bảng sự kiện cũ trước khi tái dùng cho bảng nối. Schema đã đổi tên là no-op; schema trộn/thiếu tên bị từ chối để kiểm tra. Không DROP bảng hoặc xóa volume.

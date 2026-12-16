@@ -1,4 +1,4 @@
-# N42-15 - Đề xuất schema AlertEvent và parser RFC3164
+# N42-15 - Đề xuất schema Event và parser RFC3164
 
 - Phiên bản: 0.1, ngày 09/11/2026.
 - Trạng thái: DRAFT / NEEDS OWNER REVIEW. Chưa phải contract được duyệt, code hoặc kết quả test.
@@ -9,7 +9,7 @@
 
 ## 1. Phạm vi đề xuất
 
-Thiết kế entity chuẩn và parser đồng bộ, không I/O: chuỗi syslog RFC3164 -> AlertEvent. Bóc PRI, thời gian, hostname, tag/program, nội dung; nhận diện Cisco/Huawei/Linux trên các chữ ký được liệt kê dưới đây. Nhận diện Fortinet key-value và trả fallback unsupported, chưa parse đầy đủ định dạng đó trong N42-15.
+Thiết kế entity chuẩn và parser đồng bộ, không I/O: chuỗi syslog RFC3164 -> Event. Bóc PRI, thời gian, hostname, tag/program, nội dung; nhận diện Cisco/Huawei/Linux trên các chữ ký được liệt kê dưới đây. Nhận diện Fortinet key-value và trả fallback unsupported, chưa parse đầy đủ định dạng đó trong N42-15.
 
 Parser thuộc M2 theo TDD hiện tại; M3 là queue. Tham chiếu "TDD v2 mục 2.2 / M3" trong ticket cần cập nhật theo nguồn hiện hành.
 
@@ -52,7 +52,7 @@ Ngoài scope đề xuất: receiver/queue, persistence/migration, API, correlati
 | v0.9 không có fallback status | thêm parse_status, parse_error, timestamp_inferred |
 | v0.9 program bắt buộc | nullable để không bịa tag |
 
-Fallback AlertEvent là record chẩn đoán, không phải sự kiện nghiệp vụ hợp lệ. Pipeline tương lai phải chặn `parse_status=fallback` khỏi correlation và chuyển quarantine. Việc tạo QuarantineRecord từ record này thuộc contract pipeline; chưa triển khai và chưa thay chữ ký BaseNormalizer. Đây là điểm phải được BE1/BE2/BE3/TL thống nhất vì v0.9 đề xuất ParseError/QuarantineRecord.
+Fallback Event là record chẩn đoán, không phải sự kiện nghiệp vụ hợp lệ. Pipeline tương lai phải chặn `parse_status=fallback` khỏi correlation và chuyển quarantine. Việc tạo QuarantineRecord từ record này thuộc contract pipeline; chưa triển khai và chưa thay chữ ký BaseNormalizer. Đây là điểm phải được BE1/BE2/BE3/TL thống nhất vì v0.9 đề xuất ParseError/QuarantineRecord.
 
 ## 3. Giao diện hàm đề xuất
 
@@ -63,7 +63,7 @@ def parse_syslog_rfc3164(
     *,
     received_at: datetime | None = None,
     source_timezone: tzinfo | None = None,
-) -> AlertEvent: ...
+) -> Event: ...
 ```
 
 - Giữ tương thích hai tham số positional trong ticket; tham số thêm chỉ keyword.
@@ -149,7 +149,7 @@ Mặc định: source_ip=10.10.0.10; received_at=2026-11-03T15:00:01Z; source_ti
 | N15-20 | `<134>2026-11-03T22:00:00+07:00 host-01 test` | F, unsupported_format; không gán parsed RFC3164 | FR-05, TC-PAR-012 cần chuyển scope |
 | N15-21 | `date=2026-11-03 time=22:00:00 devname="fg-01" action="deny"` | F, unsupported_format; nhận diện dispatch Fortinet chưa phải parse đúng | FR-05, TC-PAR-006 cần scope riêng |
 | N15-22 | bản tin RFC3164 valid ASCII dài đúng 1024 rồi 1025 bytes | 1024 parsed, 1025 F/payload_too_large; bổ sung Unicode đo bytes thay vì ký tự | FR-04/05 |
-| N15-23 | source_ip=`not-an-ip`; received_at naive; raw=bytes | ValueError / ValueError / TypeError; không sinh AlertEvent | contract boundary |
+| N15-23 | source_ip=`not-an-ip`; received_at naive; raw=bytes | ValueError / ValueError / TypeError; không sinh Event | contract boundary |
 | N15-24 | `<34>Nov 03 22:00:00 host-01 kernel: ` | parsed; message rỗng; program=kernel; 4/2; linux | FR-04 |
 
 QA mở rộng model validation: facility=-1/24, severity=-1/8, bool/chuỗi số, vendor ngoài enum, extra field, datetime naive; xác nhận ValidationError. UUID random không được coi là lỗi replay. Các mã N15-* là ID cục bộ đề xuất, không tự đổi hay tạo mã TC-PAR chính thức.
@@ -165,14 +165,14 @@ QA mở rộng model validation: facility=-1/24, severity=-1/8, bool/chuỗi s�
 
 Mục tiêu ticket: >=5.000 log/s trên một nhân CPU. Không thay KPI end-to-end >=1.000 msg/s trong một giờ của AC.
 
-Benchmark toàn hàm trả AlertEvent (regex, datetime, UUID, validation), một process/một thread, CPU affinity một logical CPU; ghi rõ CPU/core/SMT. Đọc fixture trước khi tính giờ, warm-up 10.000 calls, đo 5 lượt x 100.000 calls bằng perf_counter. Giữ nhận dạng/mix corpus cố định, có cả fallback; report từng format và mix, số lỗi, checksum output và throughput từng lượt. Không bỏ validation/Pydantic hoặc UUID để làm đẹp số đo. Đề xuất pass khi cả 5 lượt mix >=5.000 log/s và output đúng; threshold/lượt đo cần QA xác nhận. Không chạy trong pytest mặc định để tránh flaky CI.
+Benchmark toàn hàm trả Event (regex, datetime, UUID, validation), một process/một thread, CPU affinity một logical CPU; ghi rõ CPU/core/SMT. Đọc fixture trước khi tính giờ, warm-up 10.000 calls, đo 5 lượt x 100.000 calls bằng perf_counter. Giữ nhận dạng/mix corpus cố định, có cả fallback; report từng format và mix, số lỗi, checksum output và throughput từng lượt. Không bỏ validation/Pydantic hoặc UUID để làm đẹp số đo. Đề xuất pass khi cả 5 lượt mix >=5.000 log/s và output đúng; threshold/lượt đo cần QA xác nhận. Không chạy trong pytest mặc định để tránh flaky CI.
 
 ## 9. Quyết định cần review và điều kiện bắt đầu code
 
 | ID | Nội dung cần xác nhận | Người review |
 |---|---|---|
 | OPEN-01 | Schema, tên field, enum, nullable và schema version | BE2 đề xuất; BE1/BE3, TL xác nhận; thông báo FE |
-| OPEN-02 | AlertEvent fallback vs ParseError/QuarantineRecord; không đưa fallback vào correlation | BE1/BE2/BE3, TL |
+| OPEN-02 | Event fallback vs ParseError/QuarantineRecord; không đưa fallback vào correlation | BE1/BE2/BE3, TL |
 | OPEN-03 | Năm/timezone, profile ngày padding, leap second, giới hạn bytes | BE2/BE1, QA |
 | OPEN-04 | Fortinet/RFC5424/vendor parsing sâu nằm ở ticket nào; mapping M2 | TL và code owners |
 | OPEN-05 | Expected output, corpus >=200/format, benchmark và evidence | QA chủ trì, BE2 xác nhận |
@@ -182,7 +182,7 @@ Hiện tất cả OPEN-* chưa xác nhận. Tài liệu này không tự cập n
 ## 10. Kế hoạch triển khai sau phê duyệt
 
 1. Dùng nhánh ticket `feature/N42-15-alertevent-parser`, kiểm tra nhánh đã tồn tại và thay đổi đang có trước khi tạo/chuyển.
-2. Tạo model `app/models/alert_event.py`, parser `app/services/parser.py`; khai báo dependency Pydantic v2 trực tiếp nếu code import, không chỉ dựa vào dependency bắc cầu FastAPI.
+2. Tạo model `app/models/event.py` (trước đây là `app/models/alert_event.py`), parser `app/services/parser.py`; khai báo dependency Pydantic v2 trực tiếp nếu code import, không chỉ dựa vào dependency bắc cầu FastAPI.
 3. Tạo fixtures và `tests/test_parser.py` theo bản test được duyệt; chạy pytest riêng parser rồi regression health.
 4. Benchmark và lưu evidence thực; sửa lỗi trước khi lập PR.
 5. PR về main có trace FR/AC/test, khác biệt contract và evidence; TL review theo policy nhóm, không push thẳng main. Chưa ghi task Done nếu thiếu corpus/KPI/evidence hoặc approval được yêu cầu.

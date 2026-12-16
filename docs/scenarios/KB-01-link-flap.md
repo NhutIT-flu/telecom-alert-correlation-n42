@@ -1,10 +1,10 @@
 # KB-01 Link Flap
 
-**Phiên bản:** 1.1 · **QA đặc tả/chạy tích hợp:** Ngô Châu Kiệt — QA Lead · **Code owner theo module (dự kiến):** Nguyễn Duy Minh — BE3 (rule, grouping, incident/dedup); Phạm Hoàng Long — BE1 (Cisco IOS/Nexus parser, Jira N42-23; currently To Do); BE2 Phạm Tấn Thành (AlertEvent schema dependency, N42-15; To Do) · **Trạng thái:** Đặc tả; chưa chạy; BLOCKED chờ implementation/contract · **Liên kết:** TC-COR-001–004; AC-05/AC-06; FR-09
+**Phiên bản:** 1.1 · **QA đặc tả/chạy tích hợp:** Ngô Châu Kiệt — QA Lead · **Code owner theo module (dự kiến):** Nguyễn Duy Minh — BE3 (rule, grouping, incident/dedup); Phạm Hoàng Long — BE1 (Cisco IOS/Nexus parser, Jira N42-23; currently To Do); BE2 Phạm Tấn Thành (Event schema dependency, N42-15; To Do) · **Trạng thái:** Đặc tả; chưa chạy; BLOCKED chờ implementation/contract · **Liên kết:** TC-COR-001–004; AC-05/AC-06; FR-09
 
 ## Phân công theo vai trò
 
-- **Code implementation:** Nguyễn Duy Minh — BE3 (rule, grouping, incident/dedup); Phạm Hoàng Long — BE1 (Cisco IOS/Nexus parser, Jira N42-23; currently To Do); BE2 Phạm Tấn Thành (AlertEvent schema dependency, N42-15; To Do). Mỗi BE/FE tự viết và chạy unit/component test cho phần code mình phụ trách, ghi commit và evidence trên Jira.
+- **Code implementation:** Nguyễn Duy Minh — BE3 (rule, grouping, incident/dedup); Phạm Hoàng Long — BE1 (Cisco IOS/Nexus parser, Jira N42-23; currently To Do); BE2 Phạm Tấn Thành (Event schema dependency, N42-15; To Do). Mỗi BE/FE tự viết và chạy unit/component test cho phần code mình phụ trách, ghi commit và evidence trên Jira.
 - **Chuẩn bị fixture, test case, chạy tích hợp/replay và lưu evidence:** Ngô Châu Kiệt — QA Lead; QA xác nhận kết quả sau khi dependencies sẵn sàng, không thay BE/FE viết logic nghiệp vụ.
 - **Điều phối tài liệu và quyết định:** Phạm Minh Nhựt — TL/PM ghi nhận scope/acceptance đã được chủ yêu cầu và code owner xác nhận; không tự chốt contract, ngưỡng hoặc semantics kỹ thuật.
 - **Lưu ý giao việc:** đây là owner theo phân công module trong tài liệu dự án, không khẳng định Jira đã gán ticket; TL cần đối chiếu Jira trước khi bắt đầu. Không tự ghi PASS khi chưa chạy và có evidence.

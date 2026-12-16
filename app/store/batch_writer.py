@@ -3,7 +3,7 @@
 Căn cứ:
 - docker/migrations/20261201_n42_storage_v2_fresh.sql
 - docs/N42_STORAGE_V2.md
-- app/models/alert_event.py
+- app/models/event.py
 """
 
 from __future__ import annotations

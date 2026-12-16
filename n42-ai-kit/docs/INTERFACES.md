@@ -2,14 +2,14 @@
 
 **Trạng thái: ĐỀ XUẤT v0.9 — chờ TL chốt trước W4 (28/11).** Sau khi chốt thành v1.0, mọi thay đổi theo skill `change-alertevent-schema`. Các quyết định liên quan: xem `docs/DECISIONS.md` (D-01 … D-05).
 
-## 1. `AlertEvent` (Pydantic v2)
+## 1. `Event` (Pydantic v2, trước đây là `AlertEvent`)
 
 ```python
 from datetime import datetime
 from uuid import UUID
 from pydantic import BaseModel, Field
 
-class AlertEvent(BaseModel):
+class Event(BaseModel):
     id: UUID
     received_at: datetime          # UTC, lúc hệ thống nhận
     event_timestamp: datetime      # UTC, thời điểm sự kiện (từ log)
@@ -54,8 +54,8 @@ BE1 chỉ tạo `RawEvent` và đưa vào `asyncio.Queue` có giới hạn. BE2 
 
 ```python
 class Pipeline:
-    async def process(self, raw: RawEvent) -> "AlertEvent | QuarantineRecord": ...
-    def subscribe(self, handler: "Callable[[AlertEvent], Awaitable[None]]") -> None: ...
+    async def process(self, raw: RawEvent) -> "Event | QuarantineRecord": ...
+    def subscribe(self, handler: "Callable[[Event], Awaitable[None]]") -> None: ...
 ```
 
 Gói không parse được thì trả `QuarantineRecord` (lưu lại để kiểm tra), **không ném exception** làm gián đoạn luồng.
@@ -74,7 +74,7 @@ class BaseNormalizer(ABC):
     def can_parse(self, raw: RawEvent) -> bool: ...
 
     @abstractmethod
-    def parse(self, raw: RawEvent) -> AlertEvent: ...   # lỗi → ParseError
+    def parse(self, raw: RawEvent) -> Event: ...   # lỗi → ParseError
 ```
 
 ## 4. Lưu trữ: `EventStore`
@@ -93,8 +93,8 @@ class EventQuery(BaseModel):
     cursor: str | None = None
 
 class EventStore(Protocol):
-    async def add_many(self, events: Sequence[AlertEvent]) -> int: ...
-    async def search(self, query: EventQuery) -> "Page[AlertEvent]": ...
+    async def add_many(self, events: Sequence[Event]) -> int: ...
+    async def search(self, query: EventQuery) -> "Page[Event]": ...
     async def count(self, query: EventQuery) -> int: ...
 ```
 

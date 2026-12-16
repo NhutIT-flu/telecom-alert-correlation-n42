@@ -20,7 +20,7 @@
 Trong môi trường điều hành mạng viễn thông quy mô lớn của VNPT NET, hàng nghìn thiết bị định tuyến (Router), thiết bị chuyển mạch (Switch) và tường lửa (Firewall) từ nhiều hãng sản xuất khác nhau (Cisco, Huawei, Juniper, Fortinet) liên tục phát sinh hàng chục nghìn bản tin cảnh báo mỗi giây. 
 
 Hệ thống **N4.2** được phát triển nhằm giải quyết 3 bài toán nghiệp vụ trọng tâm:
-1. **Thu nạp và Chuẩn hóa Tập trung:** Tiếp nhận dữ liệu cảnh báo đa giao thức (Syslog UDP, REST Ingest, File nhật ký) và chuẩn hóa về một cấu trúc dữ liệu sự kiện duy nhất (`AlertEvent`).
+1. **Thu nạp và Chuẩn hóa Tập trung:** Tiếp nhận dữ liệu cảnh báo đa giao thức (Syslog UDP, REST Ingest, File nhật ký) và chuẩn hóa về một cấu trúc dữ liệu sự kiện duy nhất (`Event`).
 2. **Phân tích Tương quan và Khử nhiễu Cảnh báo:** Áp dụng các thuật toán cửa sổ trượt (Sliding Window) và cỗ máy trạng thái (FSM) để phát hiện nguyên nhân gốc của các đợt bão cảnh báo (ví dụ dao động cổng mạng Link Flap, tấn công từ chối dịch vụ SYN Flood, rớt phiên BGP), giúp **giảm thiểu ít nhất 70% số lượng cảnh báo rác hiển thị**.
 3. **Giám sát Trực quan Thời gian thực:** Cung cấp bảng điều hành NOC Dashboard hỗ trợ Kỹ sư trực ca theo dõi sự cố tức thời, tra cứu lịch sử nhanh chóng và ra quyết định xử lý chính xác.
 
@@ -172,7 +172,7 @@ flowchart LR
      - **Juniper Parser:** Bóc tách mẫu `BGP_PEER_DOWN`, trích xuất địa chỉ IP đối tác ngang hàng và số hiệu mạng AS.
      - **Fortinet Parser:** Bóc tách định dạng Key-Value, trích xuất IP nguồn, IP đích, cổng dịch vụ, hành động `deny`.
   4. Chuẩn hóa mức độ nghiêm trọng về 5 mức quy chuẩn: `CRITICAL`, `MAJOR`, `WARNING`, `INFO`, `DEBUG`.
-  5. Đóng gói đối tượng thực thể `AlertEvent` tuân thủ nghiêm ngặt schema Pydantic.
+  5. Đóng gói đối tượng thực thể `Event` tuân thủ nghiêm ngặt schema Pydantic.
   6. Bàn giao thực thể chuẩn hóa sang Động cơ Tương quan và Kho Lưu trữ.
 * **Luồng rẽ nhánh & Ngoại lệ:**
   - **E1: Bản tin không khớp bất kỳ mẫu hãng nào:** Hệ thống kích hoạt cơ chế dự phòng `UC-05: RAW Fallback`, gán `vendor = UNKNOWN`, `severity = UNKNOWN`, giữ nguyên toàn bộ chuỗi ký tự trong trường `raw_message`.
