@@ -13,19 +13,19 @@
 
 1. Giữ nguyên `parse_syslog_rfc3164` trong `app/services/parser.py` cho bộ hồi quy cơ sở `N42-15` (không sửa regex RFC 3164 cũ để gộp định dạng không có PRI).
 2. Triển khai bộ phân tích chuyên biệt Cisco (`app/services/cisco_parser.py`) gồm:
-   - `parse_cisco_syslog(raw, source_ip, *, received_at=None, source_timezone=None) -> Event`
-   - `CiscoNormalizer` (hỗ trợ `can_parse(RawEvent)` và `parse(RawEvent) -> Event`)
+   - `parse_cisco_syslog(raw, source_ip, *, received_at=None, source_timezone=None) -> CiscoAlertEvent` (kế thừa `Event`)
+   - `CiscoNormalizer` (hỗ trợ `can_parse(RawEvent)` và `parse(RawEvent) -> CiscoAlertEvent`)
 3. Dispatcher phân loại rõ trước khi bóc tách:
    - **Profile 1 (`cisco_ios_xr` — ưu tiên trước):** Bản tin Cisco IOS XR có vị trí card dạng `LC/<r>/<s>/CPU<n>:` hoặc `RP/<r>/<slot>/CPU<n>:` (có hoặc không có `<PRI>`).
    - **Profile 2 (`cisco_ios` / `cisco_nexus`):** Bản tin có `<PRI>` (hoặc chữ ký Cisco hợp lệ kèm header thời gian RFC 3164 / ISO-8601) chứa thông báo `%FACILITY-N-MNEMONIC:`.
 
 ---
 
-## 2. Mô hình `CiscoEvent(Event)` tương thích ngược với DDL
+## 2. Mô hình `CiscoAlertEvent(Event)` tương thích ngược với DDL
 
-Để giữ nguyên 17 trường chuẩn của `Event` khớp 100% với bảng `events` trong `docker/init-db.sql` (`N42-16` `test_model_parity_with_ddl`) mà vẫn cung cấp đầy đủ thông tin bóc tách Cisco (`N42-23`), `app/models/alert_event.py`:
+Để giữ nguyên 17 trường chuẩn của `Event` khớp 100% với bảng `events` trong `docker/init-db.sql` (`N42-16` `test_model_parity_with_ddl`) mà vẫn cung cấp đầy đủ thông tin bóc tách Cisco (`N42-23`), `app/models/event.py`:
 - Giữ `Event` đúng 17 trường của bảng `events` (chỉ cập nhật `facility`/`severity` thành `Optional[int]` tương thích với `N42-16` khi thiếu `<PRI>`, và bổ sung giá trị `"partial"` cho `parse_status`).
-- Bổ sung lớp con `CiscoEvent(Event)` (kế thừa toàn bộ validator của `Event`, tương thích `isinstance(..., Event)` và có `.to_event()`) với các trường mở rộng:
+- Bổ sung lớp con `CiscoAlertEvent(Event)` (kế thừa toàn bộ validator của `Event`, tương thích `isinstance(..., Event)` và có `.to_alert_event()`) với các trường mở rộng:
 
 | Trường                | Kiểu                                            | Ý nghĩa                                                                                               |
 | --------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
