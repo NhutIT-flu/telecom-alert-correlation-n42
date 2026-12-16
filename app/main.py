@@ -166,7 +166,9 @@ async def _pipeline_lifespan(application: FastAPI):
                 registry_store = registry_factory() if registry_factory else DeviceRegistryStore(registry_dsn)
                 await asyncio.to_thread(registry_store.seed_legacy, os.getenv("N42_SOURCE_INVENTORY"))
                 device_cache = DeviceRegistryCache(
-                    registry_store, float(os.getenv("N42_DEVICE_CACHE_REFRESH_SECONDS", "5"))
+                    registry_store,
+                    float(os.getenv("N42_DEVICE_CACHE_REFRESH_SECONDS", "5")),
+                    float(os.getenv("N42_DEVICE_CACHE_MAX_STALE_SECONDS", "30")),
                 )
                 device_cache.allowlist_enabled = os.getenv("N42_UDP_ALLOWLIST_ENABLED", "true").lower() not in (
                     "false",

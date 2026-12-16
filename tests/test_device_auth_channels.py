@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 import time
 from uuid import UUID, uuid4
@@ -36,6 +37,27 @@ def register(client, hostname="router-a", **changes):
 def message(hostname="router-a", state="down"):
     stamp = datetime.now(timezone.utc).isoformat()
     return f"<134>{stamp} {hostname} %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to {state}"
+
+
+def test_expired_registry_blocks_rest_and_udp_until_reload(isolated_db, monkeypatch):
+    app = app_for(isolated_db, monkeypatch, udp=True)
+    with TestClient(app) as client:
+        device = register(client, channels=["api", "udp"])
+        cache = app.state.device_registry_cache
+        headers = {"X-Device-Token": device["device_token"]}
+        body = {"raw_message": message()}
+        cache._last_success_monotonic = time.monotonic() - cache.max_stale_seconds - 1
+        assert client.post("/api/v1/events/ingest", json=body, headers=headers).status_code == 401
+        protocol = app.state.syslog_receiver.protocol
+        before = protocol.metrics.udp_received_total
+        protocol.datagram_received(body["raw_message"].encode(), ("127.0.0.1", 5514))
+        assert protocol.metrics.udp_received_total == before + 1
+        assert cache.rejected.snapshot()[0]["reason"] == "registry_snapshot_expired"
+        health = client.get("/api/pipeline/health")
+        assert health.status_code == 503
+        assert health.json()["device_registry"]["status"] == "expired"
+        asyncio.run(cache.reload_from_db())
+        assert client.post("/api/v1/events/ingest", json=body, headers=headers).status_code == 201
 
 
 def test_ack_id_is_committed_event_locator(isolated_db, monkeypatch):

@@ -205,6 +205,8 @@ Worker nhận SIGTERM và có thời gian grace 45 giây trong pipeline compose;
 | Có event nhưng không có alert | Worker có chạy không, event `correlation_status`, rule enabled, loại event, device/time/interface proof | Không phải mọi event đều tạo alert. LinkFlap cần đủ 5 chuyển trong 60 giây theo cấu hình seed và coverage an toàn. |
 | FE thấy 404 ở raw/alert/stream/rule | `/openapi.json`, cờ `N42_ENABLE_*`, compose đang dùng | Route opt-in không được đăng ký nếu cờ tắt; pipeline compose bật sẵn một số cờ, compose chính thì không. |
 | Stream trả 503/410 | Bảng outbox/counter có tồn tại, DSN, cursor đã hết hạn | 503 là store/schema/DSN; 410 là cursor cũ hơn retention, client cần resync snapshot. |
+
+Cache registry thiết bị làm mới theo `N42_DEVICE_CACHE_REFRESH_SECONDS` (mặc định 5 giây). `N42_DEVICE_CACHE_MAX_STALE_SECONDS` (mặc định 30 giây) giới hạn tuổi snapshot được dùng để xác thực REST token và IP UDP. Nếu DB không refresh được quá giới hạn, cả hai kênh đều từ chối thiết bị theo snapshot cũ; `/api/pipeline/health` trả trạng thái `degraded`/503 và `device_registry.status=expired`. Khi DB phục hồi, snapshot mới được nạp và xác thực tiếp tục theo registry mới.
 | FE gọi API sai cổng hoặc `/api/api` | Vite proxy và `VITE_API_BASE_URL` | Pipeline HTTP mặc định 18080. FE hiện có hai cách ghép base URL; xem tài liệu bàn giao FE. |
 
 Khi ghi nhận lỗi để bàn giao, giữ lại thời điểm UTC, commit, compose file/project, service, cờ liên quan, HTTP status, `last_error`/`reason` và đoạn log đã loại dữ liệu nhạy cảm. Không cần gửi raw payload hoặc secret để mô tả lỗi health/cấu hình.

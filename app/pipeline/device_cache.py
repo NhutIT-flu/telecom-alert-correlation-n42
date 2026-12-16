@@ -168,10 +168,15 @@ class RejectedUdpTracker:
 
 
 class DeviceRegistryCache:
-    def __init__(self, store, refresh_seconds=5.0):
+    def __init__(self, store, refresh_seconds=5.0, max_stale_seconds=30.0):
         if not math.isfinite(refresh_seconds) or refresh_seconds <= 0:
             raise ValueError("device cache refresh interval must be finite and positive")
+        if not math.isfinite(max_stale_seconds) or max_stale_seconds <= 0:
+            raise ValueError("device cache max stale age must be finite and positive")
         self.store, self.refresh_seconds = store, refresh_seconds
+        self.max_stale_seconds = max_stale_seconds
+        self._last_success_monotonic = None
+        self._last_refresh_error_at = None
         self._snapshot = build_snapshot([])
         self._reload_lock = asyncio.Lock()
         self.refresh_errors = 0
@@ -192,6 +197,8 @@ class DeviceRegistryCache:
             rows = await asyncio.to_thread(self.store.load_all)
             before = self._snapshot
             self._snapshot = build_snapshot(rows)
+            self._last_success_monotonic = time.monotonic()
+            self._last_refresh_error_at = None
             if self.on_reload is not None:
                 self.on_reload(before, self._snapshot)
 
@@ -202,6 +209,7 @@ class DeviceRegistryCache:
                 await self.reload_from_db()
             except Exception:
                 self.refresh_errors += 1
+                self._last_refresh_error_at = datetime.now(timezone.utc)
                 logger.warning("Device registry refresh failed; retaining last good snapshot")
 
     async def start(self):
@@ -218,6 +226,8 @@ class DeviceRegistryCache:
             self.task = None
 
     def token_device(self, token):
+        if not self._snapshot_is_fresh():
+            return None
         try:
             digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         except (UnicodeEncodeError, AttributeError):
@@ -226,6 +236,10 @@ class DeviceRegistryCache:
         return device if device and hmac.compare_digest(device.token_sha256, digest) else None
 
     def authorize_udp(self, ip):
+        if not self._snapshot_is_fresh():
+            self.rejected_unregistered_ip += 1
+            self._record_rejection(ip, "registry_snapshot_expired")
+            return False
         if not self.allowlist_enabled or ip in self.snapshot.by_active_udp_ip:
             return True
         disabled = ip in self.snapshot.disabled_or_non_udp_ips
@@ -234,13 +248,22 @@ class DeviceRegistryCache:
         else:
             self.rejected_unregistered_ip += 1
         reason = "device_disabled_or_channel_off" if disabled else "unregistered_ip"
+        self._record_rejection(ip, reason)
+        return False
+
+    def _record_rejection(self, ip, reason):
         if self.rejected.record(ip, reason) and time.monotonic() - self._last_rejection_warning >= 60:
             self._last_rejection_warning = time.monotonic()
             logger.warning("UDP source rejected: source_ip=%s reason=%s", ip, reason)
-        return False
+
+    def _snapshot_is_fresh(self):
+        return (
+            self._last_success_monotonic is not None
+            and time.monotonic() - self._last_success_monotonic <= self.max_stale_seconds
+        )
 
     def clock_proof(self, now):
-        return self.snapshot.clock_proof(now)
+        return self.snapshot.clock_proof(now) if self._snapshot_is_fresh() else (False, 0)
 
     def telemetry(self):
         devices = list(self.snapshot.by_id.values())
@@ -249,6 +272,20 @@ class DeviceRegistryCache:
             disabled_devices=sum(d.status == "disabled" for d in devices),
             active_udp_ips=len(self.snapshot.by_active_udp_ip),
             last_refreshed_at=self.snapshot.loaded_at.isoformat(),
+            snapshot_age_seconds=(
+                time.monotonic() - self._last_success_monotonic
+                if self._last_success_monotonic is not None
+                else None
+            ),
+            max_stale_seconds=self.max_stale_seconds,
+            status=(
+                "unavailable"
+                if self._last_success_monotonic is None
+                else "fresh"
+                if self._snapshot_is_fresh()
+                else "expired"
+            ),
+            last_refresh_error_at=self._last_refresh_error_at.isoformat() if self._last_refresh_error_at else None,
             refresh_errors=self.refresh_errors,
         )
 

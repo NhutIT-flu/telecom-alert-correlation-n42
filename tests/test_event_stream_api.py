@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
@@ -78,3 +79,43 @@ def test_expired_cursor_returns_410_before_stream_starts(monkeypatch):
         response = client.get(path, params={"from": "2026-12-15T00:00:00Z", "after": cursor})
         assert response.status_code == 410
         assert response.json()["detail"]["code"] == "CURSOR_EXPIRED"
+
+
+def test_last_event_id_reconnect_and_retention_reset(monkeypatch):
+    monkeypatch.setattr(event_stream, "_dsn", lambda: "dummy")
+    start = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    fh = fingerprint(start, None, None, None, None)
+    reads = []
+
+    def read(*_args, **kwargs):
+        reads.append(kwargs["after"])
+        if len(reads) == 1:
+            return [], False, 9
+        raise StreamCursorExpired()
+
+    monkeypatch.setattr(event_stream.stream_store, "read", read)
+
+    class Request:
+        cookies = {}
+
+        async def is_disconnected(self):
+            return False
+
+    async def collect():
+        response = await event_stream.event_stream(
+            Request(),
+            "2026-12-15T00:00:00Z",
+            to_time=None,
+            severity=None,
+            after=encode(1, fh),
+            last_event_id=encode(7, fh),
+        )
+        frames = response.body_iterator
+        result = [await anext(frames), await anext(frames)]
+        await frames.aclose()
+        return result
+
+    ready, reset = asyncio.run(collect())
+    assert reads == [7, 7]
+    assert "event: ready" in ready
+    assert "CURSOR_EXPIRED" in reset

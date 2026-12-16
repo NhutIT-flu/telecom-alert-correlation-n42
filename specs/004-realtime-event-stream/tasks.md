@@ -1,7 +1,7 @@
 # Danh sách công việc: Phát syslog đã xử lý realtime tới frontend
 
 **Input**: [spec.md](spec.md), [plan.md](plan.md)  
-**Trạng thái**: Draft — chưa triển khai
+**Trạng thái**: Prototype đã triển khai một phần; checkbox bên dưới theo dõi phần còn thiếu, xem contract/plan để biết hành vi hiện có.
 
 ## Phase 1: Chuẩn bị và hợp đồng
 
@@ -53,6 +53,7 @@
 - [ ] T025 Kiểm tra cấu hình reverse proxy buffering/timeout và hướng dẫn vận hành SSE trong `specs/004-realtime-event-stream/quickstart.md`.
 - [ ] T026 Chạy kiểm thử backend/UI test và smoke test lab theo `specs/004-realtime-event-stream/quickstart.md`; ghi rõ p95, throughput, reconnect và reset.
 - [ ] T027 Bật stream trong cấu hình lab sau khi auth, cursor catch-up và giới hạn tải được xác nhận trong `docker-compose.pipeline.yml`.
+- [x] T028 Cập nhật trạng thái as-built của event/alert SSE, cursor, reconnect, retention và giới hạn prototype trong spec, contract, plan, quickstart và tài liệu kiến trúc (2026-12-16).
 
 ## Dependencies
 

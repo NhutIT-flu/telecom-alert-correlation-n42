@@ -1,9 +1,9 @@
 # Kế hoạch kỹ thuật: Phát syslog đã xử lý realtime tới frontend
 
 **Branch**: `feature/004-realtime-event-stream`  
-**Date**: 2026-12-15  
-**Spec**: [spec.md](spec.md)  
-**Status**: Draft — chưa triển khai
+**Date**: 2026-12-16
+**Spec**: [spec.md](spec.md)
+**Status**: Prototype implemented; this plan records as-built behavior and remaining work
 
 ## Technical Context
 
@@ -11,8 +11,8 @@
 - **Frontend kiểm thử trong scope**: UI test độc lập ở `C:\Projects\vnpt\device-auth-test-ui`. FE chính trong `frontend/` do nhóm UI phụ trách, không sửa trong đợt 004 này.
 - **Storage**: PostgreSQL/TimescaleDB; EventView hiện có tại `app/schemas/event_contract.py`; event read/query tại `app/store/event_read.py` và `app/api/events.py`.
 - **Stream protocol**: SSE (`text/event-stream`), cùng origin qua proxy/reverse proxy. Không thêm dependency nếu Starlette/FastAPI response streaming đáp ứng.
-- **Persistence/delivery**: DB event + `event_stream_outbox` lưu locator và `publish_sequence` trong cùng transaction. Prototype hiện poll outbox mỗi giây trên mỗi SSE connection; reconnect đọc outbox qua REST. Retention chưa triển khai.
-- **Performance**: bắt buộc batch theo thời gian và giới hạn item/byte; giá trị ban đầu cần đo bằng lab trước khi chốt SLA. Giới hạn buffer từng subscriber; slow client không chặn ingest.
+- **Persistence/delivery**: DB event + `event_stream_outbox` lưu locator và `publish_sequence` trong cùng transaction. Mỗi SSE connection poll outbox mỗi giây, đọc tối đa 100 item; reconnect tiếp tục từ `Last-Event-ID` hoặc query `after`. Retention event/alert mặc định 168 giờ, tác vụ dọn chạy mỗi giờ.
+- **Performance**: giới hạn hiện tại là 20 stream/process và frame tối đa 64 KiB. Chưa có bounded queue/hub subscriber; chưa đo burst p95 hoặc tải nhiều client. Polling làm số truy vấn DB tăng theo số kết nối.
 - **Security**: payload dùng allowlist của EventView. Quyền truy cập phải khớp event REST; xác định cơ chế identity hiện hành trước khi bật ngoài lab.
 - **Testing**: kiểm thử stream lifecycle, commit-before-publish, batch/order, filter, reconnect catch-up, slow subscriber và UI cleanup; quickstart có tải burst lab và đo commit-to-FE.
 
@@ -26,7 +26,16 @@ Không tìm thấy `.specify/memory/constitution.md` trong checkout này. Áp d�
 - DB/outbox/REST tiếp tục là nguồn chuẩn; SSE là kênh delivery realtime có phục hồi.
 - Không phát credential hoặc metadata nội bộ.
 
-**Gate**: đạt với prototype đơn instance nếu outbox ghi transactionally, catch-up REST được hoàn thiện và queue per-client bounded. Thay đổi DB schema phải được kiểm tra trên bản sao lab trước khi áp dụng. Chưa đạt điều kiện scale nhiều instance; trước khi scale cần fan-out chia sẻ qua PostgreSQL LISTEN/NOTIFY hoặc broker. Chưa xác định identity FE đủ để bảo vệ SSE ngoài lab; endpoint giữ opt-in đến khi chốt.
+**Gate hiện tại**: đã có prototype SSE đơn process, transactional outbox, REST catch-up và retention; chưa đạt production gate vì chưa có bounded queue per-client, slow-subscriber reset, kiểm chứng tải, hoặc xác thực FE ngoài lab. Nhiều process cần fan-out chung qua PostgreSQL LISTEN/NOTIFY hoặc broker. Schema phải được kiểm tra trên DB lab trước khi áp dụng.
+
+## As-built delta (2026-12-16)
+
+- Giao thức cập nhật đã triển khai là **SSE**, không phải WebSocket. Backend dùng `text/event-stream`; client có thể nối lại bằng `Last-Event-ID` hoặc query `after` và khôi phục bằng REST catch-up.
+- Event route là `GET /api/v1/events/stream`; catch-up dùng `GET /api/v1/events?from=...&after=...`. Alert có route riêng `GET /api/v1/alerts/stream` và `GET /api/v1/alerts/changes?after=...`; alert frame là snapshot state có `state_version`.
+- Implementation hiện poll PostgreSQL outbox, chưa có `app/pipeline/event_stream_hub.py`; không phát `SLOW_SUBSCRIBER` reset. Các frame `reset` hiện xử lý cursor hết hạn/oversized payload.
+- Retention xóa locator outbox, giữ event/alert nghiệp vụ. Mặc định 168 giờ, cấu hình tối thiểu 24 giờ, chạy theo chu kỳ một giờ; cursor đã hết hạn trả 410 ở HTTP hoặc `reset` trên stream đang mở.
+- Review concern về “giao thức chưa chốt” phản ánh tài liệu Jira/spec cũ. Tài liệu này chốt lại **as-built contract SSE**; việc trạng thái Jira N42-51/approval workflow là riêng và phải cập nhật ở Jira nếu cần đóng review đó.
+- Chưa có bằng chứng test tích hợp đầy đủ cho `Last-Event-ID` reconnect, catch-up qua prune, filter change, client reset recovery và burst p95. Unit API hiện bao phủ cursor validation/expiry, catch-up cơ bản và alert frame cơ bản.
 
 ## Decisions and Research
 
@@ -34,9 +43,9 @@ Không tìm thấy `.specify/memory/constitution.md` trong checkout này. Áp d�
 
 SSE phù hợp vì nhu cầu là backend đẩy dữ liệu một chiều; FE dùng REST cho truy vấn và thao tác. WebSocket không đem lại lợi ích cần thiết cho luồng này.
 
-### D2 — Phát ở ranh giới sau commit
+### D2 — Đọc outbox sau commit
 
-Runtime/store hiện là nơi xử lý chuẩn hóa và ghi storage. Tín hiệu phát phải được tạo sau transaction commit, không gọi từ UDP receiver hay REST ingest ACK. Dùng callback/hub trong ứng dụng để không ghép store với HTTP connection.
+Store ghi outbox cùng transaction event; endpoint đọc outbox sau commit. Không phát từ UDP receiver hay REST ingest ACK. Hub/callback là hướng tối ưu hóa sau này, chưa phải implementation hiện tại.
 
 ### D3 — Full EventView qua SSE, batch khi burst
 

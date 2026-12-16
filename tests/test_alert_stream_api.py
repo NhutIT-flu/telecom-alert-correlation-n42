@@ -74,3 +74,34 @@ def test_stream_sends_full_alert_snapshot_after_ready(monkeypatch):
     assert "id: " + encode(3) in change
     assert "event: alerts" in change
     assert json.loads(change.split("data: ", 1)[1])["items"] == [alert]
+
+
+def test_last_event_id_reconnect_and_retention_reset(monkeypatch):
+    client(monkeypatch)
+    reads = []
+
+    def read(*_args, **kwargs):
+        reads.append(kwargs["after"])
+        if len(reads) == 1:
+            return [], False, 9
+        raise StreamCursorExpired()
+
+    monkeypatch.setattr(alert_stream.store, "read", read)
+
+    class Request:
+        cookies = {}
+
+        async def is_disconnected(self):
+            return False
+
+    async def collect():
+        response = await alert_stream.alert_stream(Request(), after=encode(1), last_event_id=encode(7))
+        frames = response.body_iterator
+        result = [await anext(frames), await anext(frames)]
+        await frames.aclose()
+        return result
+
+    ready, reset = asyncio.run(collect())
+    assert reads == [7, 7]
+    assert "event: ready" in ready
+    assert "CURSOR_EXPIRED" in reset

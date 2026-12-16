@@ -13,7 +13,7 @@
 > **Kỹ sư Giao diện Frontend:** **Lê Khắc Huy (FE)**  
 > **Tài liệu liên kết:** `SYSTEM_REQUIREMENTS_AND_USE_CASES.md`, `DATA_AND_API_DESIGN.md`, `TEST_CASE_SPECIFICATION.md`, `DECISIONS.md`.
 
-Các sơ đồ mô tả phương án kiến trúc. Luồng Dashboard cơ sở dùng API truy vấn N42-67 và tích hợp N42-34. Các nút WebSocket trong sơ đồ chỉ áp dụng khi N42-51/N42-53 có quyết định phạm vi và hợp đồng. Định dạng parser và ánh xạ severity lấy theo DEC-01. Quy tắc Link Flap lấy theo DEC-03.
+Các sơ đồ ban đầu là thiết kế định hướng. Transport đã triển khai cho cập nhật realtime là SSE một chiều từ backend tới FE, kết hợp REST để truy vấn và catch-up; các hình phía dưới đã được cập nhật theo contract as-built trong `specs/004-realtime-event-stream`. Tải lớn và FE chính chưa nghiệm thu. Định dạng parser và ánh xạ severity lấy theo DEC-01. Quy tắc Link Flap lấy theo DEC-03.
 
 ---
 
@@ -50,7 +50,7 @@ flowchart TB
         INGEST["Phân hệ Tiếp nhận Dữ liệu Đa nguồn<br/>(UDP 5514, REST Ingest, Batch File)"]
         PIPELINE["Động cơ Chuẩn hóa & Xử lý Tương quan<br/>(Multi-vendor Parser & Sliding Window)"]
         STORAGE["Kho Lưu trữ Dữ liệu Chuỗi Thời gian<br/>(TimescaleDB Hypertable & EventStore)"]
-        API_GATEWAY["Cổng Giao tiếp Dịch vụ & WebSocket<br/>(FastAPI High Performance Engine)"]
+        API_GATEWAY["Cổng REST API & SSE<br/>(FastAPI)"]
         DASHBOARD["Giao diện Điều hành Giám sát Trực quan<br/>(React 18 + Tailwind CSS Dark Mode)"]
     end
 
@@ -61,9 +61,7 @@ flowchart TB
     INGEST --> PIPELINE
     PIPELINE --> STORAGE
     STORAGE <--> API_GATEWAY
-    PIPELINE -.->|Bắn sự cố khẩn cấp tức thì| API_GATEWAY
-
-    API_GATEWAY <-->|Kết nối REST Query & WebSocket hai chiều| DASHBOARD
+    API_GATEWAY -->|REST Query và SSE realtime một chiều| DASHBOARD
     DASHBOARD <-->|Theo dõi cảnh báo, lọc sự cố, tra cứu lịch sử| OPERATOR
     ADMIN -->|Cấu hình bộ luật rules.yaml, kiểm tra sức khỏe| API_GATEWAY
 ```
@@ -126,18 +124,19 @@ flowchart TB
 
     subgraph TANG_5["TẦNG 5: CỔNG DỊCH VỤ & GIAO DIỆN NGƯỜI DÙNG (PRESENTATION LAYER - MODULE M7)"]
         API_GW["Cổng Lập trình Ứng dụng Backend<br/>(FastAPI Query, Health, Incident API)"]
-        WS_HUB["Kênh Truyền phát Thời gian thực<br/>(WebSocket Real-time Alert Broadcast)"]
+        SSE_STREAM["Kênh SSE realtime<br/>(event và snapshot alert từ outbox)"]
         UI_DASHBOARD["Bảng Điều hành Giám sát NOC Trung tâm<br/>(React 18 + Vite + Tailwind CSS Dark Mode)"]
 
         API_GW <--> UI_DASHBOARD
-        WS_HUB --> UI_DASHBOARD
+        SSE_STREAM --> UI_DASHBOARD
     end
 
     INPUT_GUARD --> ROUTER_PARSER
     ROUTER_PARSER --> BOUNDED_QUEUE
     CORR_ENGINE --> EVENT_STORE
     EVENT_STORE <--> API_GW
-    CORR_ENGINE -.->|Bắn sự cố mới tức thời| WS_HUB
+    EVENT_STORE -.->|Outbox đã commit; SSE poll/catch-up| SSE_STREAM
+    CORR_ENGINE -.->|Alert history/outbox đã commit| SSE_STREAM
 ```
 
 ---
@@ -160,7 +159,7 @@ Bảng đối chiếu toàn diện trách nhiệm kỹ thuật, kỹ sư phụ t
 | **Bộ Quản lý Lưu trữ Sự kiện** | `EventStore Abstraction Layer` | **Phạm Tấn Thành (BE2)** | Cung cấp giao diện trừu tượng che giấu tầng CSDL thực tế. Cho phép chuyển đổi mượt mà giữa bộ lưu đệm RAM ở giai đoạn đầu sang CSDL TimescaleDB ở giai đoạn sau mà không ảnh hưởng tới code nghiệp vụ của các thành viên khác. | Interface: `EventStore`<br>Methods: `add()`, `add_many()`, `get_by_id()`, `query()` | Đang triển khai trong **Sprint 1** (`N42-15`, `N42-16`). |
 | **Kho Lưu trữ Chuỗi Thời gian** | `TimescaleDB Repository` | **Phạm Tấn Thành (BE2)** | Triển khai CSDL PostgreSQL 16 mở rộng TimescaleDB. Phân vùng bảng dữ liệu thành các đoạn siêu bảng (Hypertable chunks 1 ngày/chunk). Đánh chỉ mục tối ưu (B-Tree + Composite Index) trên `(received_at, device_name, severity)`. Đảm bảo truy vấn 1 triệu bản ghi dưới 2 giây. | CSDL: `PostgreSQL 16`<br>Extension: `timescaledb`<br>Bảng: `alert_events`, `incidents` | Đang dựng DDL trong **Sprint 1 & Sprint 2** (`N42-16`, `N42-31`). |
 | **API tra cứu** | `FastAPI Query API` | BE2 và FE | Đọc event và thống kê theo hợp đồng. Dashboard dùng EventView và cursor ổn định. | `/api/v1/events` theo review.2 | N42-62 chốt contract, N42-67 triển khai API, N42-34 tích hợp FE, N42-39 triển khai thống kê. |
-| **Kênh truyền phát thời gian thực** | `WebSocket` | BE1 và FE | Phương án cập nhật sự cố tới Dashboard. Phạm vi, route và payload theo quyết định transport. | Theo hợp đồng được duyệt | N42-51 triển khai backend, N42-53 tích hợp FE. |
+| **Kênh truyền phát thời gian thực** | `Server-Sent Events (SSE)` | BE và FE | Backend đẩy event đã chuẩn hóa và snapshot trạng thái alert đã commit; REST vẫn dùng để snapshot/catch-up. Hợp đồng as-built gồm cursor sequence, `Last-Event-ID`, retention và reset khi cursor hết hạn. | `GET /api/v1/events/stream`, `GET /api/v1/alerts/stream`; chi tiết trong [FE/BE handoff](FE_BACKEND_HANDOFF.md#44-catch-up-event-và-sse) và [contract 004](../specs/004-realtime-event-stream/contracts/event-stream.md). | Prototype backend đã có; tải lớn và FE chính chưa nghiệm thu. N42-51/N42-53 cần cập nhật trạng thái/hợp đồng theo SSE. |
 | **Giao diện Giám sát NOC Trung tâm** | `React NOC Dashboard UI` | **Lê Khắc Huy (FE)** | Xây dựng màn hình điều hành NOC chuẩn Dark Mode VNPT. Hiển thị 4 thẻ chỉ số KPI tổng quan, dòng sự kiện thời gian thực (Live Event Feed), bộ lọc đa tiêu chí, màn hình phân tích nguyên nhân gốc sự cố (Root Cause Explorer) và chức năng xuất báo cáo ca trực. | Framework: `React 18`<br>Build: `Vite`<br>Style: `Tailwind CSS`<br>Icons: `Lucide React` | Khởi tạo khung giao diện tại **Sprint 1 & Sprint 2** (`N42-19`, `N42-20`). |
 | **Bộ sinh dữ liệu và đo tải** | `QA Benchmark & Load Generator` | QA Lead | Replay fixture có seed và phiên bản. Ghi số gửi, nhận, lưu, độ trễ và tài nguyên. | KB-01–08 | N42-11/N42-54 bàn giao fixture. N42-57 ghi kết quả checkpoint và W13. |
 | **Hạ tầng Tự động hóa CI/CD & Quản trị** | `DevOps Pipeline & Governance` | **Phạm Minh Nhựt (PM/Lead)** | Thiết lập đường ống CI/CD GitHub Actions: tự động quét mã độc và rò rỉ secret bằng `check_sensitive.py`, chạy linter `flake8` và kiểm thử tự động `pytest`. Vận hành bảng Jira Scrum, đồng bộ 5 luồng Automation 2 chiều giữa Git và Jira. | GitHub Actions CI<br>Jira Cloud Automation<br>Branch Protection: `main` | Đã hoàn tất kết nối Jira-Git, cấu hình bảo vệ nhánh `main` và 5 luồng tự động. |
@@ -180,7 +179,7 @@ sequenceDiagram
     participant Queue as Hàng đợi Bộ nhớ (Bounded Queue)
     participant Engine as Động cơ Tương quan (Sliding Window & FSM)
     participant DB as CSDL Chuỗi Thời gian (TimescaleDB)
-    participant WS as Kênh WebSocket Hub
+    participant WS as SSE endpoint (đọc outbox)
     actor NOC as Màn hình Giám sát NOC (React Dashboard)
 
     Note over Dev,Ingest: BƯỚC 1: TIẾP NHẬN DÒNG DỮ LIỆU
@@ -206,11 +205,12 @@ sequenceDiagram
         Engine->>Engine: Tạo bản ghi Sự cố mới (Incident - Mức MAJOR/CRITICAL)
         Engine->>Engine: Gom tập hợp các Event ID làm bằng chứng (Evidence Links)
         Engine->>DB: Ghi đồng thời AlertEvent và Incident vào Hypertable
-        Engine->>WS: Bắn thông báo sự cố mới qua kênh WebSocket
-        WS-->>NOC: Sự cố mới xuất hiện nhấp nháy đỏ trên giao diện NOC tức thì!
+        DB-->>WS: Alert outbox snapshot đã commit
+        WS-->>NOC: Gửi alert snapshot qua SSE
     else Chưa đủ ngưỡng kích hoạt
         Engine->>DB: Ghi AlertEvent đơn lẻ vào bảng sự kiện lưu trữ
-        Engine->>WS: Cập nhật biến động số đếm sự kiện thời gian thực
+        DB-->>WS: Event outbox locator đã commit
+        WS-->>NOC: Gửi EventView qua SSE
     end
 
     Note over DB,NOC: BƯỚC 4: TRA CỨU & KHAI THÁC LỊCH SỬ
@@ -270,7 +270,7 @@ flowchart LR
         end
 
         APP_SRV <-->|Mạng nội bộ Docker bridge| TS_ENGINE
-        STATIC_SRV <-->|Proxy API & WebSocket| APP_SRV
+        STATIC_SRV <-->|Proxy REST API & SSE stream| APP_SRV
     end
 
     subgraph CLIENTS["MÔI TRƯỜNG TRUY CẬP"]

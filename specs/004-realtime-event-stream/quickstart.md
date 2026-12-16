@@ -1,6 +1,6 @@
 # Quickstart SSE 004 trên lab
 
-**Trạng thái**: prototype; chưa nghiệm thu tải lớn.
+**Trạng thái**: prototype SSE cho event và alert; chưa nghiệm thu tải lớn hoặc tích hợp FE chính.
 
 ## Khởi động
 
@@ -13,19 +13,22 @@ Chạy `docker compose -p n42-pipeline-verify --env-file scratch/ingestion-norma
 - SSE: `GET /api/v1/events/stream?from=<UTC>`; `to`, `hostname`, `vendor`, `severity` tùy chọn.
 - Catch-up: `GET /api/v1/events?from=<UTC>&after=<stream-cursor>`; đọc tiếp bằng `next_after`.
 - Lịch sử: `GET /api/v1/events?from=<UTC>&to=<UTC>&cursor=<legacy-cursor>` giữ nguyên.
+- Alert SSE: `GET /api/v1/alerts/stream`; catch-up: `GET /api/v1/alerts/changes?after=<cursor>`.
 
-SSE trả `ready` với cursor, sau đó `events` chứa EventView. Gửi `Last-Event-ID` hoặc query `after` để nối lại. Kết nối mới mặc định nhận event phát sinh sau `ready`; snapshot lấy từ REST.
+SSE trả `ready` với cursor, sau đó `events` chứa EventView; alert stream dùng frame `alerts` với snapshot alert và `state_version`. Gửi `Last-Event-ID` hoặc query `after` để nối lại. Kết nối mới không có cursor bắt đầu ở watermark hiện tại; client dùng REST snapshot/catch-up để đồng bộ ban đầu.
 
 ## Bằng chứng 15/12/2026
 
 - UDP giả lập tạo event `partial` đã commit và outbox sequence 1.
 - REST catch-up từ cursor 0 trả event đó và `next_after` sequence 1.
 - SSE qua backend và UI proxy phát cùng EventView từ `Last-Event-ID` cursor 0.
-- 16 kiểm thử API/normalization pass; `node --check` pass.
+- Test API hiện có kiểm tra cursor sai/hết hạn, catch-up và frame cơ bản; bằng chứng ngày 15/12 ghi 16 kiểm thử API/normalization pass và `node --check` pass.
 
 ## Giới hạn
 
 - SSE poll outbox mỗi giây trên mỗi connection; chưa đo p95 commit-to-FE với burst vài nghìn syslog.
-- Chưa có retention/410 `CURSOR_EXPIRED`; outbox tăng theo số event.
-- Tối đa 20 stream đồng thời/process, batch 100 item, frame mục tiêu 64 KiB; chưa đo nhiều client.
+- Event/alert outbox retention mặc định 168 giờ (giá trị cấu hình tối thiểu 24 giờ), tác vụ dọn chạy mỗi giờ; cursor quá cũ trả HTTP 410 hoặc stream đang mở phát reset `CURSOR_EXPIRED`.
+- Tối đa 20 stream đồng thời/process, tối đa 100 item mỗi lần đọc, frame tối đa 64 KiB; chưa đo nhiều client.
+- Chưa có `EventStreamHub`, bounded queue per-client, reset cho slow subscriber hoặc metrics tải stream; polling DB tăng tuyến tính theo số stream.
+- Reconnect dùng `Last-Event-ID`/`after`; cần xác nhận luồng FE test với snapshot/catch-up, retention reset và filter đổi trước khi coi hoàn chỉnh.
 - Xác thực FE ngoài lab chưa chốt. Lab HTTP bind loopback; FE GitHub chưa tích hợp.
