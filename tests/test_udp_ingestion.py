@@ -816,7 +816,7 @@ class TestUDPIngestion:
 
         import app.receiver.server as server_mod
 
-        # Hủy cưỡng bức ngay khi thread selector đang mở endpoint
+        # Hủy cưỡng bức ngay khi thread selector đang mở endpoint (bật nhánh selector thread trên mọi OS)
         started_gate = threading.Event()
         release_gate = threading.Event()
         orig_create_ep = asyncio.SelectorEventLoop.create_datagram_endpoint
@@ -826,6 +826,7 @@ class TestUDPIngestion:
             await asyncio.to_thread(release_gate.wait, 1.0)
             return await orig_create_ep(loop_self, *args, **kwargs)
 
+        monkeypatch.setattr(server_mod, "_is_proactor_loop", lambda _loop: True)
         monkeypatch.setattr(asyncio.SelectorEventLoop, "create_datagram_endpoint", _gated_endpoint)
         server_cancel = SyslogReceiverServer(host="127.0.0.1", port=0)
         cancel_task = asyncio.create_task(server_cancel.start())
