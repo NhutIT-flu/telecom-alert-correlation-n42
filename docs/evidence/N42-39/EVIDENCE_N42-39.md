@@ -78,10 +78,166 @@ Execution Time: 2.278 ms
 
 ---
 
-## 4. Phép đo độ trễ end-to-end (`StatisticsReadStore.get_event_statistics`, n=20 lần)
+## 4. Phép đo độ trễ (n=20 lần)
 
+### 4.1. Độ trễ HTTP end-to-end (`GET /api/v1/statistics/events` qua FastAPI `TestClient` → `StatisticsReadStore` → `n42-db`)
+| Kịch bản | Min | p50 | p95 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| `http_1h_5m_all` (450 events, 12 buckets) | 15.84 ms | 16.82 ms | 19.14 ms | 21.22 ms |
+| `http_24h_1h_hostname` (2.000 events, 24 buckets) | 17.30 ms | 18.65 ms | 19.21 ms | 19.32 ms |
+
+### 4.2. Độ trễ tầng repository (`StatisticsReadStore.get_event_statistics`)
 | Kịch bản | Min | p50 | p95 | Max |
 | --- | ---: | ---: | ---: | ---: |
 | `1h_5m_all` (450 events, 12 buckets) | 11.62 ms | 12.89 ms | 14.96 ms | 16.09 ms |
 | `24h_1h_hostname` (2.000 events, 24 buckets) | 13.46 ms | 14.02 ms | 14.74 ms | 15.89 ms |
+
+---
+
+## 5. Mẫu Request / Response thực tế phục vụ FE & QA
+
+### 5.1. `200 OK` — Có dữ liệu + bộ lọc `hostname`
+Request:
+```http
+GET /api/v1/statistics/events?from=2026-12-16T08:00:00Z&to=2026-12-16T08:15:00Z&bucket=5m&hostname=r-core-01
+```
+Response:
+```json
+{
+  "from": "2026-12-16T08:00:00Z",
+  "to": "2026-12-16T08:15:00Z",
+  "bucket": "5m",
+  "points": [
+    {
+      "timestamp": "2026-12-16T08:00:00Z",
+      "counts": {
+        "CRITICAL": 1,
+        "MAJOR": 3,
+        "WARNING": 1,
+        "INFO": 1,
+        "DEBUG": 0,
+        "UNKNOWN": 2
+      },
+      "total": 8
+    },
+    {
+      "timestamp": "2026-12-16T08:05:00Z",
+      "counts": {
+        "CRITICAL": 2,
+        "MAJOR": 1,
+        "WARNING": 0,
+        "INFO": 1,
+        "DEBUG": 1,
+        "UNKNOWN": 2
+      },
+      "total": 7
+    },
+    {
+      "timestamp": "2026-12-16T08:10:00Z",
+      "counts": {
+        "CRITICAL": 1,
+        "MAJOR": 2,
+        "WARNING": 0,
+        "INFO": 2,
+        "DEBUG": 1,
+        "UNKNOWN": 2
+      },
+      "total": 8
+    }
+  ],
+  "summary": {
+    "CRITICAL": 4,
+    "MAJOR": 6,
+    "WARNING": 1,
+    "INFO": 4,
+    "DEBUG": 2,
+    "UNKNOWN": 6,
+    "total": 23
+  }
+}
+```
+
+### 5.2. `200 OK` — Khoảng thời gian rỗng (không có sự kiện)
+Request:
+```http
+GET /api/v1/statistics/events?from=2026-12-10T00:00:00Z&to=2026-12-10T00:10:00Z&bucket=5m
+```
+Response:
+```json
+{
+  "from": "2026-12-10T00:00:00Z",
+  "to": "2026-12-10T00:10:00Z",
+  "bucket": "5m",
+  "points": [
+    {
+      "timestamp": "2026-12-10T00:00:00Z",
+      "counts": {
+        "CRITICAL": 0,
+        "MAJOR": 0,
+        "WARNING": 0,
+        "INFO": 0,
+        "DEBUG": 0,
+        "UNKNOWN": 0
+      },
+      "total": 0
+    },
+    {
+      "timestamp": "2026-12-10T00:05:00Z",
+      "counts": {
+        "CRITICAL": 0,
+        "MAJOR": 0,
+        "WARNING": 0,
+        "INFO": 0,
+        "DEBUG": 0,
+        "UNKNOWN": 0
+      },
+      "total": 0
+    }
+  ],
+  "summary": {
+    "CRITICAL": 0,
+    "MAJOR": 0,
+    "WARNING": 0,
+    "INFO": 0,
+    "DEBUG": 0,
+    "UNKNOWN": 0,
+    "total": 0
+  }
+}
+```
+
+### 5.3. `422 Unprocessable Entity` — Sai tham số đầu vào (`from >= to`)
+Request:
+```http
+GET /api/v1/statistics/events?from=2026-12-16T09:00:00Z&to=2026-12-16T08:00:00Z&bucket=5m
+```
+Response:
+```json
+{
+  "detail": [
+    {
+      "loc": [],
+      "msg": "Value error, 'from' must be strictly less than 'to'",
+      "type": "value_error"
+    }
+  ]
+}
+```
+
+### 5.4. `503 Service Unavailable` — DB không khả dụng / thiếu DSN
+Response:
+```json
+{
+  "detail": {
+    "code": "EVENT_STORE_UNAVAILABLE",
+    "message": "Event store is unavailable"
+  }
+}
+```
+
+---
+
+## 6. Ghi chú về `test_statistics_postgres.py` trên CI & Regression `datetime.max`
+- `tests/test_statistics_postgres.py` dùng `N42_TEST_DB_DSN` theo đúng quy ước của các bài test `*_postgres.py` khác trong repo. Job `Unit tests & coverage` trên GitHub CI không bật service PostgreSQL nên tự động skip (giữ nguyên `.github/workflows/ci.yml` thuộc phạm vi QA); khi chạy trong môi trường có TimescaleDB (`n42-db`), bài test đạt `1 passed`.
+- Đã sửa lỗi `OverflowError` trong `build_statistics_response` bằng cách tính `bucket_count` và cộng offset từ `from_utc` thay vì `cursor += step`, kèm 2 regression test sát `datetime.max` (`9999-12-31T23:55:00Z`..`9999-12-31T23:59:59.999999Z`).
 

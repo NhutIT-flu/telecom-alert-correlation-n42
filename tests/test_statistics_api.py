@@ -364,3 +364,53 @@ def test_statistics_sql_builder_uses_live_scope_and_filters() -> None:
     assert "WHERE sev = %s" in sql
     assert params[0] == 900
     assert params[4:] == ("r-core-01", "cisco", "link", "CRITICAL")
+
+
+def test_statistics_near_datetime_max_does_not_overflow() -> None:
+    """Khoảng thời gian hợp lệ sát datetime.max không được phát sinh OverflowError khi tạo bucket."""
+    from_ts = datetime(9999, 12, 31, 23, 55, 0, tzinfo=timezone.utc)
+    to_ts = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    rows = [
+        _make_event_row(event_time=from_ts + timedelta(seconds=30), severity=2),
+    ]
+    client = _client_with_rows(rows)
+
+    resp = client.get(
+        "/api/v1/statistics/events",
+        params={
+            "from": from_ts.isoformat(),
+            "to": to_ts.isoformat(),
+            "bucket": "5m",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["points"]) == 1
+    assert data["points"][0]["timestamp"] == "9999-12-31T23:55:00Z"
+    assert data["points"][0]["total"] == 1
+    assert data["summary"]["total"] == 1
+    assert data["summary"]["CRITICAL"] == 1
+
+
+def test_statistics_near_datetime_max_multiple_buckets_does_not_overflow() -> None:
+    """Nhiều bucket sát giới hạn datetime.max (bucket=1m) vẫn tạo đủ bucket mà không tràn."""
+    from_ts = datetime(9999, 12, 31, 23, 57, 0, tzinfo=timezone.utc)
+    to_ts = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    client = _client_with_rows([])
+
+    resp = client.get(
+        "/api/v1/statistics/events",
+        params={
+            "from": from_ts.isoformat(),
+            "to": to_ts.isoformat(),
+            "bucket": "1m",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert [pt["timestamp"] for pt in data["points"]] == [
+        "9999-12-31T23:57:00Z",
+        "9999-12-31T23:58:00Z",
+        "9999-12-31T23:59:00Z",
+    ]
+    assert data["summary"]["total"] == 0

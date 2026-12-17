@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Any, Optional, Protocol
 
 import psycopg2
@@ -70,16 +71,17 @@ def build_statistics_response(
     bucket_counts: Mapping[datetime, Mapping[str, int]],
 ) -> AlertStatisticsResponse:
     """Điền đầy đủ các bucket trong [from, to) và tổng hợp summary."""
-    step = timedelta(seconds=BUCKET_SECONDS[query.bucket])
+    step_seconds = BUCKET_SECONDS[query.bucket]
     from_utc = query.from_time.astimezone(timezone.utc)
     to_utc = query.to_time.astimezone(timezone.utc)
+    bucket_count = math.ceil((to_utc - from_utc).total_seconds() / step_seconds)
 
     points: list[AlertStatisticsPoint] = []
     summary_totals: dict[str, int] = {sev: 0 for sev in SEVERITY_ORDER}
     grand_total = 0
 
-    cursor = from_utc
-    while cursor < to_utc:
+    for idx in range(bucket_count):
+        cursor = from_utc + timedelta(seconds=idx * step_seconds)
         raw_counts = bucket_counts.get(cursor, {})
         counts_dict = {sev: int(raw_counts.get(sev, 0)) for sev in SEVERITY_ORDER}
         bucket_total = sum(counts_dict.values())
@@ -94,7 +96,6 @@ def build_statistics_response(
         for sev in SEVERITY_ORDER:
             summary_totals[sev] += counts_dict[sev]
         grand_total += bucket_total
-        cursor += step
 
     return AlertStatisticsResponse(
         from_time=from_utc,
