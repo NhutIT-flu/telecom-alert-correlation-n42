@@ -82,7 +82,7 @@ class InMemoryEventReadStore:
                 continue
             eff = row["event_time"] if row["event_time"] is not None else row["received_at"]
             rec = row["received_at"]
-            if not (query.from_time <= eff <= query.to_time):
+            if not (query.from_time <= eff < query.to_time):
                 continue
             if query.hostname is not None and row["hostname"] != query.hostname:
                 continue
@@ -479,7 +479,7 @@ def test_event_read_store_sql_and_psycopg2_error(monkeypatch: pytest.MonkeyPatch
     sql, params = captured[0]
     assert "e.correlation_scope = 'live'" in sql
     assert "e.effective_ts >= %s" in sql
-    assert "e.effective_ts <= %s" in sql
+    assert "e.effective_ts < %s" in sql
     assert "ORDER BY e.effective_ts DESC, e.received_at DESC, e.id DESC" in sql
     assert "raw_payload" not in sql
     assert params[-1] == 11
