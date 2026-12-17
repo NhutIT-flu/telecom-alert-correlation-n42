@@ -25,6 +25,10 @@ Chủ task BE2 xác nhận trong phiên làm việc rằng phần đổi tên b�
 
 Theo yêu cầu người phụ trách task, thiết kế đích được chốt theo `specs/external-interfaces/storage.md`: TimescaleDB, UUID, hypertable `events` phân vùng `received_at`, FK locator tổ hợp, raw-first, evidence correction có lý do, FK xóa RESTRICT và chưa bật retention tự động. Đây là quyết định mới thay thế baseline vật lý N42-16 cho triển khai tiếp theo; chưa suy ra đã áp DB dùng chung hoặc đã được BE2/TL phê duyệt độc lập. Chi tiết schema hiện hành và kiểm chứng ở [N42_STORAGE_V2.md](N42_STORAGE_V2.md).
 
+### Đồng bộ tên model `Event` theo bảng DB `events` ngày 16/12/2026
+
+Theo xác nhận phê duyệt của Technical Lead ngày 16/12/2026 (tổng hợp đồng bộ giữa N42-23 / PR #53 và N42-67 / PR #54), model cơ sở `AlertEvent` được đổi tên chuẩn thành `Event` (`app/models/event.py`) để thống nhất với tên bảng DB `events`. Quyết định này thay thế phần ghi chú ngày 30/11/2026 trước đó vốn tạm giữ tên `AlertEvent` (lưu ý: biên bản họp 02/12 và 04/12 không chứa nội dung phê duyệt đổi tên model; hợp đồng Confluence phiên bản 23 cần cập nhật đồng bộ theo quyết định này). Các lớp con chuyên biệt theo hãng (`CiscoAlertEvent(Event)`, `JuniperAlertEvent(Event)`) và tên phương thức `to_alert_event()` / `EventView.from_alert_event()` giữ nguyên. Trong giai đoạn chuyển tiếp, `app/models/alert_event.py` được giữ làm shim deprecated với alias `AlertEvent = Event` (`AlertEvent is Event`) và chỉ xóa sau khi toàn repo cập nhật xong và có thông báo cho các module liên quan.
+
 | # | Ngày | Hoàn cảnh | Các phương án xét | Quyết định | Người quyết |
 |---|------|-----------|-------------------|-----------|-------------|
 |   |      |           |                   |           |             |

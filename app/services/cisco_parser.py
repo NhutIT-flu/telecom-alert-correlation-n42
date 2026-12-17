@@ -14,7 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Optional
 
-from app.models.alert_event import (
+from app.models.event import (
     CiscoAlertEvent,
     NormalizedSeverityType,
     PortStateType,
@@ -700,7 +700,7 @@ def parse_cisco_syslog(
     received_at: Optional[datetime] = None,
     source_timezone: Optional[tzinfo] = None,
 ) -> CiscoAlertEvent:
-    """Giải mã và chuẩn hóa bản tin Syslog Cisco IOS XR, IOS và Nexus thành AlertEvent.
+    """Giải mã và chuẩn hóa bản tin Syslog Cisco IOS XR, IOS và Nexus thành Event.
 
     Tham số:
         raw: Chuỗi bản tin syslog thô.
@@ -780,7 +780,7 @@ def parse_cisco_syslog(
 
 
 class CiscoNormalizer:
-    """Adapter chuẩn hóa theo giao diện RawEvent -> AlertEvent (tương thích INTERFACES.md)."""
+    """Adapter chuẩn hóa theo giao diện RawEvent -> Event (tương thích INTERFACES.md)."""
 
     vendor: str = "cisco"
 

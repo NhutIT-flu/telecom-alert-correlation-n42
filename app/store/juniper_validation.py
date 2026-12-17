@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
-from app.models.alert_event import JuniperAlertEvent
+from app.models.event import JuniperAlertEvent
 from app.schemas.event_contract import SEVERITY_LABELS
 from app.services.juniper_parser import parse_juniper_syslog
 from app.store.cisco_xr_validation import (

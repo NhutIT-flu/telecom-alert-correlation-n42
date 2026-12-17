@@ -2,8 +2,9 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 import os
-from typing import Literal, Optional, cast
+from typing import Literal, Optional, Tuple, cast
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -22,8 +23,22 @@ from app.security.local_auth import is_http_loopback_origin
 from app.pipeline.device_cache import DeviceRegistryCache
 from app.store.device_registry import DeviceRegistryStore
 from app.api.health import router as health_router
+from app.api.ingest import ingest_metrics, ingest_queue, router as ingest_router
+from app.api.rate_limiter import (
+    DEFAULT_RATE_LIMIT_ENABLED,
+    DEFAULT_RATE_LIMIT_MAX_KEYS,
+    DEFAULT_RATE_LIMIT_PER_ROUTE,
+    DEFAULT_RATE_LIMIT_REQUESTS,
+    DEFAULT_RATE_LIMIT_TRUSTED_PROXIES,
+    DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
+    DEFAULT_RATE_LIMIT_TRUST_PROXY,
+    DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
+    MIN_RATE_LIMIT_WINDOW_SECONDS,
+    InMemoryRateLimiter,
+    RateLimitConfig,
+    RateLimitHeaderMiddleware,
+)
 from app.api.rules import router as rules_router, rule_read_lifespan
-from app.api.ingest import ingest_queue, router as ingest_router
 from app.api.validation import request_validation_handler
 from app.api.pipeline_health import router as pipeline_health_router
 from app.api.ingest_limits import IngestBodyLimit
@@ -94,6 +109,19 @@ def _parse_int_env(
     return value
 
 
+def _parse_bool_env(name: str, default: bool) -> bool:
+    """Đọc cấu hình boolean từ biến môi trường và từ chối giá trị không hợp lệ."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    normalized = raw.strip().lower()
+    if normalized in ("true", "1", "yes"):
+        return True
+    if normalized in ("false", "0", "no"):
+        return False
+    raise ValueError(f"{name} không hợp lệ: '{raw}'")
+
+
 def _parse_float_env(name: str, default: float, *, min_value: float, allow_equal: bool = True) -> float:
     """Đọc cấu hình số thực từ biến môi trường và kiểm tra miền hợp lệ."""
     raw = os.getenv(name)
@@ -103,11 +131,47 @@ def _parse_float_env(name: str, default: float, *, min_value: float, allow_equal
         value = float(raw)
     except ValueError as err:
         raise ValueError(f"{name} không hợp lệ: '{raw}'") from err
+    if not math.isfinite(value):
+        raise ValueError(f"{name} phải là số hữu hạn, nhận được: {value}")
     if allow_equal and value < min_value:
         raise ValueError(f"{name} phải >= {min_value}, nhận được: {value}")
     if not allow_equal and value <= min_value:
         raise ValueError(f"{name} phải > {min_value}, nhận được: {value}")
     return value
+
+
+def _parse_csv_env(name: str, default: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Đọc danh sách chuỗi phân tách dấu phẩy từ biến môi trường, từ chối phần tử rỗng."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    parts = [part.strip() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise ValueError(f"{name} chứa mục rỗng không hợp lệ: '{raw}'")
+    return tuple(parts)
+
+
+def build_rate_limit_config_from_env() -> RateLimitConfig:
+    """Đọc chính sách giới hạn tốc độ tiếp nhận API từ biến môi trường N42_RATE_LIMIT_*."""
+    return RateLimitConfig(
+        enabled=_parse_bool_env("N42_RATE_LIMIT_ENABLED", DEFAULT_RATE_LIMIT_ENABLED),
+        max_requests=_parse_int_env("N42_RATE_LIMIT_REQUESTS", DEFAULT_RATE_LIMIT_REQUESTS, min_value=1),
+        window_seconds=_parse_float_env(
+            "N42_RATE_LIMIT_WINDOW_SECONDS",
+            DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
+            min_value=MIN_RATE_LIMIT_WINDOW_SECONDS,
+            allow_equal=True,
+        ),
+        max_keys=_parse_int_env("N42_RATE_LIMIT_MAX_KEYS", DEFAULT_RATE_LIMIT_MAX_KEYS, min_value=1),
+        per_route=_parse_bool_env("N42_RATE_LIMIT_PER_ROUTE", DEFAULT_RATE_LIMIT_PER_ROUTE),
+        trust_proxy_headers=_parse_bool_env("N42_RATE_LIMIT_TRUST_PROXY", DEFAULT_RATE_LIMIT_TRUST_PROXY),
+        trusted_proxy_hops=_parse_int_env(
+            "N42_RATE_LIMIT_TRUSTED_PROXY_HOPS",
+            DEFAULT_RATE_LIMIT_TRUSTED_PROXY_HOPS,
+            min_value=1,
+        ),
+        trusted_proxies=_parse_csv_env("N42_RATE_LIMIT_TRUSTED_PROXIES", DEFAULT_RATE_LIMIT_TRUSTED_PROXIES),
+    )
 
 
 def _configure_app_logging() -> None:
@@ -384,6 +448,9 @@ def create_app(
     if os.getenv("N42_ENABLE_DEVICE_REGISTRY_API", "true").lower() not in ("false", "0", "no"):
         application.include_router(devices_router, prefix="/api")
     application.include_router(pipeline_health_router, prefix="/api")
+    application.state.ingest_rate_limiter = InMemoryRateLimiter(build_rate_limit_config_from_env())
+    application.state.ingest_metrics = ingest_metrics
+    application.add_middleware(RateLimitHeaderMiddleware)
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
     if os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes"):

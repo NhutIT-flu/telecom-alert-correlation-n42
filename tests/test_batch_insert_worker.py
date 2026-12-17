@@ -499,7 +499,7 @@ def test_correlation_contract_fields_and_project_pending_event() -> None:
 
 
 def test_received_fallback_timestamp_maps_to_unknown_time_status() -> None:
-    from app.models.alert_event import CiscoAlertEvent
+    from app.models.event import CiscoAlertEvent
     from app.store.batch_writer import TimescaleBatchEventStore
 
     now_utc = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)

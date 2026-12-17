@@ -26,7 +26,7 @@ Các sơ đồ ban đầu là thiết kế định hướng. Transport đã tri�
    Toàn bộ luồng thu nạp sử dụng cơ chế xử lý phi phong bế (Non-blocking I/O) trên nền tảng `asyncio`. Thiết lập giới hạn kích thước hàng đợi trong bộ nhớ (Bounded Queue: 4MB socket buffer, 10.000 events queue) để chống tràn bộ nhớ (Out-Of-Memory - OOM) và kiểm soát áp lực ngược (Backpressure) khi xảy ra bão cảnh báo viễn thông.
 
 3. **Phân rã Độc lập & Tính Định chuẩn (Loose Coupling & Determinism):**  
-   Các phân hệ Thu thập (M1), Chuẩn hóa (M2), Tương quan (M5/M6), Lưu trữ (M4) và Hiển thị (M7) hoạt động độc lập qua các hợp đồng giao tiếp chuẩn hóa (`AlertEvent`, `Incident`, `Pydantic Schema`). Động cơ tương quan cho ra kết quả nhất quán trên cùng một kịch bản phát tải.
+   Các phân hệ Thu thập (M1), Chuẩn hóa (M2), Tương quan (M5/M6), Lưu trữ (M4) và Hiển thị (M7) hoạt động độc lập qua các hợp đồng giao tiếp chuẩn hóa (`Event`, `Incident`, `Pydantic Schema`). Động cơ tương quan cho ra kết quả nhất quán trên cùng một kịch bản phát tải.
 
 4. **Cách ly Môi trường Thử nghiệm An toàn (Isolated Lab Environment):**  
    Hệ thống vận hành độc lập trên môi trường máy chủ Lab; chỉ sử dụng dải địa chỉ mạng nội bộ mô phỏng RFC 1918 (`10.10.0.0/16`) và RFC 5737 (`203.0.113.0/24`). Tuyệt đối không can thiệp, gửi lệnh cấu hình hay tác động ngược lại thiết bị mạng viễn thông thật của VNPT NET.
@@ -150,7 +150,7 @@ Bảng đối chiếu toàn diện trách nhiệm kỹ thuật, kỹ sư phụ t
 | **Phân hệ Thu nhận Syslog UDP** | `UDP Datagram Receiver` | **Phạm Hoàng Long (BE1)** | Mở Socket lắng nghe cổng UDP `5514`. Tiếp nhận các gói tin datagram thô từ router/switch. Nới rộng bộ đệm nhận `SO_RCVBUF = 4MB` để triệt tiêu tỷ lệ rớt gói khi bão lưu lượng. Đóng gói phong bì `RawEnvelope` kèm timestamp vi giây. | `asyncio.DatagramProtocol`<br>Port: `5514`<br>Struct: `RawEnvelope` | Đang hoàn thiện trong **Sprint 1** (`N42-13`, `N42-32`). Baseline W1 đã sẵn sàng khung. |
 | **Cổng tiếp nhận REST** | `FastAPI REST Ingest Adapter` | BE1 | Kiểm schema, chuyển bản tin thô vào queue RAM. N42-14 yêu cầu `201` khi enqueue thành công, `503` khi queue đầy và `422` khi body sai. | `POST /api/v1/events/ingest` · `raw_message` | ACK sau commit theo N42-62. |
 | **Bộ Tiếp nhận Tệp Nhật ký** | `Batch File Log Adapter` | **Phạm Hoàng Long (BE1)** | Đọc tệp tin nhật ký dung lượng lớn từ ổ đĩa theo cơ chế phát dòng (streaming line-by-line). Giữ nguyên số dòng để đối soát lỗi. Báo cáo tổng số dòng nạp thành công và danh sách dòng lỗi dị dạng mà không làm sập luồng nạp. | CLI Command:<br>`python -m app.importer`<br>Hỗ trợ format `.log`, `.txt` | Lên kế hoạch triển khai tại **Sprint 2** (`N42-22`). |
-| **Động cơ Phân tích Cú pháp Đa Hãng** | `Multi-Vendor Parser Engine` | **Phạm Tấn Thành (BE2)** | Bóc tách tự động các mẫu bản tin khác biệt: Cisco IOS (`LINK-3-UPDOWN`), Cisco Nexus (`%IP-4-DUPADDR`), Huawei NE40E (`POWER_SUPPLY_FAILED`), Juniper (`BGP_PEER_DOWN`), Fortinet (`action=deny`). Ánh xạ mức độ nghiêm trọng về 5 thang chuẩn: `CRITICAL`, `MAJOR`, `WARNING`, `INFO`, `DEBUG`. Chống tấn công ReDoS. | Class: `BaseNormalizer`<br>Entity: `AlertEvent`<br>Mapping: `RFC 3164 / 5424` | Đang triển khai trong **Sprint 1 & Sprint 2** (`N42-15`, `N42-23..25`). |
+| **Động cơ Phân tích Cú pháp Đa Hãng** | `Multi-Vendor Parser Engine` | **Phạm Tấn Thành (BE2)** | Bóc tách tự động các mẫu bản tin khác biệt: Cisco IOS (`LINK-3-UPDOWN`), Cisco Nexus (`%IP-4-DUPADDR`), Huawei NE40E (`POWER_SUPPLY_FAILED`), Juniper (`BGP_PEER_DOWN`), Fortinet (`action=deny`). Ánh xạ mức độ nghiêm trọng về 5 thang chuẩn: `CRITICAL`, `MAJOR`, `WARNING`, `INFO`, `DEBUG`. Chống tấn công ReDoS. | Class: `BaseNormalizer`<br>Entity: `Event`<br>Mapping: `RFC 3164 / 5424` | Đang triển khai trong **Sprint 1 & Sprint 2** (`N42-15`, `N42-23..25`). |
 | **Lưu thô khi parse lỗi** | `RAW Fallback` | BE2 | Giữ raw và kết quả parse theo schema đã duyệt. Kiểm thiếu PRI và dữ liệu không đọc được. | FR-05 · TC-PAR-010–011 | N42-15 phụ trách parser, N42-30/31 phụ trách lưu. |
 | **Hàng đợi Có giới hạn Bộ nhớ** | `Bounded In-Memory Queue` | **Phạm Tấn Thành (BE2)** | Vùng đệm trung chuyển giữa tầng Thu thập và tầng Phân tích cú pháp/Tương quan. Giới hạn dung lượng tối đa 10.000 bản tin. Kích hoạt cơ chế áp lực ngược (Backpressure) và bộ đếm cảnh báo drop khi dung lượng vượt quá 85%. | Struct: `asyncio.Queue(maxsize=10000)`<br>Queue Depth Metrics | Triển khai trong **Sprint 2** (`N42-28`). |
 | **Động cơ Tương quan Sự cố** | `Correlation & Rule Engine` | **Nguyễn Duy Minh (BE3)** | Áp dụng thuật toán cửa sổ trượt thời gian thực (Sliding Window deque) để phát hiện mối liên hệ giữa các cảnh báo riêng lẻ: Gom ít nhất 5 lần đổi trạng thái UP/DOWN trong 60 giây trên cùng cổng mạng thành 1 sự cố gốc (Link Flap). Giảm thiểu tối thiểu 70% số lượng cảnh báo hiển thị trên màn hình NOC. | Module: `correlation_engine`<br>Khóa gom: `(device, interface)`<br>Cửa sổ: `window_seconds` | Đang khởi động trong **Sprint 1 & Sprint 3** (`N42-17`, `N42-44`). |
@@ -188,29 +188,34 @@ sequenceDiagram
 
     Note over Ingest,Parser: BƯỚC 2: PHÂN TÍCH CÚ PHÁP & CHUẨN HÓA
     Ingest->>Parser: Chuyển chuỗi byte thô sang bộ phân tích cú pháp
-    alt Bản tin khớp cú pháp chuẩn (Cisco/Huawei/Juniper/Fortinet)
+    alt Bản tin khớp cú pháp chuẩn (Cisco IOS XR)
         Parser->>Parser: Trích xuất device_name, interface, severity, event_type
-        Parser-->>Queue: Đóng gói thực thể AlertEvent chuẩn hóa
+        Parser-->>Queue: Đóng gói thực thể Event chuẩn hóa
     else Bản tin lạ hoặc bị lỗi định dạng
         Parser->>Parser: Gán cờ format_status = RAW_FALLBACK, vendor = UNKNOWN
-        Parser-->>Queue: Đóng gói AlertEvent bảo toàn 100% raw_message
+        Parser-->>Queue: Đóng gói Event bảo toàn 100% raw_message
     end
 
-    Note over Queue,Engine: BƯỚC 3: XỬ LÝ HÀNG ĐỢI & SO KHỚP TƯƠNG QUAN
-    Queue->>Engine: Đẩy AlertEvent vào động cơ so khớp luật
-    Engine->>Engine: Đưa sự kiện vào cửa sổ trượt theo Grouping Key (device, interface)
-    Engine->>Engine: Kiểm tra điều kiện luật (Ví dụ: Link Flap >= 5 lần trong 60s)
-    
-    alt Đạt ngưỡng kích hoạt sự cố (Threshold Reached)
-        Engine->>Engine: Tạo bản ghi Sự cố mới (Incident - Mức MAJOR/CRITICAL)
-        Engine->>Engine: Gom tập hợp các Event ID làm bằng chứng (Evidence Links)
-        Engine->>DB: Ghi đồng thời AlertEvent và Incident vào Hypertable
-        DB-->>WS: Alert outbox snapshot đã commit
-        WS-->>NOC: Gửi alert snapshot qua SSE
-    else Chưa đủ ngưỡng kích hoạt
-        Engine->>DB: Ghi AlertEvent đơn lẻ vào bảng sự kiện lưu trữ
+    Note over Queue,Engine: BƯỚC 3: LƯU TRỮ VÀ XỬ LÝ TƯƠNG QUAN
+    Queue->>DB: Ghi Event chuẩn hóa vào Storage v2
+
+    opt Event Stream được bật
         DB-->>WS: Event outbox locator đã commit
         WS-->>NOC: Gửi EventView qua SSE
+    end
+
+    DB-->>Engine: Đọc Event đã commit theo scope và locator
+    Engine->>Engine: Phân nhóm theo thiết bị và interface
+    Engine->>Engine: Kiểm tra điều kiện và cửa sổ thời gian của luật
+
+    alt Đạt ngưỡng kích hoạt
+        Engine->>DB: Tạo hoặc cập nhật Alert và liên kết bằng chứng
+        opt Alert Stream được bật
+            DB-->>WS: Alert outbox snapshot đã commit
+            WS-->>NOC: Gửi Alert snapshot qua SSE
+        end
+    else Chưa đủ ngưỡng kích hoạt
+        Engine->>Engine: Tiếp tục theo dõi cửa sổ thời gian
     end
 
     Note over DB,NOC: BƯỚC 4: TRA CỨU & KHAI THÁC LỊCH SỬ

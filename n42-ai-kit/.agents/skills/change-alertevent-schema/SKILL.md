@@ -1,9 +1,9 @@
 ---
 name: change-alertevent-schema
-description: Quy trình thay đổi lược đồ AlertEvent, DDL TimescaleDB hoặc hợp đồng trong docs/INTERFACES.md của dự án N4.2. Hãy dùng skill này khi ai đó muốn thêm, đổi tên, xóa hoặc đổi kiểu một trường của AlertEvent, đổi cột trong alert_events, hoặc đổi tham số API /api/events, kể cả khi họ gọi đó là "chỉnh nhỏ".
+description: Quy trình thay đổi lược đồ Event, DDL TimescaleDB hoặc hợp đồng trong docs/INTERFACES.md của dự án N4.2. Hãy dùng skill này khi ai đó muốn thêm, đổi tên, xóa hoặc đổi kiểu một trường của Event, đổi cột trong events, hoặc đổi tham số API /api/events, kể cả khi họ gọi đó là "chỉnh nhỏ".
 ---
 
-# Thay đổi schema `AlertEvent`
+# Thay đổi schema `Event`
 
 Schema ảnh hưởng cả 6 người, nên thay đổi phải có kiểm soát.
 

@@ -14,7 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Optional
 
-from app.models.alert_event import (
+from app.models.event import (
     JuniperAlertEvent,
     NormalizedSeverityType,
     PortStateType,
