@@ -42,7 +42,7 @@ Quan hệ event–incident có thể nhiều-nhiều nếu nhiều rule cùng ma
 
 ## 2. Trạng thái hợp đồng event
 
-Nhánh W1 chưa có model event hoặc bảng nghiệp vụ. Hợp đồng `AlertEvent` trong `n42-ai-kit/docs/INTERFACES.md` là đề xuất v0.9, cần TL/BE1/BE2/BE3 chốt qua Jira/decision log trước khi các module phụ thuộc cùng triển khai. Không coi tên field, enum hoặc DDL ở đây là schema đã đóng băng.
+Nhánh W1 chưa có model event hoặc bảng nghiệp vụ. Hợp đồng `Event` (trước đây là `AlertEvent`) trong `n42-ai-kit/docs/INTERFACES.md` là đề xuất v0.9, cần TL/BE1/BE2/BE3 chốt qua Jira/decision log trước khi các module phụ thuộc cùng triển khai. Không coi tên field, enum hoặc DDL ở đây là schema đã đóng băng.
 
 ## 3. Schema đích
 
@@ -97,7 +97,7 @@ Admin-only endpoints validate schema, version, ranges; dry-run fixtures; audit a
 
 | Hạng mục | Hiện trạng | Ticket/đầu ra cần có |
 |---|---|---|
-| AlertEvent và RawEvent | Chưa có model trong code; hợp đồng đang là đề xuất | Chốt schema, thêm model và fixture |
+| Event và RawEvent | Chưa có model trong code; hợp đồng đang là đề xuất | Chốt schema, thêm model và fixture |
 | EventStore | Chưa triển khai | Interface + in-memory store, sau đó repository/migration theo mốc |
 | Ingest/query API | Chỉ có health | OpenAPI, validation, filter/paging theo Jira |
 | Correlation | Chưa triển khai | Rule/window/evidence cùng test kịch bản |

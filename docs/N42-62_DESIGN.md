@@ -16,7 +16,7 @@
 
 Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp giữa các phân hệ:
 1. **Module M1 (Ingest):** Tiếp nhận bản tin thô qua REST API ([N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14)).
-2. **Module M2/M4 (Parser & Storage):** Bóc tách chuẩn hóa thành `AlertEvent` và lưu vào TimescaleDB ([N42-15](https://nhutp2945-1793259952237.atlassian.net/browse/N42-15), [N42-16](https://nhutp2945-1793259952237.atlassian.net/browse/N42-16), [N42-30](https://nhutp2945-1793259952237.atlassian.net/browse/N42-30)).
+2. **Module M2/M4 (Parser & Storage):** Bóc tách chuẩn hóa thành `Event` và lưu vào TimescaleDB ([N42-15](https://nhutp2945-1793259952237.atlassian.net/browse/N42-15), [N42-16](https://nhutp2945-1793259952237.atlassian.net/browse/N42-16), [N42-30](https://nhutp2945-1793259952237.atlassian.net/browse/N42-30)).
 3. **Module M7 (Dashboard / Frontend):** Hiển thị danh sách sự kiện và bộ lọc thời gian thực ([N42-34](https://nhutp2945-1793259952237.atlassian.net/browse/N42-34)).
 
 Để tránh hiện tượng lệch pha về tên trường, kiểu dữ liệu, ngữ nghĩa mã lỗi HTTP và cơ chế phân trang, tài liệu này **đóng băng bộ hợp đồng kỹ thuật v1.0 (Frozen Contract Gate)** làm căn cứ triển khai cho toàn bộ nhóm.
@@ -25,7 +25,7 @@ Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp gi�
 
 ## 2. Quyết định Kỹ thuật 01: Chuẩn hóa Thực thể & DTO (DEC-01)
 
-### 2.1. Thống nhất trường dữ liệu `AlertEvent` v1.0 (Internal Domain Model)
+### 2.1. Thống nhất trường dữ liệu `Event` v1.0 (Internal Domain Model)
 - **Chuẩn thời gian:** Bắt buộc định dạng ISO-8601 kèm múi giờ UTC (`timezone-aware`). Ví dụ: `2026-11-16T07:15:30.123Z`.
 - **Tên thiết bị mạng:** Thống nhất chính thức sử dụng tên trường **`hostname`** (VARCHAR 255), loại bỏ hoàn toàn việc dùng xen kẽ `device_id` gây nhầm lẫn giữa BE và FE.
 - **Địa chỉ IP nguồn:** `source_ip` bắt buộc hợp lệ theo chuẩn IPv4/IPv6 (RFC 5737 / RFC 1918 trong môi trường thử nghiệm).
@@ -34,7 +34,7 @@ Hiện tại, hệ thống N4.2 đang bước vào giai đoạn tích hợp gi�
   - Khuyến nghị bổ sung nhãn đọc được: `severity_label` (string tương ứng).
 
 ### 2.2. Định nghĩa DTO `EventView` (External Response Model cho Dashboard)
-Để tối ưu hóa băng thông mạng khi truy vấn hàng ngàn sự kiện lên Dashboard, `EventView` là bản thu gọn của `AlertEvent`:
+Để tối ưu hóa băng thông mạng khi truy vấn hàng ngàn sự kiện lên Dashboard, `EventView` là bản thu gọn của `Event`:
 - **Loại bỏ:** Trường `raw_payload` (dung lượng lớn, chỉ tải khi người dùng bấm xem chi tiết modal log).
 - **Bổ sung:** Thuộc tính tính toán `severity_label` để UI render màu sắc ngay lập tức mà không cần tự mapping.
 
@@ -212,7 +212,7 @@ Nhằm đảm bảo thời gian truy vấn **dưới 2 giây trên tập dữ li
 | :--- | :--- | :--- |
 | **N42-62 (Hiện tại)** | **Phạm Tấn Thành (BE2)** | **Chủ trì: Đóng băng tài liệu contract v1, xây dựng DTO Pydantic và fixture mẫu.** |
 | **N42-14 (REST Ingest)** | Phạm Hoàng Long (BE1) | Triển khai endpoint `POST /api/v1/events` tuân thủ DTO Ingest và mã ACK. |
-| **N42-30 (DB Repository)** | Phạm Tấn Thành (BE2) | Hiện thực hóa lưu trữ `AlertEvent` và batch insert vào TimescaleDB. |
+| **N42-30 (DB Repository)** | Phạm Tấn Thành (BE2) | Hiện thực hóa lưu trữ `Event` và batch insert vào TimescaleDB. |
 | **N42-67 (Query API)** | Phạm Tấn Thành (BE2) | Triển khai endpoint `GET /api/v1/events` hỗ trợ cursor pagination. |
 | **N42-34 (Dashboard FE)** | Lê Khắc Huy (FE) | Dựng giao diện bảng danh sách sự kiện và bộ lọc theo đúng DTO `EventView`. |
 | **M8 (Test & CI)** | Ngô Châu Kiệt (QA Lead) | Sử dụng bộ fixture mẫu v1 để thiết lập kịch bản kiểm thử tự động E2E. |
@@ -223,7 +223,7 @@ Yêu cầu từ Request Changes TL do chủ task cung cấp: `EventView` phải 
 
 - DTO và OpenAPI giữ key `facility`/`severity` bắt buộc nhưng cho phép giá trị null; không tự gán số. Nhãn chưa xác định là `UNKNOWN`. Fixture danh sách có cả event có PRI và event synthetic thiếu PRI; cursor trỏ đến phần tử cuối trang.
 - ACK persisted bắt buộc cả `event_id` và `event_timestamp` khác null, timezone-aware; thiếu timestamp, timestamp naive hoặc sai định dạng đều bị từ chối. Test dựng được `EventLocatorQuery` từ ACK. ACK queued giữ receipt_id, không trả locator bản ghi đã commit; DTO từ chối trộn các loại ACK theo OpenAPI.
-- Không sửa model/parser N42-15, DB hoặc triển khai route trong N42-62. `AlertEvent` nội bộ hiện còn yêu cầu số nguyên; `from_alert_event` tiếp tục phục vụ model hiện tại. DTO nullable chấp nhận dữ liệu response từ store; parser/store cần đồng bộ ở ticket tương ứng. Fixture là synthetic theo trường hợp review, không tuyên bố đã đối chiếu toàn bộ bộ mẫu mentor hoặc đã hoàn tất E2E.
+- Không sửa model/parser N42-15, DB hoặc triển khai route trong N42-62. `Event` nội bộ hiện còn yêu cầu số nguyên; `from_alert_event` tiếp tục phục vụ model hiện tại. DTO nullable chấp nhận dữ liệu response từ store; parser/store cần đồng bộ ở ticket tương ứng. Fixture là synthetic theo trường hợp review, không tuyên bố đã đối chiếu toàn bộ bộ mẫu mentor hoặc đã hoàn tất E2E.
 
 ### Kết quả vòng nullable PRI/locator (lịch sử; vòng raw/batch ở mục 8)
 
@@ -330,7 +330,7 @@ SHA-256 nguồn thực thi:
 
 Request Changes TL tại 2c99e2c chỉ ra luồng gọi thật `EventView.from_alert_event(event)` làm mất vendor_severity/interface/state. Các test vòng trước dùng DTO fixture hoặc truyền metadata bằng tay nên không bắt được lỗi này. Ca bổ sung `N42-62-CONTRACT-08` trong Test Case Specification/RTM dùng raw mentor hiện có → parse_cisco_syslog → adapter mặc định → JSON/list.
 
-- Nguyên nhân: keyword metadata mặc định None được gán trực tiếp vào DTO, bỏ qua thuộc tính đã có trên CiscoAlertEvent. Sửa ba ánh xạ để ưu tiên keyword **khác None**, nếu None/bỏ qua thì lấy thuộc tính từ event bằng getattr; base AlertEvent không có thuộc tính đó vẫn nhận null. Kiểm tra `is not None` để giữ mức hãng 0, không dùng truthiness.
+- Nguyên nhân: keyword metadata mặc định None được gán trực tiếp vào DTO, bỏ qua thuộc tính đã có trên CiscoAlertEvent. Sửa ba ánh xạ để ưu tiên keyword **khác None**, nếu None/bỏ qua thì lấy thuộc tính từ event bằng getattr; base Event không có thuộc tính đó vẫn nhận null. Kiểm tra `is not None` để giữ mức hãng 0, không dùng truthiness.
 - timestamp_origin có sẵn trên producer được giữ nguyên; thiếu/null mới suy từ parse_status/timestamp_inferred theo ba nguồn PARSED/INFERRED/RECEIVED_FALLBACK. Không tự bóc message ở adapter và không thay dữ liệu event nguồn.
 - Hai mẫu DOWN/UP chạy qua **parser Cisco thật trên nhánh hiện tại**, không truyền lại metadata thủ công. DTO/JSON/list giữ vendor_severity=3, TenGigE0/1/0/4, state DOWN/UP và origin INFERRED; timestamp, received_at, id và PRI nullable giữ nguyên. Mức hãng 0, nguồn null, explicit origin và ưu tiên override có test riêng; các ca base model/UTC/SQL/raw/batch cũ vẫn chạy.
 - Không đổi wire schema, OpenAPI, parser, model hoặc fixture trong vòng này. API và TimescaleDB chưa được kiểm thử đầu cuối. Nhánh còn thiếu commit từ ref origin/main hiện có; chưa tự rebase/commit/push và không coi bản sửa adapter là đã giải quyết yêu cầu đồng bộ main trước merge.
@@ -339,7 +339,7 @@ Evidence thực thi vòng này ghi dưới đây, QA/TL sign-off chờ review.
 
 Run **02/12/2026 khoảng 07:05 UTC (14:05 Việt Nam)**, Windows/Python **3.14.3**, Pydantic **2.14.3**. SHA nền thực `45583bbab0b2957275ef871ad8d496af37db6648` trên checkout hiện tại (lịch sử đã khác SHA 2c99e2c trong review TL); thay đổi adapter đang là working tree chưa commit. Nguồn parser/model/test và fixture được hash bên dưới để đối chiếu đúng bản đã chạy.
 
-Trước sửa: **4 test mới FAIL**, gồm raw DOWN/UP mất vendor_severity, None không kế thừa ba field và nguồn vendor_severity=0 bị mất. Sau sửa: raw DOWN/UP qua parser thật → adapter không kwargs → JSON/list giữ đủ ba field và origin; id/timestamp/received_at, PRI null và raw của event giữ nguyên. Keyword khác None override, None kế thừa, nguồn 0/null và explicit origin được giữ; base AlertEvent vẫn đi qua test tương thích cũ. Không có HTTP/DB trong run này.
+Trước sửa: **4 test mới FAIL**, gồm raw DOWN/UP mất vendor_severity, None không kế thừa ba field và nguồn vendor_severity=0 bị mất. Sau sửa: raw DOWN/UP qua parser thật → adapter không kwargs → JSON/list giữ đủ ba field và origin; id/timestamp/received_at, PRI null và raw của event giữ nguyên. Keyword khác None override, None kế thừa, nguồn 0/null và explicit origin được giữ; base Event vẫn đi qua test tương thích cũ. Không có HTTP/DB trong run này.
 
 | Lệnh | Actual |
 |---|---|

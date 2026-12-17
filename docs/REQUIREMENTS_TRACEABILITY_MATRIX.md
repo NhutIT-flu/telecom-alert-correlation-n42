@@ -152,7 +152,7 @@ Chủ task xác nhận đổi ba tên thành `events`/`alerts`/`alert_events`. F
 ## Implementation amendment N42-62 — 16/11/2026 (Cập nhật Review 27/11/2026)
 
 Local FR-02/AC-01 & FR-07/AC-03 → TC-ING-007..010, TC-UI-002: Hoàn thành hợp đồng API & Sự kiện phiên bản `1.0.0` đồng bộ giữa `docs/N42-62_DESIGN.md`, `docs/openapi-v1.yaml`, `app/schemas/event_contract.py` và `tests/fixtures/contract_v1/`:
-- **DEC-01 (Entity/DTO):** Thống nhất `AlertEvent` (UTC timestamp, `hostname`) và `EventView` (lược bỏ `raw_payload`, bổ sung `severity_label`).
+- **DEC-01 (Entity/DTO):** Thống nhất `Event` (trước đây là `AlertEvent`; UTC timestamp, `hostname`) và `EventView` (lược bỏ `raw_payload`, bổ sung `severity_label`).
 - **DEC-02 (REST Ingest & ACK Contract):** Chốt `POST /api/v1/events`, header `Idempotency-Key`, ràng buộc bắt buộc ID theo từng loại ACK: `201 persisted` (chỉ trả sau commit DB bền vững, bắt buộc `event_id`) và `202 queued` (hàng đợi RAM, bắt buộc `receipt_id`), cùng mã lỗi 400/409/422/503.
 - **DEC-03 (Query, Filter & Event Locator):** Chốt `GET /api/v1/events` với tham số `from`/`to` (bắt buộc timezone-aware và `from <= to`) + cursor `(event_timestamp, id)`. Chốt locator chi tiết `GET /api/v1/events/{id}?event_timestamp={ts}` dùng cặp khóa `(id, event_timestamp)` thống nhất 100% với N42-16.
 - **Hiện thực hóa & Kiểm thử:** Xác thực bằng `tests/test_event_contract.py` (bao gồm các ca từ chối ACK thiếu ID, datetime thiếu múi giờ, khoảng thời gian đảo `from > to`, và đối soát phiên bản OpenAPI `1.0.0`). Owner: BE2 (Phạm Tấn Thành).
@@ -167,3 +167,7 @@ Vòng raw/batch: FR-02/AC-01 và FR-05/AC-02 → `N42-62-CONTRACT-03/04` (TC-ING
 
 FR-02/AC-01 và FR-07/AC-03 → ca cục bộ `N42-62-CONTRACT-01/02`, bổ sung TC-ING-007..010/TC-UI-002: EventView cho phép facility/severity null nhưng vẫn yêu cầu key và giữ miền số RFC; danh sách fixture gồm event có/thiếu PRI. ACK persisted bắt buộc đủ `(event_id, event_timestamp)` timezone-aware dùng cho GET chi tiết; queued chỉ có receipt_id, không trộn locator. DTO/OpenAPI/fixture đồng bộ 1.0.0.
 Input/expected/boundary/dependency tại phần bổ sung N42-62 trong Test Case Specification; thực thi tại `tests/test_event_contract.py`, evidence trong [thiết kế N42-62 mục 7](N42-62_DESIGN.md#7-review-toàn-vẹn-contract-ngày-30112026). BE2 thực thi; QA review coverage/TL sign-off chờ review. Đây là kiểm thử hợp đồng, không chứng minh runtime ACK sau DB commit, query API hay parser nullable đã triển khai.
+
+### Đồng bộ tên model `Event` theo bảng `events` ngày 16/12/2026 (PR #54)
+
+Thực hiện thống nhất theo xác nhận của Technical Lead ngày 16/12/2026 (PR #54 làm PR tích hợp chính đồng bộ với N42-23 / PR #53): model cơ sở chuẩn là `Event` (`app/models/event.py`) để khớp bảng `events`, thay thế ghi chú giữ `AlertEvent` ngày 30/11/2026 (biên bản 02/12 và 04/12 không phải nguồn phê duyệt đổi tên; Confluence v23 cần cập nhật đồng bộ). Giữ nguyên `CiscoAlertEvent(Event)`, `JuniperAlertEvent(Event)`, `to_alert_event()` và `EventView.from_alert_event()`. `app/models/alert_event.py` được giữ làm shim tương thích deprecated (`AlertEvent = Event`, `AlertEvent is Event`) kèm test chuyển tiếp trong giai đoạn chuyển đổi; toàn bộ code chính, hợp đồng (`n42-ai-kit/docs/INTERFACES.md`), nhật ký quyết định (`docs/DECISIONS.md`) và tài liệu thiết kế đã cập nhật sang `Event`.
