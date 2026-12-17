@@ -24,6 +24,10 @@ MANIFEST = {
     "XR-001": (123, "9a465cc03693411f526940a367f9dd2aef07fc446a0980b925c751ec8afbab60"),
     "XR-002": (121, "0d0b785e20e32640056f8d2aa6554f7cc4a806426c013da11b0af4818bfe8012"),
 }
+EXPECTED_MESSAGES = {
+    "XR-001": "Interface TenGigE0/1/0/4, changed state to Down",
+    "XR-002": "Interface TenGigE0/1/0/4, changed state to Up",
+}
 INVALID_CISCO_PRI = b"<199>LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: %PKT_INFRA-LINK-3-UPDOWN : bad"
 LOOPBACK = "127.0.0.1"
 FLUSH_DEADLINE_SECONDS = 15
@@ -85,7 +89,7 @@ def _read_scope(conn, scope):
         cursor.execute(
             """
             SELECT id, received_at, creator_raw_id, event_time, time_status, device_id,
-                   source_ip, hostname, vendor, program, mnemonic, category, facility, severity,
+                   source_ip, hostname, vendor, program, mnemonic, category, facility, severity, message,
                    normalization_status, attributes
             FROM public.events WHERE correlation_scope = %s
             """,
@@ -98,7 +102,17 @@ def _report(kind, details):
     print(f"{kind} {json.dumps(details, default=str, ensure_ascii=False)}")
 
 
-def _check_samples(samples, raw_rows, events, sent_at, observed_at):
+def _read_expected_device(reader):
+    # The fixtures carry no hostname; the loopback sender's IP is the expected hostname.
+    with reader, reader.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("SET LOCAL statement_timeout = '2s'")
+        cursor.execute("SELECT id, hostname FROM public.devices WHERE hostname = %s", (LOOPBACK,))
+        devices = cursor.fetchall()
+    assert len(devices) == 1, f"Expected one public.devices row for hostname {LOOPBACK}"
+    return devices[0]
+
+
+def _check_samples(samples, raw_rows, events, sent_at, observed_at, expected_device):
     raw_by_hash = {hashlib.sha256(row["raw_payload"].encode("utf-8")).hexdigest(): row for row in raw_rows}
     events_by_locator = {(event["id"], event["received_at"]): event for event in events}
     assert set(raw_by_hash) == {
@@ -128,8 +142,9 @@ def _check_samples(samples, raw_rows, events, sent_at, observed_at):
             "raw_sha256": digest,
             "raw_source_ip": LOOPBACK,
             "source_ip": LOOPBACK,
-            "hostname": LOOPBACK,
-            "device_linked": True,
+            "hostname": expected_device["hostname"],
+            "device_id": expected_device["id"],
+            "message": EXPECTED_MESSAGES[sample_id],
             "interface": fixture_expected["interface"],
             "state": fixture_expected["state"],
             "severity_source": "VENDOR",
@@ -151,7 +166,8 @@ def _check_samples(samples, raw_rows, events, sent_at, observed_at):
             "raw_source_ip": raw["source_ip"],
             "source_ip": event["source_ip"],
             "hostname": event["hostname"],
-            "device_linked": event["device_id"] is not None,
+            "device_id": event["device_id"],
+            "message": event["message"],
             "interface": event["attributes"].get("interface_name"),
             "state": event["attributes"].get("interface_state"),
             "parse_status": raw["parse_status"],
@@ -233,6 +249,14 @@ async def _lab(monkeypatch, tmp_path, case):
             assert reader_identity["timescaledb"] and reader_identity["raw_exists"]
             assert reader_identity["events_pk"] == "PRIMARY KEY (id, received_at)"
             assert reader_identity["raw_creator_fk"]
+            with reader, reader.cursor() as cursor:
+                cursor.execute("""
+                    SELECT has_column_privilege(current_user, 'public.devices', 'id', 'SELECT'),
+                           has_column_privilege(current_user, 'public.devices', 'hostname', 'SELECT')
+                    """)
+                assert all(
+                    cursor.fetchone()
+                ), f"Reader {reader_identity['role']} requires SELECT (id, hostname) on public.devices"
             stage = "preflight scope read"
             assert _read_scope(reader, scope) == ([], [])
             stage = "app and scope verification"
@@ -342,7 +366,8 @@ async def _exercise(app, reader, scope, samples, wire, *, invalid=False, empty_d
         assert row["raw_payload"].encode("utf-8") == INVALID_CISCO_PRI
         assert actual_error == expected_error
         raw_rows = [row for row in raw_rows if row["parse_status"] != "failed"]
-    _check_samples(samples, raw_rows, events, sent_at, observed_at)
+    expected_device = _read_expected_device(reader) if samples else None
+    _check_samples(samples, raw_rows, events, sent_at, observed_at, expected_device)
     return raw_rows, events
 
 

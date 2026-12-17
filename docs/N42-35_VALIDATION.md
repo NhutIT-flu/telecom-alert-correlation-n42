@@ -8,7 +8,7 @@ Lượt replay 14/12/2026 trên `9eecaaf` đã xác nhận nhận và parse 2/2 
 
 ## 2. Checklist thực hiện
 
-**Kết luận review ngày 17/12/2026.** Linux đạt 6/6 và `commit_verify` đạt trên DB Storage v2 dùng một lần. Windows mặc định đạt 5/6, còn ca datagram 0 byte trên Proactor. Có thể mở PR với trạng thái này. Để hoàn tất nghiệm thu, cần chạy lại cả sáu ca trên Windows sau bản sửa của Long.
+**Kết luận review ngày 17/12/2026.** Bản test ban đầu (`15a94b…`) đạt 6/6 trên Linux và 5/6 trên Windows Proactor. `commit_verify` đạt trên DB Storage v2 dùng một lần. Bản sau review (`f3157c…`) đã đạt ca chính với tài khoản QA và đạt 6/6 khi chạy lại trên Linux. Ca datagram 0 byte trên Windows chờ bản sửa của Long.
 
 ### Chốt DB đích và chuẩn bị môi trường
 
@@ -24,20 +24,24 @@ Lượt replay 14/12/2026 trên `9eecaaf` đã xác nhận nhận và parse 2/2 
 - [x] Lưu scope `replay:n42-35-20261217-113741-210`, `raw_id` và `(event_id, received_at)` của cả hai mẫu ở mục 3.
 - [x] Tạo [`tests/test_n42_35_udp_to_db.py`](../tests/test_n42_35_udp_to_db.py) trên nhánh `feature/N42-35-e2e-pipeline-tests`. Dùng vòng đời FastAPI để chạy receiver, parser và writer thật, cổng UDP loopback cấp động, DSN từ cấu hình kiểm thử và scope `replay:<run-id>` mới.
 - [x] Chạy pytest cho ca chính và thu bộ đếm cùng lượt để chứng minh `2 gửi → 2 nhận → 2 parse → 2 event đọc lại sau COMMIT`. Kiểm tra toàn bộ scope và đối chiếu raw/hash, IP nguồn, thiết bị, cổng, trạng thái, severity, giờ nguồn và giờ nhận.
+- [x] Chạy lại ca chính theo review PR #57 sau khi cấp quyền đọc hai cột `devices` cho `n42_vscode_kiet`. Cả `events.message` và ID thiết bị đều khớp với expected của hai mẫu. Xem mục 9.
 - [x] Lưu lệnh chạy, kết quả pytest, bộ đếm, SHA tham chiếu, lược đồ, scope, bảng expected/actual và hai locator ở mục 4.
 - [x] Chạy các ca biên và lưu expected/actual theo từng scope ở mục 5. Log lỗi xen hợp lệ, tập rỗng và bản tin sát cuối lượt đạt.
 - [x] TL chốt nghiệm thu trên cả Windows và Linux, với kết quả ghi riêng theo nền tảng.
 - [ ] Sau bản sửa của Long, chạy lại cả sáu ca trên Windows bằng cấu hình nghiệm thu. Ca 0 byte cần đạt 2 gửi, 2 nhận, 1 drop rỗng và đúng 1 raw cùng 1 event đã commit. Lưu SHA bản sửa, loop thực tế và stdout. Giữ kết quả Proactor 5/6 và lượt Selector chẩn đoán để truy vết.
-- [x] Chạy đủ sáu ca pytest trong container Linux trên Docker Engine Ubuntu. Log tổng kết xác nhận `6 passed, 1 warning in 9.59s`. SHA bản dựng và SHA-256 file test khớp lượt Windows.
+- [x] Chạy đủ sáu ca trên Linux với bản test ban đầu (`15a94b…`). Log xác nhận `6 passed, 1 warning in 9.59s`.
+- [x] Chạy lại đủ sáu ca trên Linux bằng bản test sau review (`f3157c…`). Kết quả `6 passed, 1 warning in 9.32s`. [Stdout](evidence/n42-35/pytest-linux-review.txt)
 - [x] Đính kèm [stdout Linux đầy đủ](evidence/n42-35/pytest-linux-rerun.txt) và đối chiếu cả sáu scope, gồm ca tập rỗng và bộ đếm drop 0 byte.
 - [x] Chạy `commit_verify` trên DB Storage v2 dùng một lần `n42_35_commit_verify_20261217054032`. Creator hợp lệ commit và đọc lại được. Ca thiếu creator bị từ chối ở `COMMIT` với `23503`, truy vấn sau đó trả 0 dòng. Mã thoát `0`.
 - [x] Theo `TC-INT-003`, khởi động lại app trên cùng DB. Đọc lại đúng hai event với locator và `raw_id` cũ, mỗi mẫu vẫn có đúng một event.
 
 ### Hồ sơ PR và bàn giao cho N42-73
 
-- [x] Đưa bài test, báo cáo và các file trong `docs/evidence/n42-35/` vào PR. Ghi rõ Linux đạt, `commit_verify` đạt và Windows còn lỗi Proactor. Lưu ảnh pgAdmin về lược đồ `n42` vào hồ sơ bàn giao.
-- [x] Chốt với BE2 và N42-73 instance và scope API sẽ đọc. API tại `5040ff5` lọc `live`. Nếu bản dựng bàn giao vẫn lọc `live`, thống nhất một lượt riêng. Nếu đổi instance, phát lại cùng manifest. Ghi locator từ chính lượt mà API sẽ đọc.
-- [x] Bàn giao manifest, bảng expected/actual và ánh xạ `Sample ID → (event_id, received_at), raw_id`, kèm instance, DB và scope. Gắn bài test, PR và bằng chứng vào [N42-35](https://nhutp2945-1793259952237.atlassian.net/browse/N42-35). Ghi kết quả API/UI tại [N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73).
+- [x] Đưa bài test, báo cáo và bằng chứng của bản đầu (`968100b`, SHA-256 test `15a94b…`) vào PR #57. Hồ sơ bản đầu ghi Linux đạt, `commit_verify` đạt và Windows còn lỗi Proactor.
+- [x] Kiệt xác nhận N42-73 dùng DB `n42` trên lab QA `192.168.79.130:5432`, scope `live`, và cho phép chạy lượt riêng. Locator từ các lượt `replay:*` chỉ dùng làm bằng chứng kiểm thử DB.
+- [x] Chạy lượt bàn giao riêng bằng manifest `N42-74-v1`. Đọc lại đúng hai event sau `COMMIT` và xác nhận API Events trên bản dựng `968100b` trả HTTP 200 cho cả hai locator. Gói bằng chứng và bảng ánh xạ ở mục 10.
+- [ ] Commit và push bài test sau review (`f3157c…`), báo cáo cập nhật và log mới lên [PR #57](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/57). Gói bổ sung gồm bằng chứng đối soát `message` và `device_id`, kết quả sáu ca Linux và lượt bàn giao `live`.
+- [ ] Gửi hai locator `live` cho [N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73) và ghi kết quả đối soát trên endpoint API triển khai và giao diện tại ticket đó.
 
 ## 3. Kết quả lượt chạy tay ngày 17/12/2026
 
@@ -119,13 +123,13 @@ QA chạy [script `commit_verify`](../docker/migrations/20261201_n42_storage_v2_
 
 ## 6. Điều kiện còn mở sau review
 
-- **Windows.** Giữ nguyên bài test, kỳ vọng `udp_dropped_empty = 1` và kết quả Proactor `5 PASS, 1 FAIL`. Long phụ trách xử lý phía receiver. Nếu Long có bản sửa trước khi tạo PR N42-35, chạy lại cả sáu ca trên Windows trước khi tạo PR. Nếu bản sửa đến sau khi tạo PR, chạy lại sau và bổ sung log, SHA bản dựng và kết quả mới vào hồ sơ. Trong thời gian chờ, tiếp tục lượt Linux.
-- **Linux.** Bộ sáu ca đã `PASS` trên Docker Engine Ubuntu. Kết quả và stdout đầy đủ được ghi ở mục 7.
-- **Bằng chứng cho PR.** Diff, stdout pytest và log `commit_verify` trên Ubuntu nằm trong `docs/evidence/n42-35/`. SHA-256 của bài test trong mục 5 khớp file hiện tại. Đưa các file bằng chứng vào PR cùng bài test để reviewer mở được liên kết tương đối. Lượt `live` và API/UI tiếp tục theo dõi ở N42-73.
+- **Windows.** Kết quả Proactor `5 PASS, 1 FAIL` thuộc bản test ban đầu `15a94b…`. Giữ kỳ vọng `udp_dropped_empty = 1`. Sau bản sửa của Long, chạy lại cả sáu ca trên Windows và bổ sung log vào PR #57. Ca chính của bản sau review `f3157c…` đã đạt theo mục 9.
+- **Linux.** Bản test ban đầu `15a94b…` đạt đủ sáu ca theo mục 7. Bản sau review `f3157c…` cũng đạt đủ sáu ca trên Linux theo mục 11.
+- **Bằng chứng cho PR.** Đối chiếu kết quả theo SHA-256 file test trong stdout. Bản hiện tại là `f3157c…`; bằng chứng ca chính và bộ Linux nằm ở mục 9 và 11. Diff, stdout pytest và log `commit_verify` nằm trong `docs/evidence/n42-35/`. Lượt `live` và API/UI tiếp tục theo dõi ở N42-73.
 
 ## 7. Kết quả pytest Linux ngày 17/12/2026
 
-**PASS: `6 passed, 1 warning in 9.59s`.** Cảnh báo là `DeprecationWarning` của OpenTelemetry. Lượt chạy dùng Docker Engine Ubuntu, image Python `3.12.16`, cơ sở dữ liệu lab `n42` với PostgreSQL `16.15` và TimescaleDB `2.31.0`. SHA bản dựng `5040ff5bc12c50f1269b01dd6b222b2b2b0d05db`. SHA-256 test `15a94b992039c42e8d675defa8c6d01472c5c36da2d8b2e1c24a28cfb71c96e5` khớp cả lượt Windows và file hiện tại. [Stdout Linux đầy đủ](evidence/n42-35/pytest-linux-rerun.txt)
+**PASS của bản test ban đầu: `6 passed, 1 warning in 9.59s`.** Cảnh báo là `DeprecationWarning` của OpenTelemetry. Lượt chạy dùng Docker Engine Ubuntu, image Python `3.12.16`, cơ sở dữ liệu lab `n42` với PostgreSQL `16.15` và TimescaleDB `2.31.0`. SHA bản dựng `5040ff5bc12c50f1269b01dd6b222b2b2b0d05db`. SHA-256 test `15a94b992039c42e8d675defa8c6d01472c5c36da2d8b2e1c24a28cfb71c96e5` là phiên bản dùng cho lượt Linux và Windows ban đầu. Bản sau review (`f3157c…`) được ghi riêng ở mục 9. [Stdout Linux đầy đủ](evidence/n42-35/pytest-linux-rerun.txt)
 
 Lượt đầu dừng trước pytest ở `git rev-parse HEAD` do `.dockerignore` loại `.git` khỏi image. Lượt đạt bind mount checkout Ubuntu vào `/work` ở chế độ chỉ đọc. File stdout gốc trên Ubuntu là `~/n42-35-linux.LcaoLE/pytest-linux-rerun-20261217-060206.log`.
 
@@ -153,3 +157,51 @@ Lượt đầu dừng trước pytest ở `git rev-parse HEAD` do `.dockerignore
 | DB cô lập       | `n42_35_commit_verify_20261217054032` trên cùng Docker Engine Ubuntu. Log bootstrap xác nhận sáu file SQL trong `docker/init-db.sql` ở `5040ff5` được áp dụng trước khi chạy `commit_verify`.                                                                                                                                                            |
 
 Chuỗi SQL ở `5040ff5` gồm `20261201_n42_storage_v2_fresh.sql`, `20261210_n42_38_activation_guard.sql`, `20261210_n42_38_seed_rules.sql`, `20261210_n42_65_evidence_roles.sql`, `20261213_n42_67_events_query_index.sql` và `default-rules.sql`. [Thứ tự bootstrap](../docker/init-db.sql) · [Log bootstrap và kiểm chứng DB cô lập](evidence/n42-35/commit-verify-ubuntu.txt)
+
+## 9. Bổ sung theo review PR #57
+
+Ca chính kiểm tra nguyên văn `events.message` và đối chiếu `events.device_id` với `public.devices.id` được tra bằng hostname loopback kỳ vọng `127.0.0.1`. Bản dựng tham chiếu `968100b31652f6590f4ab1d52342faff0a63e10f`, SHA-256 file test `f3157c11b09be0b760218b9f61e4d633e61520770a31c4b5add5abf99c5d3b17`. File test sửa nằm trong cây làm việc khi chạy. Môi trường `n42` tại `192.168.79.130:5432`, PostgreSQL `16.15`, TimescaleDB `2.31.0`, Storage v2 với khóa chính `(id, received_at)` và FK raw creator.
+
+| Lượt | Kết quả |
+| --- | --- |
+| Scope `replay:n42-35-428a544985004d68b6e81a2c2d9e7c06` | **PASS**, `1 passed in 2.06s` sau khi cấp `SELECT (id, hostname)` trên `public.devices`. Writer `n42_35_writer`, reader độc lập `n42_vscode_kiet`. Có 2 gửi, 2 nhận, 2 parse, 2 raw và đúng 2 event đọc lại sau `COMMIT`. Message, hostname và ID thiết bị khớp ở cả hai mẫu. [Stdout lượt QA đạt](evidence/n42-35/pytest-review-main-qa-reader-pass.txt) |
+| Scope `replay:n42-35-9ff39cd40e744bcf97126a3fc4c85ba9` | `1 passed in 2.21s`. 2 gửi, 2 nhận, 2 parse, 2 raw và 2 event đã commit. Kết nối đọc độc lập ở chế độ read-only dùng `n42_35_writer`, role đã có quyền đọc hai cột của `devices`. [Stdout](evidence/n42-35/pytest-review-main-writer-readonly.txt) |
+| Scope `replay:n42-35-2c2f37096dac454bb16296f47c5f793e` | Lượt trước khi cấp quyền bị `BLOCKED`. Pytest dừng ở kiểm tra quyền `SELECT (id, hostname)` cho `n42_vscode_kiet` trước khi phát UDP. [Stdout lượt ban đầu](evidence/n42-35/pytest-review-main-qa-reader.txt) |
+
+| Mẫu | `message` expected và actual | Hostname expected và actual | `device_id` expected và actual |
+| --- | --- | --- | --- |
+| `XR-001` | `Interface TenGigE0/1/0/4, changed state to Down` | `127.0.0.1` | `2d336a3f-5aa0-4af6-826f-d4444d556c61` |
+| `XR-002` | `Interface TenGigE0/1/0/4, changed state to Up` | `127.0.0.1` | `2d336a3f-5aa0-4af6-826f-d4444d556c61` |
+
+Kiểm tra âm trên bản sao dữ liệu trong bộ nhớ: thay riêng `message` hoặc `device_id` của `XR-001` đều khiến assertion thất bại. Không ghi thay đổi giả lập vào DB. Kết quả bộ sáu ca Windows Proactor ở mục 5 tiếp tục là `5 PASS, 1 FAIL`, chờ BE1 xử lý datagram 0 byte.
+
+## 10. Gói bằng chứng bàn giao N42-73 trên scope `live`
+
+| Mục | Kết quả |
+| --- | --- |
+| Đích Kiệt xác nhận | Instance lab QA `192.168.79.130:5432`, DB `n42`, scope `live`. PostgreSQL `16.15`, TimescaleDB `2.31.0`. |
+| Mã lượt và bản dựng | `n42-35-live-review-b7068c7b00aa4b239a217836e3f04498`, SHA `968100b31652f6590f4ab1d52342faff0a63e10f`, manifest `N42-74-v1`. |
+| Đọc lại sau `COMMIT` | Trong cửa sổ nhận của lượt, 2 gửi, 2 nhận, 2 parse, 2 raw và 2 event. `XR-001` là `DOWN`, `XR-002` là `UP`. Hai mẫu khớp raw SHA-256, message và liên kết thiết bị. Role `n42_vscode_kiet` đọc raw và event. Tra thiết bị bằng kết nối chỉ đọc riêng của `n42_35_writer`. |
+| Kiểm chứng API | Gọi route `GET /api/v1/events/{id}` của app FastAPI tại `968100b` qua ASGI, dùng chính DB lab. Gửi cả `event_timestamp` và `received_at`. Hai phản hồi HTTP 200 có đúng ID, thời gian sự kiện, thời gian nhận và hostname. [Log truy vấn và phản hồi API](evidence/n42-35/api-live-handoff.txt) |
+
+| Sample ID | `event_id` | `received_at` UTC | `raw_id` | `event_timestamp` UTC | API |
+| --- | --- | --- | --- | --- | --- |
+| `XR-001` | `8a52dc80-99f1-49d4-b218-bcf055bfe49b` | `2026-12-17T16:37:20.356451Z` | `c137e0dd-f0db-4d88-96a5-2b60865fdb94` | `2026-11-13T02:06:45.781000Z` | `200`, `DOWN` |
+| `XR-002` | `e34a8c01-030e-4574-a977-efe984eae166` | `2026-12-17T16:37:20.356451Z` | `854d8e1d-6b52-4567-89a0-ae13add0f4fb` | `2026-11-13T02:06:45.832000Z` | `200`, `UP` |
+
+Hai locator trên sẵn sàng để chuyển cho N42-73. Bằng chứng API hiện tại đến từ app chạy cục bộ qua ASGI với DB lab đã chốt. N42-73 tiếp tục kiểm tra trên endpoint API triển khai và giao diện. Giữ nguyên các locator `replay:*` ở các mục trước để truy vết kết quả pytest. [N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73) · [API chi tiết](../app/api/events.py) · [Bộ lọc scope](../app/store/event_read.py)
+
+## 11. Chạy lại đủ sáu ca Linux sau review PR #57
+
+**PASS: `6 passed, 1 warning in 9.32s`.** Docker Engine Ubuntu với Python `3.12.16`, DB lab `n42` tại `192.168.79.130:5432`, PostgreSQL `16.15`, TimescaleDB `2.31.0`, writer `n42_35_writer`, reader `n42_vscode_kiet`. HEAD đã kiểm thử `968100b31652f6590f4ab1d52342faff0a63e10f`, kèm file test sửa có SHA-256 `f3157c11b09be0b760218b9f61e4d633e61520770a31c4b5add5abf99c5d3b17`. [Stdout đầy đủ](evidence/n42-35/pytest-linux-review.txt)
+
+| Ca | Scope | Kết quả |
+| --- | --- | --- |
+| Ca chính | `replay:n42-35-4538fac1cc9842c0af989a4a0a730851` | 2 gửi, 2 nhận, 2 parse, 2 raw và đúng 2 event sau `COMMIT`. Hai mẫu khớp cả `message` và `device_id`. |
+| Log lỗi xen hợp lệ | `replay:n42-35-2235b1d9d96c400fb72a5d38a6e648ab` | 3 gửi, 3 nhận, 2 parse, 3 raw và 2 event. Raw lỗi `invalid_pri` có locator `NULL`. |
+| Tập rỗng | `replay:n42-35-962a334448074a0984c564c6e7abf901` | 0 gửi, 0 nhận, 0 raw và 0 event. |
+| Datagram 0 byte | `replay:n42-35-2edc8baaa6c44e7ab2807eae3e37029c` | 2 gửi, 2 nhận, 1 drop rỗng, 1 raw và 1 event hợp lệ. |
+| Bản tin sát cuối lượt | `replay:n42-35-71b37faa8765474a985f43999a4ab376` | Mẫu cuối gửi trước lúc đóng cửa sổ khoảng 148 ms. Đọc lại đúng 2 raw và 2 event sau `COMMIT`. |
+| Restart `TC-INT-003` | `replay:n42-35-d9924ec3d555496199c5f1f3605a8230` | Hai locator và `raw_id` giữ nguyên, 0 gói UDP nhận sau restart. |
+
+Lượt này xác nhận bản test sau review trên Linux. Kết quả Windows Proactor của bản ban đầu được giữ ở mục 5. Hai locator `live` bàn giao API vẫn lấy từ mục 10.
