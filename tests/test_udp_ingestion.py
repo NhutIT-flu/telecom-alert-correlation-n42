@@ -3,12 +3,13 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import socket
+import threading
 import pytest
 
 from app.models.raw_event import RawEvent
 from app.receiver.consumer import RawEventQueueConsumer, normalize_raw_event, parse_source_timezone
 from app.receiver.metrics import ReceiverMetrics
-from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES
+from app.receiver.protocol import DEFAULT_MAX_UDP_PAYLOAD_BYTES, SyslogUDPProtocol
 from app.receiver.server import SyslogReceiverServer, expected_min_rcvbuf_readback
 from app.services.cisco_parser import CiscoNormalizer
 from app.services.juniper_parser import JuniperNormalizer
@@ -66,11 +67,65 @@ class TestUDPIngestion:
         assert receiver_server.metrics.udp_dropped_empty == 1
         assert receiver_server.is_running is True
 
-        # Gửi datagram rỗng qua mạng xác nhận server không sập
+        # Gửi datagram rỗng qua mạng thật (kể cả trên Windows ProactorEventLoop) xác nhận nhận & drop đúng
         send_udp_datagram(b"", receiver_server.bound_port)
-        await asyncio.sleep(0.05)
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while receiver_server.metrics.udp_received_total < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+
         assert receiver_server.is_running is True
         assert receiver_server.queue.empty() is True
+        assert receiver_server.metrics.udp_received_total == 2
+        assert receiver_server.metrics.udp_dropped_empty == 2
+        assert receiver_server.metrics.udp_enqueued_total == 0
+
+    async def test_n42_35_empty_datagram_then_valid_syslog_over_real_udp_socket(
+        self, receiver_server: SyslogReceiverServer
+    ):
+        """N42-35: Gửi b'' rồi Cisco IOS XR qua socket UDP thật -> 2 nhận, 1 drop rỗng, 1 enqueued."""
+        ios_xr_msg = (
+            b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+            b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+        )
+        send_udp_datagram(b"", receiver_server.bound_port)
+        send_udp_datagram(ios_xr_msg, receiver_server.bound_port)
+
+        raw_ev: RawEvent = await asyncio.wait_for(receiver_server.queue.get(), timeout=2.0)
+        assert raw_ev.payload == ios_xr_msg
+        assert receiver_server.queue.empty() is True
+
+        parsed = normalize_raw_event(raw_ev)
+        assert parsed.vendor == "cisco"
+        assert parsed.parse_status == "parsed"
+
+        snap = receiver_server.metrics.snapshot()
+        assert snap["udp_received_total"] == 2
+        assert snap["udp_dropped_empty"] == 1
+        assert snap["udp_enqueued_total"] == 1
+        assert snap["udp_queue_full_drops"] == 0
+        assert snap["udp_errors"] == 0
+
+    async def test_n42_35_fastapi_lifespan_counts_empty_udp_datagram(self, monkeypatch):
+        """N42-35: FastAPI lifespan với cấu hình mặc định nhận và đếm đúng datagram UDP 0 byte."""
+        from app.main import app
+
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+
+        valid_syslog = (
+            b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+            b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+        )
+        async with app.router.lifespan_context(app):
+            receiver = app.state.syslog_receiver
+            send_udp_datagram(b"", receiver.bound_port)
+            send_udp_datagram(valid_syslog, receiver.bound_port)
+
+            raw_ev: RawEvent = await asyncio.wait_for(receiver.queue.get(), timeout=2.0)
+            assert raw_ev.payload == valid_syslog
+            assert receiver.metrics.udp_received_total == 2
+            assert receiver.metrics.udp_dropped_empty == 1
+            assert receiver.metrics.udp_enqueued_total == 1
 
     async def test_tc_ing_003_single_byte_payload(self, receiver_server: SyslogReceiverServer):
         """TC-ING-003: Kiểm tra biên 1 byte - Ký tự cực tiểu được tiếp nhận an toàn."""
@@ -731,3 +786,180 @@ class TestUDPIngestion:
         assert sent_ids == [0, 1]
         assert errors == 0
         assert pause_calls == ["pause", "resume"]
+
+    async def test_start_cancelled_or_timed_out_cleans_selector_thread_and_socket(self, monkeypatch):
+        """Kiểm tra hủy hoặc timeout start() không làm rò rỉ thread selector hay socket UDP."""
+        for delay in (0.0, 0.001):
+            server = SyslogReceiverServer(host="127.0.0.1", port=0)
+            task = asyncio.create_task(server.start())
+            if delay > 0:
+                await asyncio.sleep(delay)
+            else:
+                await asyncio.sleep(0)
+            task.cancel()
+            cancelled = False
+            try:
+                await task
+            except asyncio.CancelledError:
+                cancelled = True
+            else:
+                await server.stop()
+
+            assert server.is_running is False
+            if cancelled:
+                assert server.transport is None
+                assert server.protocol is None
+            else:
+                assert server.transport is None or server.transport.is_closing()
+            assert server._selector_thread is None
+            assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())
+
+        import app.receiver.server as server_mod
+
+        # Hủy cưỡng bức ngay khi thread selector đang mở endpoint
+        started_gate = threading.Event()
+        release_gate = threading.Event()
+        orig_create_ep = asyncio.SelectorEventLoop.create_datagram_endpoint
+
+        async def _gated_endpoint(loop_self, *args, **kwargs):
+            started_gate.set()
+            await asyncio.to_thread(release_gate.wait, 1.0)
+            return await orig_create_ep(loop_self, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio.SelectorEventLoop, "create_datagram_endpoint", _gated_endpoint)
+        server_cancel = SyslogReceiverServer(host="127.0.0.1", port=0)
+        cancel_task = asyncio.create_task(server_cancel.start())
+        await asyncio.to_thread(started_gate.wait, 2.0)
+        cancel_task.cancel()
+        release_gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await cancel_task
+
+        assert server_cancel.is_running is False
+        assert server_cancel.transport is None
+        assert server_cancel.protocol is None
+        assert server_cancel._selector_thread is None
+        assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())
+
+        gate = threading.Event()
+
+        async def _slow_endpoint(*args, **kwargs):
+            await asyncio.to_thread(gate.wait, 0.2)
+            raise RuntimeError("unreached")
+
+        monkeypatch.setattr(server_mod, "_SELECTOR_STARTUP_TIMEOUT_SEC", 0.05)
+        monkeypatch.setattr(asyncio.SelectorEventLoop, "create_datagram_endpoint", _slow_endpoint)
+
+        server_timeout = SyslogReceiverServer(host="127.0.0.1", port=0)
+        try:
+            with pytest.raises(TimeoutError):
+                await server_timeout.start()
+        finally:
+            gate.set()
+
+        assert server_timeout.is_running is False
+        assert server_timeout.transport is None
+        assert server_timeout._selector_thread is None
+        assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())
+
+    async def test_metrics_reset_mid_burst_isolates_stale_enqueue_callbacks(self):
+        """Kiểm tra reset() giữa burst không để callback cũ cộng dồn lệch udp_received_total."""
+        q: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=10)
+        metrics = ReceiverMetrics()
+        proto = SyslogUDPProtocol(queue=q, metrics=metrics)
+        old_epoch = metrics.begin_datagram()
+        metrics.reset()
+        proto.enqueue_event(
+            RawEvent(
+                payload=b"stale-packet",
+                source_ip="127.0.0.1",
+                received_at=datetime.now(timezone.utc),
+                channel="udp",
+            ),
+            epoch=old_epoch,
+        )
+        assert q.qsize() == 1
+        assert metrics.snapshot()["udp_enqueued_total"] == 0
+
+        server = SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=100)
+        await server.start()
+        try:
+            for i in range(100):
+                send_udp_datagram(f"pre-{i}".encode(), server.bound_port)
+            await asyncio.sleep(0)
+            server.metrics.reset()
+            for i in range(100):
+                send_udp_datagram(f"post-{i}".encode(), server.bound_port)
+            await asyncio.sleep(0.05)
+
+            snap = server.metrics.snapshot()
+            processed = snap["udp_enqueued_total"] + snap["udp_queue_full_drops"] + snap["udp_dropped_empty"]
+            assert processed <= snap["udp_received_total"]
+        finally:
+            await server.stop()
+
+    async def test_protocol_transport_uses_threadsafe_proxy_when_running_on_proactor(
+        self, receiver_server: SyslogReceiverServer
+    ):
+        """Kiểm tra server.protocol.transport dùng chung proxy an toàn đa luồng trên ProactorEventLoop."""
+        assert receiver_server.protocol is not None
+        assert receiver_server.protocol.transport is receiver_server.transport
+
+        assert receiver_server.protocol.transport is not None
+        receiver_server.protocol.transport.pause_reading()
+        receiver_server.protocol.transport.resume_reading()
+        receiver_server.protocol.transport.sendto(b"proxy-check", ("127.0.0.1", receiver_server.bound_port))
+
+        ev = await asyncio.wait_for(receiver_server.queue.get(), timeout=2.0)
+        assert ev.payload == b"proxy-check"
+
+    async def test_concurrent_start_calls_only_spawn_one_selector_thread(self):
+        """Kiểm tra gọi start() đồng thời không tạo 2 thread selector hay rò rỉ thread."""
+        server = SyslogReceiverServer(host="127.0.0.1", port=0)
+        await asyncio.gather(server.start(), server.start())
+        try:
+            selector_threads = [
+                t for t in threading.enumerate() if t.name.startswith("syslog-udp-selector-") and t.is_alive()
+            ]
+            assert len(selector_threads) <= 1
+            assert server.is_running is True
+        finally:
+            await server.stop()
+
+        assert server.is_running is False
+        assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())
+
+    async def test_start_cleans_up_when_rcvbuf_readback_fails(self, monkeypatch):
+        """Kiểm tra nếu đọc rcvbuf_size lỗi trong start() vẫn đóng transport và dừng thread."""
+        server = SyslogReceiverServer(host="127.0.0.1", port=0)
+
+        def _boom(_self):
+            raise OSError("simulated getsockopt failure")
+
+        monkeypatch.setattr(SyslogReceiverServer, "rcvbuf_size", property(_boom))
+        with pytest.raises(OSError, match="simulated getsockopt failure"):
+            await server.start()
+
+        assert server.is_running is False
+        assert server.transport is None
+        assert server.protocol is None
+        assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())
+
+    async def test_main_lifespan_cleans_udp_receiver_when_subsequent_config_fails(self, monkeypatch):
+        """Kiểm tra lỗi cấu hình sau receiver.start() trong lifespan vẫn dừng receiver sạch sẽ."""
+        from app.main import app
+
+        monkeypatch.setattr("app.main.bootstrap_rules_from_environment", lambda: False)
+        monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
+        monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+        monkeypatch.setenv("N42_UDP_PORT", "0")
+        monkeypatch.setenv("N42_ENABLE_UDP_CONSUMER", "true")
+        monkeypatch.setenv("N42_ENABLE_BATCH_WRITER", "true")
+        monkeypatch.setenv("N42_DATABASE_DSN", "postgresql://user:pass@127.0.0.1:5432/db")
+
+        with pytest.raises(ValueError, match="N42_ENABLE_UDP_CONSUMER"):
+            async with app.router.lifespan_context(app):
+                pass
+
+        assert app.state.syslog_receiver.is_running is False
+        assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())

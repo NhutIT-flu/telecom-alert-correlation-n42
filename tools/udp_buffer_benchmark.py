@@ -390,21 +390,23 @@ async def run_single_benchmark(
         )
         sent_count = len(sent_ids)
 
-        # Chờ ngắn cho datagram cuối kịp vào event loop trước khi báo xong gửi
+        # Chờ datagram cuối kịp vào event loop và hoàn tất đẩy sang queue trước khi báo xong gửi
         deadline = time.perf_counter() + drain_timeout_sec
         last_total = -1
         stable_ticks = 0
         while time.perf_counter() < deadline:
-            cur_total = server.metrics.udp_received_total
-            if cur_total >= sent_count:
+            snap = server.metrics.snapshot()
+            cur_received = snap["udp_received_total"]
+            cur_processed = snap["udp_enqueued_total"] + snap["udp_queue_full_drops"] + snap["udp_dropped_empty"]
+            if cur_received >= sent_count and cur_processed >= cur_received:
                 break
-            if cur_total == last_total:
+            if cur_received == last_total and cur_processed >= cur_received:
                 stable_ticks += 1
                 if stable_ticks >= 4:
                     break
             else:
                 stable_ticks = 0
-                last_total = cur_total
+                last_total = cur_received
             await asyncio.sleep(0.05)
 
         sending_done.set()
