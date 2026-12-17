@@ -1,0 +1,185 @@
+﻿Disposable database: n42_35_commit_verify_20261217054032
+Applying migrations/20261201_n42_storage_v2_fresh.sql to n42_35_commit_verify_20261217054032
+BEGIN
+psql:<stdin>:4: NOTICE:  extension "timescaledb" already exists, skipping
+CREATE EXTENSION
+CREATE DOMAIN
+CREATE TABLE
+CREATE TABLE
+psql:<stdin>:37: WARNING:  column type "character varying" used for "time_status" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "event_type" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "normalization_status" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "correlation_status" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "source_ip" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "hostname" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "vendor" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "program" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "mnemonic" does not follow best practices
+HINT:  Use datatype TEXT instead.
+psql:<stdin>:37: WARNING:  column type "character varying" used for "category" does not follow best practices
+HINT:  Use datatype TEXT instead.
+  create_hypertable
+---------------------
+ (1,public,events,t)
+(1 row)
+
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE TABLE
+ALTER TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE TRIGGER
+CREATE TRIGGER
+CREATE TABLE
+CREATE INDEX
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE TRIGGER
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE TRIGGER
+CREATE VIEW
+CREATE TABLE
+CREATE INDEX
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE FUNCTION
+CREATE TRIGGER
+CREATE TRIGGER
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE TABLE
+COMMIT
+Applying migrations/20261210_n42_38_activation_guard.sql to n42_35_commit_verify_20261217054032
+BEGIN
+CREATE FUNCTION
+DROP TRIGGER
+CREATE TRIGGER
+COMMIT
+Applying migrations/20261210_n42_38_seed_rules.sql to n42_35_commit_verify_20261217054032
+BEGIN
+DO
+COMMIT
+Applying migrations/20261210_n42_65_evidence_roles.sql to n42_35_commit_verify_20261217054032
+ALTER TABLE
+ALTER TABLE
+CREATE VIEW
+ALTER TABLE
+ALTER TABLE
+Applying migrations/20261213_n42_67_events_query_index.sql to n42_35_commit_verify_20261217054032
+BEGIN
+ALTER TABLE
+CREATE INDEX
+CREATE INDEX
+COMMIT
+Applying default-rules.sql to n42_35_commit_verify_20261217054032
+DO
+INSERT 0 1
+BEGIN
+INSERT 0 1
+UPDATE 1
+COMMIT
+ committed_in_chunk
+--------------------
+                  1
+(1 row)
+
+BEGIN
+INSERT 0 1
+psql:<stdin>:27: ERROR:  23503: insert or update on table "_hyper_1_2_chunk" violates foreign key constraint "fk_event_creator_v2"
+DETAIL:  Key (creator_raw_id, id, received_at, correlation_scope, normalization_status)=(6c59c7ad-3cde-4daf-b825-ac41fa058922, 61bdf663-8a46-4e77-9cb6-01d6179885f7, 2051-01-03 00:00:00+00, live, success) is not present in table "raw_syslogs".
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_2_chunk
+CONSTRAINT NAME:  fk_event_creator_v2
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+ orphan_commit_rejected
+------------------------
+                      1
+(1 row)
+
+INSERT 0 1
+BEGIN
+INSERT 0 1
+UPDATE 1
+psql:<stdin>:42: ERROR:  23503: insert or update on table "_hyper_1_3_chunk" violates foreign key constraint "fk_event_creator_v2"
+DETAIL:  Key (creator_raw_id, id, received_at, correlation_scope, normalization_status)=(565f6400-9377-4c0f-a55f-a59630cb2108, 8f3375af-94a4-41dc-b729-7fc126ff066a, 2051-01-05 00:00:00+00, live, success) is not present in table "raw_syslogs".
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_3_chunk
+CONSTRAINT NAME:  fk_event_creator_v2
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+ mismatched_parse_status_commit_rejected
+-----------------------------------------
+                                       1
+(1 row)
+
+INSERT 0 1
+BEGIN
+INSERT 0 1
+psql:<stdin>:58: ERROR:  23503: insert or update on table "_hyper_1_4_chunk" violates foreign key constraint "fk_event_creator_v2"
+DETAIL:  Key (creator_raw_id, id, received_at, correlation_scope, normalization_status)=(58bf459d-f1e3-45cf-8ba3-13238408f345, 1fa76386-6d3c-40df-a2e7-f2d2433b8a3b, 2051-01-07 00:00:00+00, live, success) is not present in table "raw_syslogs".
+SCHEMA NAME:  _timescaledb_internal
+TABLE NAME:  _hyper_1_4_chunk
+CONSTRAINT NAME:  fk_event_creator_v2
+LOCATION:  ri_ReportViolation, ri_triggers.c:2608
+ cross_scope_creator_commit_rejected
+-------------------------------------
+                                   1
+(1 row)
+
+INSERT 0 1
+BEGIN
+INSERT 0 1
+psql:<stdin>:72: ERROR:  23514: alert 6df87af9-7227-4381-97cc-3eb6db325290 event_count must match its linked event locators
+CONTEXT:  PL/pgSQL function n42_check_alert_event_count() line 15 at RAISE
+LOCATION:  exec_stmt_raise, pl_exec.c:3897
+ incomplete_alert_commit_rejected
+----------------------------------
+                                1
+(1 row)
+
+BEGIN
+INSERT 0 1
+INSERT 0 1
+COMMIT
+ complete_alert_committed
+--------------------------
+                        1
+(1 row)
+
+
+DB=n42_35_commit_verify_20261217054032
+Exit code=0
+Log=/home/kiet/n42-35-commit-verify.ECuiIs/commit_verify.log
