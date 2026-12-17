@@ -8,7 +8,7 @@ Lượt replay 14/12/2026 trên `9eecaaf` đã xác nhận nhận và parse 2/2 
 
 ## 2. Checklist thực hiện
 
-**Kết luận review ngày 17/12/2026.** Bản test ban đầu (`15a94b…`) đạt 6/6 trên Linux và 5/6 trên Windows Proactor. `commit_verify` đạt trên DB Storage v2 dùng một lần. Bản sau review (`f3157c…`) đã đạt ca chính với tài khoản QA và đạt 6/6 khi chạy lại trên Linux. Ca datagram 0 byte trên Windows chờ bản sửa của Long.
+**Tiến độ ngày 18/12/2026.** TL đã chấp thuận merge PR #57 tại `a432535`. Bản test sau review (`f3157c…`) đạt 6/6 trên Linux và đạt 6/6 trên Windows Proactor khi chạy với bản sửa receiver của PR #58 (`d42ee54`) trước merge. `commit_verify` đạt trên DB Storage v2 dùng một lần. Bản ghi Windows trước sửa (`15a94b…`) giữ kết quả 5/6. Còn lượt xác nhận Windows trên bản dựng tích hợp và bàn giao cho N42-73.
 
 ### Chốt DB đích và chuẩn bị môi trường
 
@@ -28,7 +28,8 @@ Lượt replay 14/12/2026 trên `9eecaaf` đã xác nhận nhận và parse 2/2 
 - [x] Lưu lệnh chạy, kết quả pytest, bộ đếm, SHA tham chiếu, lược đồ, scope, bảng expected/actual và hai locator ở mục 4.
 - [x] Chạy các ca biên và lưu expected/actual theo từng scope ở mục 5. Log lỗi xen hợp lệ, tập rỗng và bản tin sát cuối lượt đạt.
 - [x] TL chốt nghiệm thu trên cả Windows và Linux, với kết quả ghi riêng theo nền tảng.
-- [ ] Sau bản sửa của Long, chạy lại cả sáu ca trên Windows bằng cấu hình nghiệm thu. Ca 0 byte cần đạt 2 gửi, 2 nhận, 1 drop rỗng và đúng 1 raw cùng 1 event đã commit. Lưu SHA bản sửa, loop thực tế và stdout. Giữ kết quả Proactor 5/6 và lượt Selector chẩn đoán để truy vết.
+- [x] Chạy đủ sáu ca trên Windows Proactor với bản sửa receiver của PR #58 (`d42ee54`) trước merge. Kết quả `6 passed in 10.12s`. Ca 0 byte đạt 2 gửi, 2 nhận, 1 drop rỗng và đúng 1 raw cùng 1 event đã commit. [Stdout](evidence/n42-35/pytest-windows-pr58-premerge.txt)
+- [ ] Sau khi bản sửa receiver của PR #58 và bộ test N42-35 cùng có trong bản dựng tích hợp, chạy lại cả sáu ca trên Windows. Lưu SHA bản dựng, event loop và stdout. Giữ kết quả Proactor 5/6 và lượt Selector chẩn đoán để truy vết.
 - [x] Chạy đủ sáu ca trên Linux với bản test ban đầu (`15a94b…`). Log xác nhận `6 passed, 1 warning in 9.59s`.
 - [x] Chạy lại đủ sáu ca trên Linux bằng bản test sau review (`f3157c…`). Kết quả `6 passed, 1 warning in 9.32s`. [Stdout](evidence/n42-35/pytest-linux-review.txt)
 - [x] Đính kèm [stdout Linux đầy đủ](evidence/n42-35/pytest-linux-rerun.txt) và đối chiếu cả sáu scope, gồm ca tập rỗng và bộ đếm drop 0 byte.
@@ -40,7 +41,9 @@ Lượt replay 14/12/2026 trên `9eecaaf` đã xác nhận nhận và parse 2/2 
 - [x] Đưa bài test, báo cáo và bằng chứng của bản đầu (`968100b`, SHA-256 test `15a94b…`) vào PR #57. Hồ sơ bản đầu ghi Linux đạt, `commit_verify` đạt và Windows còn lỗi Proactor.
 - [x] Kiệt xác nhận N42-73 dùng DB `n42` trên lab QA `192.168.79.130:5432`, scope `live`, và cho phép chạy lượt riêng. Locator từ các lượt `replay:*` chỉ dùng làm bằng chứng kiểm thử DB.
 - [x] Chạy lượt bàn giao riêng bằng manifest `N42-74-v1`. Đọc lại đúng hai event sau `COMMIT` và xác nhận API Events trên bản dựng `968100b` trả HTTP 200 cho cả hai locator. Gói bằng chứng và bảng ánh xạ ở mục 10.
-- [ ] Commit và push bài test sau review (`f3157c…`), báo cáo cập nhật và log mới lên [PR #57](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/57). Gói bổ sung gồm bằng chứng đối soát `message` và `device_id`, kết quả sáu ca Linux và lượt bàn giao `live`.
+- [x] Push bài test sau review (`f3157c…`), bằng chứng `message` và `device_id`, kết quả sáu ca Linux và lượt bàn giao `live` lên [PR #57](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/57) tại `a432535`.
+- [x] TL đánh giá 9,3/10 và chấp thuận merge PR #57 tại `a432535`, đồng thời yêu cầu tiếp tục cập nhật bàn giao N42-73 và theo dõi kết quả Windows. [Review của TL](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/57#pullrequestreview-6396658594)
+- [ ] Cập nhật PR #57 với bằng chứng Windows trước merge của PR #58. Bổ sung kết quả nghiệm thu Windows sau khi bản sửa được tích hợp.
 - [ ] Gửi hai locator `live` cho [N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73) và ghi kết quả đối soát trên endpoint API triển khai và giao diện tại ticket đó.
 
 ## 3. Kết quả lượt chạy tay ngày 17/12/2026
@@ -123,7 +126,7 @@ QA chạy [script `commit_verify`](../docker/migrations/20261201_n42_storage_v2_
 
 ## 6. Điều kiện còn mở sau review
 
-- **Windows.** Kết quả Proactor `5 PASS, 1 FAIL` thuộc bản test ban đầu `15a94b…`. Giữ kỳ vọng `udp_dropped_empty = 1`. Sau bản sửa của Long, chạy lại cả sáu ca trên Windows và bổ sung log vào PR #57. Ca chính của bản sau review `f3157c…` đã đạt theo mục 9.
+- **Windows.** Kết quả Proactor `5 PASS, 1 FAIL` thuộc bản test ban đầu `15a94b…`. Bản sau review `f3157c…` đạt sáu ca trên Windows với receiver từ PR #58 trước merge theo mục 12. Chạy lại trên bản dựng chứa cả bộ test N42-35 và bản sửa receiver đã hợp nhất.
 - **Linux.** Bản test ban đầu `15a94b…` đạt đủ sáu ca theo mục 7. Bản sau review `f3157c…` cũng đạt đủ sáu ca trên Linux theo mục 11.
 - **Bằng chứng cho PR.** Đối chiếu kết quả theo SHA-256 file test trong stdout. Bản hiện tại là `f3157c…`; bằng chứng ca chính và bộ Linux nằm ở mục 9 và 11. Diff, stdout pytest và log `commit_verify` nằm trong `docs/evidence/n42-35/`. Lượt `live` và API/UI tiếp tục theo dõi ở N42-73.
 
@@ -173,7 +176,7 @@ Ca chính kiểm tra nguyên văn `events.message` và đối chiếu `events.de
 | `XR-001` | `Interface TenGigE0/1/0/4, changed state to Down` | `127.0.0.1` | `2d336a3f-5aa0-4af6-826f-d4444d556c61` |
 | `XR-002` | `Interface TenGigE0/1/0/4, changed state to Up` | `127.0.0.1` | `2d336a3f-5aa0-4af6-826f-d4444d556c61` |
 
-Kiểm tra âm trên bản sao dữ liệu trong bộ nhớ: thay riêng `message` hoặc `device_id` của `XR-001` đều khiến assertion thất bại. Không ghi thay đổi giả lập vào DB. Kết quả bộ sáu ca Windows Proactor ở mục 5 tiếp tục là `5 PASS, 1 FAIL`, chờ BE1 xử lý datagram 0 byte.
+Kiểm tra âm trên bản sao dữ liệu trong bộ nhớ: thay riêng `message` hoặc `device_id` của `XR-001` đều khiến assertion thất bại. Không ghi thay đổi giả lập vào DB. Kết quả Windows Proactor trước bản sửa BE1 là `5 PASS, 1 FAIL` ở mục 5. Kết quả kiểm thử PR #58 trước merge nằm ở mục 12.
 
 ## 10. Gói bằng chứng bàn giao N42-73 trên scope `live`
 
@@ -205,3 +208,15 @@ Hai locator trên sẵn sàng để chuyển cho N42-73. Bằng chứng API hi�
 | Restart `TC-INT-003` | `replay:n42-35-d9924ec3d555496199c5f1f3605a8230` | Hai locator và `raw_id` giữ nguyên, 0 gói UDP nhận sau restart. |
 
 Lượt này xác nhận bản test sau review trên Linux. Kết quả Windows Proactor của bản ban đầu được giữ ở mục 5. Hai locator `live` bàn giao API vẫn lấy từ mục 10.
+
+## 12. Kiểm thử Windows Proactor với PR #58 trước merge
+
+Lượt chạy ngày 18/12/2026 theo giờ Việt Nam đạt **`6 passed in 10.12s`**, mã thoát `0`. App và receiver chạy trên Windows với Python `3.12.10` và `ProactorEventLoop` mặc định. Mã receiver đến từ [PR #58](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/58), nhánh `feature/N42-32-udp-buffer-tuning`, SHA `d42ee54f0613a59658c57a05cb6fc8128fc0a9da`. Bài test từ N42-35 có SHA-256 `f3157c11b09be0b760218b9f61e4d633e61520770a31c4b5add5abf99c5d3b17`. Writer dùng `n42_35_writer` và kết nối đọc độc lập dùng `n42_vscode_kiet` trên DB lab `n42`, PostgreSQL `16.15`, TimescaleDB `2.31.0`. [Stdout Windows trước merge](evidence/n42-35/pytest-windows-pr58-premerge.txt)
+
+| Ca | Kết quả |
+| --- | --- |
+| Luồng chính, log lỗi xen hợp lệ, tập rỗng và bản tin sát cuối lượt | Đạt các assertion về bộ đếm, số raw/event và dữ liệu đọc lại sau commit theo từng scope. |
+| Datagram 0 byte | Scope `replay:n42-35-d73f2a2c9e73421583b63faee833af9d`. Expected và actual cùng là 2 gửi, 2 nhận, 1 drop rỗng, 1 raw và 1 event đã commit. |
+| Restart `TC-INT-003` | Scope `replay:n42-35-811895f3d0914ee393751196fbb419cd`. Giữ đúng hai locator và `raw_id`, receiver ghi nhận 0 datagram mới sau restart. |
+
+Lượt này xác nhận bản sửa trên checkout PR #58 trước merge. Lượt xác nhận Windows tiếp theo sẽ dùng SHA của bản dựng chứa cả bộ test N42-35 và bản sửa receiver đã hợp nhất.
