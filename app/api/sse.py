@@ -161,20 +161,55 @@ def _format_reset_frame(code: str, after: Optional[str] = None) -> str:
     return f"event: reset\ndata: {json.dumps(body)}\n\n"
 
 
+def _is_slow_delivery(deliver_started: float, slow_timeout_seconds: float, event_name: str, cursor_seq: int) -> bool:
+    if time.monotonic() - deliver_started > slow_timeout_seconds:
+        logger.warning("Closing slow %s SSE subscriber at cursor=%s", event_name, cursor_seq)
+        return True
+    return False
+
+
 async def build_sse_response(
     *,
     request: Request,
     limiter: StreamSlotLimiter,
-    initial_position: int,
+    resume_position: Optional[int],
+    read_initial: Callable[[], tuple[list[tuple[Any, int]], bool, int]],
+    unavailable_code: str,
+    unavailable_message: str,
+    expired_message: str,
     encode_cursor: Callable[[int], str],
     read_page: Callable[[int], tuple[list[tuple[Any, int]], bool, int]],
     serialize_item: Callable[[Any], dict[str, Any]],
     event_name: str,
     oversized_code: str,
 ) -> StreamingResponse:
-    """Khởi tạo StreamingResponse SSE với batching giới hạn, heartbeat và slow-subscriber guard."""
+    """Khởi tạo StreamingResponse SSE; giữ slot quota trước khi chạm DB để bảo vệ tải."""
     _, max_frame_bytes, keepalive_seconds, slow_timeout_seconds = validate_sse_env_config()
     await limiter.acquire()
+
+    try:
+        try:
+            _, _, watermark = await asyncio.to_thread(read_initial)
+        except StreamCursorExpired:
+            raise HTTPException(
+                status_code=410,
+                detail={"code": "CURSOR_EXPIRED", "message": expired_message},
+            ) from None
+        except EventStoreUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": unavailable_code, "message": unavailable_message},
+            ) from None
+        if resume_position is not None and resume_position > watermark:
+            raise HTTPException(
+                status_code=410,
+                detail={"code": "CURSOR_EXPIRED", "message": expired_message},
+            )
+    except BaseException:
+        await limiter.release()
+        raise
+
+    initial_position = resume_position if resume_position is not None else watermark
 
     async def frames() -> AsyncIterator[str]:
         current = initial_position
@@ -187,6 +222,9 @@ async def build_sse_response(
                 return
             except EventStoreUnavailable:
                 return
+            if current > watermark:
+                yield _format_reset_frame("CURSOR_EXPIRED", encode_cursor(watermark))
+                return
 
             if items:
                 batch: list[dict[str, Any]] = []
@@ -195,6 +233,13 @@ async def build_sse_response(
                     item = serialize_item(raw_item)
                     seq_cursor = encode_cursor(sequence)
                     if _frame_byte_size(event_name, seq_cursor, [item]) > max_frame_bytes:
+                        if batch:
+                            deliver_started = time.monotonic()
+                            yield _format_data_frame(event_name, encode_cursor(batch_last), batch)
+                            current = batch_last
+                            batch = []
+                            if _is_slow_delivery(deliver_started, slow_timeout_seconds, event_name, current):
+                                return
                         yield _format_reset_frame(oversized_code, encode_cursor(current))
                         return
                     if batch and _frame_byte_size(event_name, seq_cursor, batch + [item]) > max_frame_bytes:
@@ -202,8 +247,7 @@ async def build_sse_response(
                         deliver_started = time.monotonic()
                         yield frame
                         current = batch_last
-                        if time.monotonic() - deliver_started > slow_timeout_seconds:
-                            logger.warning("Closing slow %s SSE subscriber at cursor=%s", event_name, current)
+                        if _is_slow_delivery(deliver_started, slow_timeout_seconds, event_name, current):
                             return
                         batch = []
                     batch.append(item)
@@ -213,8 +257,7 @@ async def build_sse_response(
                     deliver_started = time.monotonic()
                     yield frame
                     current = batch_last
-                    if time.monotonic() - deliver_started > slow_timeout_seconds:
-                        logger.warning("Closing slow %s SSE subscriber at cursor=%s", event_name, current)
+                    if _is_slow_delivery(deliver_started, slow_timeout_seconds, event_name, current):
                         return
 
             if not more and watermark > current:

@@ -102,7 +102,7 @@ def read(
                 oldest = int(boundary["oldest"]) if boundary else 1
     except psycopg2.Error:
         raise EventStoreUnavailable() from None
-    if check_expiry and after < oldest - 1:
+    if check_expiry and (after < oldest - 1 or after > watermark):
         raise StreamCursorExpired()
     return [(row["payload"], int(row["publish_sequence"])) for row in rows[:limit]], len(rows) > limit, watermark
 

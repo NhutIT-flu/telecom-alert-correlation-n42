@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from typing import Annotated, Any, Optional
 
@@ -79,6 +78,11 @@ def catch_up(
             status_code=503,
             detail={"code": "EVENT_STORE_UNAVAILABLE", "message": "Event store is unavailable"},
         ) from None
+    if position > watermark:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "CURSOR_EXPIRED", "message": "Stream cursor expired past outbox retention"},
+        )
 
     next_seq = items[-1][1] if more and items else watermark
     return EventCatchUpResponse(
@@ -109,31 +113,20 @@ async def event_stream(
     position = _decode_event_cursor(resume_token, fh) if resume_token is not None else 0
     dsn = get_store_dsn("EVENT_STORE_UNAVAILABLE")
 
-    try:
-        _, _, watermark = await asyncio.to_thread(
-            stream_store.read,
+    return await build_sse_response(
+        request=request,
+        limiter=_limiter,
+        resume_position=position if resume_token is not None else None,
+        read_initial=lambda: stream_store.read(
             dsn,
             **filters,
             after=position,
             limit=1,
             check_expiry=bool(resume_token),
-        )
-    except StreamCursorExpired:
-        raise HTTPException(
-            status_code=410,
-            detail={"code": "CURSOR_EXPIRED", "message": "Stream cursor expired past outbox retention"},
-        ) from None
-    except EventStoreUnavailable:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "EVENT_STORE_UNAVAILABLE", "message": "Event store is unavailable"},
-        ) from None
-
-    initial_position = position if resume_token else watermark
-    return await build_sse_response(
-        request=request,
-        limiter=_limiter,
-        initial_position=initial_position,
+        ),
+        unavailable_code="EVENT_STORE_UNAVAILABLE",
+        unavailable_message="Event store is unavailable",
+        expired_message="Stream cursor expired past outbox retention",
         encode_cursor=lambda seq: stream_store.encode(seq, fh),
         read_page=lambda seq: stream_store.read(dsn, **filters, after=seq, limit=100),
         serialize_item=lambda view: view.model_dump(mode="json"),

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from typing import Annotated, Any, Optional
 
@@ -75,7 +74,7 @@ def catch_up(
     rule_key: Annotated[Optional[str], Query()] = None,
     signal_status: Annotated[Optional[str], Query()] = None,
     workflow_status: Annotated[Optional[str], Query()] = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> dict[str, Any]:
     """REST catch-up cho các snapshot alert đã commit sau `after` theo bộ lọc hiện hành."""
     filters = _parse_alert_filters(from_time, to_time, hostname, rule_key, signal_status, workflow_status)
@@ -94,6 +93,11 @@ def catch_up(
             status_code=503,
             detail={"code": "ALERT_STORE_UNAVAILABLE", "message": "Alert store is unavailable"},
         ) from None
+    if position > watermark:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "CURSOR_EXPIRED", "message": "Alert stream cursor expired past outbox retention"},
+        )
 
     next_seq = items[-1][1] if more and items else watermark
     return {
@@ -125,31 +129,20 @@ async def alert_stream(
     position = _decode_alert_cursor(resume_token, fh) if resume_token is not None else 0
     dsn = get_store_dsn("ALERT_STORE_UNAVAILABLE")
 
-    try:
-        _, _, watermark = await asyncio.to_thread(
-            store.read,
+    return await build_sse_response(
+        request=request,
+        limiter=_limiter,
+        resume_position=position if resume_token is not None else None,
+        read_initial=lambda: store.read(
             dsn,
             **filters,
             after=position,
             limit=1,
             check_expiry=bool(resume_token),
-        )
-    except StreamCursorExpired:
-        raise HTTPException(
-            status_code=410,
-            detail={"code": "CURSOR_EXPIRED", "message": "Alert stream cursor expired past outbox retention"},
-        ) from None
-    except EventStoreUnavailable:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "ALERT_STORE_UNAVAILABLE", "message": "Alert store is unavailable"},
-        ) from None
-
-    initial_position = position if resume_token else watermark
-    return await build_sse_response(
-        request=request,
-        limiter=_limiter,
-        initial_position=initial_position,
+        ),
+        unavailable_code="ALERT_STORE_UNAVAILABLE",
+        unavailable_message="Alert store is unavailable",
+        expired_message="Alert stream cursor expired past outbox retention",
         encode_cursor=lambda seq: store.encode(seq, fh),
         read_page=lambda seq: store.read(dsn, **filters, after=seq, limit=100),
         serialize_item=lambda alert: alert,

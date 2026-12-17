@@ -1,6 +1,6 @@
 # Hợp đồng Luồng Cập nhật Trực tiếp (N42-51) — SSE + REST Catch-up
 
-**Trạng thái:** ĐỀ XUẤT v1.0.0-draft (chờ TL, BE3 và FE xác nhận trước khi đưa vào tích hợp chính thức)  
+**Trạng thái:** ĐỀ XUẤT v1.0.0-draft (tham khảo phương án SSE & outbox tại PR #51 — chưa merge vào `main`; chờ TL, BE3 và FE xác nhận trước khi chốt tích hợp)  
 **Ticket:** N42-51 · **Phụ trách:** Phạm Hoàng Long (BE1) · **Phối hợp:** N42-62, N42-67, N42-53, N42-85, N42-58  
 **Đặc tả OpenAPI:** [openapi-stream-v1.yaml](openapi-stream-v1.yaml) (bổ sung cho [openapi-v1.yaml](openapi-v1.yaml))
 
@@ -38,8 +38,8 @@ data: {"items":[{"id":"11111111-1111-4111-8111-111111111111","event_timestamp":"
 ```
 
 ### 2.2. Kênh Alert tương quan (`AlertView`)
-- **SSE:** `GET /api/v1/alerts/stream[?from=<UTC>&to=<UTC>&hostname=...&rule_key=...&signal_status=...&workflow_status=...&after=<cursor>]`
-- **REST Catch-up:** `GET /api/v1/alerts/changes?after=<cursor>[&from=<UTC>&to=<UTC>&hostname=...&rule_key=...&signal_status=...&workflow_status=...&limit=<1..500>]`
+- **SSE:** `GET /api/v1/alerts/stream[?after=<cursor>&from=<UTC>&to=<UTC>&hostname=...&rule_key=...&signal_status=...&workflow_status=...]` (tương thích ngược với dạng tối giản chỉ dùng `after` ở PR #51; các bộ lọc bổ sung hoàn toàn tùy chọn)
+- **REST Catch-up:** `GET /api/v1/alerts/changes?after=<cursor>[&limit=<1..500>&from=<UTC>&to=<UTC>&hostname=...&rule_key=...&signal_status=...&workflow_status=...]` (mặc định `limit=100`, giữ tương thích tham số `limit` ở PR #51)
 - **Ràng buộc:**
   - Bộ lọc khớp với `GET /api/v1/alerts`: `from` (`last_seen >= from`), `to` (`last_seen < to`, `from < to`), `hostname`, `rule_key`, `signal_status` (`active | recovered`), `workflow_status` (`new | acknowledged | closed`).
   - Dữ liệu lấy từ `alert_stream_outbox` (được ghi qua trigger `trg_alert_stream_publish` trên `alert_state_history` ở `correlation_scope = 'live'`). Mỗi bản tin là full snapshot alert ở `state_version` tương ứng.
@@ -65,8 +65,8 @@ data: {"items":[{"id":"22222222-2222-4222-8222-222222222222","incident_name":"Ci
 - **Chống trùng phía nhận (FE):**
   - Event: khử trùng theo `(id, received_at)` (hoặc `id`).
   - Alert: upsert theo `id` và **chỉ cập nhật khi `incoming.state_version > current.state_version`**.
-- **Giới hạn tài nguyên & Client đọc chậm:**
-  - Số kết nối SSE đồng thời tối đa: **`20` / endpoint / process** (`N42_SSE_MAX_STREAMS`, mặc định `20`); vượt ngưỡng trả `429 TOO_MANY_STREAMS`. Đóng stream ngay trước frame đầu vẫn giải phóng slot an toàn.
+- **Giới hạn tài nguyên & Client đọc chậm (Hardening bổ sung trên nền PR #51):**
+  - Số kết nối SSE đồng thời tối đa: **`20` / endpoint / process** (`N42_SSE_MAX_STREAMS`, mặc định `20`); vượt ngưỡng trả `429 TOO_MANY_STREAMS`. Quota được kiểm tra và giữ **trước** truy vấn DB khởi tạo để bảo vệ tải PostgreSQL; mọi lỗi khởi tạo (`410`/`503`) hoặc đóng stream ngay trước frame đầu đều giải phóng slot an toàn.
   - Kích thước tối đa mỗi frame SSE: **`65536` bytes (64 KiB)** tính cả phần vỏ SSE (`id:`, `event:`, `data:`, `"count"`, `\n\n`) (`N42_SSE_MAX_FRAME_BYTES`). Item đơn lẻ vượt quá ngưỡng → gửi `event: reset` mã `OVERSIZED_EVENT` / `OVERSIZED_ALERT` kèm `after` và đóng kết nối.
   - Heartbeat khi rỗi: comment `: keep-alive` mỗi `N42_SSE_KEEPALIVE_SECONDS` (mặc định `1.0s`), không tăng cursor.
   - Client chậm / treo (`N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS`, mặc định `15.0s`): nếu việc giao một frame vượt ngưỡng timeout, server **đóng ngay kết nối** (không đẩy thêm frame lên socket đang nghẽn) để giải phóng slot và tránh phình RAM; client kết nối lại bằng cursor cuối đã nhận.
@@ -74,7 +74,7 @@ data: {"items":[{"id":"22222222-2222-4222-8222-222222222222","incident_name":"Ci
 
 ---
 
-## 4. Bảng xác nhận liên module (chờ ký trước khi đóng N42-51)
+## 4. Bảng xác nhận liên module (chờ xác nhận trước khi đóng N42-51)
 
 | Vai trò | Thành viên | Nội dung cần xác nhận | Trạng thái |
 |---|---|---|---|

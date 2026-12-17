@@ -1,7 +1,8 @@
 """TimescaleDB Storage v2 integration tests for N42-51 SSE & REST catch-up streams.
 
-Runs against `N42_DATABASE_DSN` if provided, or spins up an ephemeral TimescaleDB
-container using Docker. Skips cleanly when neither DSN nor Docker is available.
+Always spins up an ephemeral, isolated TimescaleDB container using Docker so tests
+never mutate or prune outbox rows on a shared `N42_DATABASE_DSN`. Skips cleanly
+when Docker is unavailable.
 """
 
 from __future__ import annotations
@@ -9,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import re
 import socket
@@ -79,13 +79,8 @@ def _wait_for_postgres(container: str) -> None:
 
 @pytest.fixture(scope="module")
 def timescaledb_dsn() -> Iterator[str]:
-    env_dsn = os.getenv("N42_DATABASE_DSN")
-    if env_dsn:
-        yield env_dsn
-        return
-
     if not _docker_available():
-        pytest.skip("Neither N42_DATABASE_DSN nor Docker is available for TimescaleDB integration tests")
+        pytest.skip("Docker Engine is required for isolated TimescaleDB stream integration tests")
 
     port = _find_free_port()
     container = f"n42-stream-it-{uuid4().hex[:8]}"
@@ -260,6 +255,14 @@ def test_event_stream_end_to_end_with_ios_xr_samples(timescaledb_dsn: str, monke
     )
     assert expired_resp.status_code == 410
     assert expired_resp.json()["detail"]["code"] == "CURSOR_EXPIRED"
+
+    # Cursor ahead of DB watermark (e.g. after DB reset) must also expire cleanly -> 410
+    future_resp = client.get(
+        "/api/v1/events",
+        params={"from": start.isoformat(), "vendor": "cisco", "after": event_store.encode(9999, fh)},
+    )
+    assert future_resp.status_code == 410
+    assert future_resp.json()["detail"]["code"] == "CURSOR_EXPIRED"
 
 
 def test_alert_stream_trigger_filters_and_expiry(timescaledb_dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
