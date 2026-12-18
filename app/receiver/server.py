@@ -219,14 +219,26 @@ class _BoundedEventLoopBridge:
             self._pending.clear()
             self._warned_full_episode = False
 
+        next_idx = 0
         try:
             for idx, (event, epoch) in enumerate(batch):
                 if self._closed:
-                    for _, rem_epoch in batch[idx:]:
-                        self._metrics.record_handoff_drop(rem_epoch)
                     break
-                proto.enqueue_event(event, epoch=epoch)
+                try:
+                    proto.enqueue_event(event, epoch=epoch)
+                except Exception as exc:
+                    self._metrics.record_error(epoch)
+                    logger.error(
+                        "Unexpected error while flushing buffered UDP event from %s: %s",
+                        event.source_ip,
+                        exc,
+                        exc_info=True,
+                    )
+                next_idx = idx + 1
         finally:
+            if next_idx < len(batch):
+                for _, rem_epoch in batch[next_idx:]:
+                    self._metrics.record_handoff_drop(rem_epoch)
             batch.clear()
             with self._lock:
                 if not self._closed and self._pending and not self._caller_loop.is_closed():

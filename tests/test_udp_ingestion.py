@@ -1050,7 +1050,7 @@ class TestUDPIngestion:
         import app.receiver.server as server_mod
 
         monkeypatch.setattr(server_mod, "_is_proactor_loop", lambda _loop: True)
-        server = SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=2)
+        server = SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=3)
         await server.start()
         try:
             bridge = server._handoff_bridge
@@ -1068,22 +1068,30 @@ class TestUDPIngestion:
                 return orig_enqueue(event, epoch=epoch)
 
             monkeypatch.setattr(server.protocol, "enqueue_event", _flaky_enqueue)
-            bridge._pending.append(
-                (
-                    RawEvent(
-                        payload=b"will-fail",
-                        source_ip="127.0.0.1",
-                        received_at=datetime.now(timezone.utc),
-                        channel="udp",
-                    ),
-                    server.metrics.generation,
+            now_utc = datetime.now(timezone.utc)
+            epoch = server.metrics.generation
+            for payload in (b"will-fail", b"valid-1", b"valid-2"):
+                bridge._pending.append(
+                    (
+                        RawEvent(
+                            payload=payload,
+                            source_ip="127.0.0.1",
+                            received_at=now_utc,
+                            channel="udp",
+                        ),
+                        epoch,
+                    )
                 )
-            )
-            with pytest.raises(RuntimeError, match="simulated flush error"):
-                bridge.flush()
+
+            bridge.flush()
 
             assert bridge.pending_count == 0
             assert bridge.flush_scheduled is False
+            snap_flush = server.metrics.snapshot()
+            assert snap_flush["udp_errors"] == 1
+            assert snap_flush["udp_enqueued_total"] == 2
+            assert (await asyncio.wait_for(server.queue.get(), timeout=1.0)).payload == b"valid-1"
+            assert (await asyncio.wait_for(server.queue.get(), timeout=1.0)).payload == b"valid-2"
 
             # Gửi gói tiếp theo sau exception vẫn chạy bình thường
             send_udp_datagram(b"after-error", server.bound_port)
@@ -1091,7 +1099,7 @@ class TestUDPIngestion:
             assert ev.payload == b"after-error"
 
             # Gửi dồn trong khi main loop tạm dừng rồi stop() phải giải phóng hết buffer trung gian
-            for i in range(6):
+            for i in range(8):
                 send_udp_datagram(f"stop-drop-{i}".encode(), server.bound_port)
             time.sleep(0.05)
         finally:
