@@ -25,6 +25,7 @@ from app.api.rate_limiter import (
     RateLimitHeaderMiddleware,
 )
 from app.api.rules import router as rules_router, rule_read_lifespan
+from app.api.statistics import router as statistics_router
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
     DEFAULT_ROTATION_MODE,
@@ -294,6 +295,7 @@ def create_app() -> FastAPI:
     application.include_router(health_router, prefix="/api", tags=["Health"])
     application.include_router(ingest_router, prefix="/api")
     application.include_router(events_router, prefix="/api")
+    application.include_router(statistics_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
     if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(rules_router, prefix="/api")
