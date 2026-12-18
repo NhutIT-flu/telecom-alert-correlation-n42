@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 import socket
 import threading
+import time
 import pytest
 
 from app.models.raw_event import RawEvent
@@ -234,15 +235,21 @@ class TestUDPIngestion:
         )
         await server.start()
         try:
-            # Gửi 5 gói vào queue có dung lượng tối đa 3
-            for i in range(5):
+            # Lấp đầy 3 chỗ của queue trước, sau đó gửi tiếp 2 gói để kiểm tra chính xác QueueFull
+            for i in range(3):
                 send_udp_datagram(f"packet-{i}".encode(), server.bound_port)
+            deadline = asyncio.get_running_loop().time() + 1.0
+            while small_queue.qsize() < 3 and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
 
+            for i in range(3, 5):
+                send_udp_datagram(f"packet-{i}".encode(), server.bound_port)
             await asyncio.sleep(0.05)
 
             assert small_queue.qsize() == 3
             assert metrics.udp_received_total == 5
             assert metrics.udp_queue_full_drops == 2
+            assert metrics.udp_handoff_drops == 0
         finally:
             await server.stop()
 
@@ -894,7 +901,12 @@ class TestUDPIngestion:
             await asyncio.sleep(0.05)
 
             snap = server.metrics.snapshot()
-            processed = snap["udp_enqueued_total"] + snap["udp_queue_full_drops"] + snap["udp_dropped_empty"]
+            processed = (
+                snap["udp_enqueued_total"]
+                + snap["udp_queue_full_drops"]
+                + snap["udp_handoff_drops"]
+                + snap["udp_dropped_empty"]
+            )
             assert processed <= snap["udp_received_total"]
         finally:
             await server.stop()
@@ -964,3 +976,184 @@ class TestUDPIngestion:
 
         assert app.state.syslog_receiver.is_running is False
         assert not any(t.name.startswith("syslog-udp-selector-") and t.is_alive() for t in threading.enumerate())
+
+    async def test_handoff_buffer_bounded_when_main_loop_stalled(self, monkeypatch):
+        """TL review: queue_size=2, tạm dừng main loop 150ms, gửi 32 gói -> không tích tụ callback/buffer."""
+        import app.receiver.server as server_mod
+
+        monkeypatch.setattr(server_mod, "_is_proactor_loop", lambda _loop: True)
+        loop = asyncio.get_running_loop()
+        scheduled_flushes = 0
+        orig_call_soon_threadsafe = loop.call_soon_threadsafe
+
+        def _spy_call_soon_threadsafe(callback, *args, **kwargs):
+            nonlocal scheduled_flushes
+            if getattr(callback, "__name__", "") == "flush":
+                scheduled_flushes += 1
+            return orig_call_soon_threadsafe(callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", _spy_call_soon_threadsafe)
+
+        server = SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=2)
+        await server.start()
+        try:
+            bridge = server._handoff_bridge
+            assert bridge is not None
+
+            for i in range(32):
+                send_udp_datagram(f"<134>Nov 06 15:00:00 sw-01 %TEST-5-BURST: msg-{i}".encode(), server.bound_port)
+
+            # Tạm dừng event loop chính 150ms để mô phỏng downstream/main loop bị chậm
+            time.sleep(0.15)
+            deadline = time.monotonic() + 1.0
+            while server.metrics.udp_received_total < 32 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            assert server.queue.qsize() == 0
+            assert bridge.pending_count == 2
+            assert scheduled_flushes == 1
+
+            # Cho event loop chính chạy lại để xả phần tử đã giữ trong buffer trung gian
+            await asyncio.sleep(0.05)
+
+            snap = server.metrics.snapshot()
+            assert server.queue.qsize() == 2
+            assert bridge.pending_count == 0
+            assert bridge.flush_scheduled is False
+            assert snap["udp_received_total"] == 32
+            assert snap["udp_enqueued_total"] == 2
+            assert snap["udp_handoff_drops"] == 30
+            assert snap["udp_queue_full_drops"] == 0
+            assert snap["udp_errors"] == 0
+
+            # Rút queue và kiểm tra nhận tiếp b"" + gói hợp lệ vẫn hoạt động chuẩn
+            for _ in range(2):
+                server.queue.get_nowait()
+
+            valid_after = (
+                b"LC/0/1/CPU0:Nov 13 09:06:45.781 +07: ifmgr[193]: "
+                b"%PKT_INFRA-LINK-3-UPDOWN : Interface TenGigE0/1/0/4, changed state to Down"
+            )
+            send_udp_datagram(b"", server.bound_port)
+            send_udp_datagram(valid_after, server.bound_port)
+            ev = await asyncio.wait_for(server.queue.get(), timeout=2.0)
+            assert ev.payload == valid_after
+            snap_after = server.metrics.snapshot()
+            assert snap_after["udp_received_total"] == 34
+            assert snap_after["udp_dropped_empty"] == 1
+            assert snap_after["udp_enqueued_total"] == 3
+        finally:
+            await server.stop()
+
+    async def test_handoff_bridge_releases_resources_on_exception_and_restart(self, monkeypatch):
+        """TL review: Giải phóng buffer & cờ flush khi callback lỗi, stop hoặc restart server."""
+        import app.receiver.server as server_mod
+
+        monkeypatch.setattr(server_mod, "_is_proactor_loop", lambda _loop: True)
+        server = SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=2)
+        await server.start()
+        try:
+            bridge = server._handoff_bridge
+            assert bridge is not None
+            assert server.protocol is not None
+
+            orig_enqueue = server.protocol.enqueue_event
+            raised_once = False
+
+            def _flaky_enqueue(event, *, epoch=None):
+                nonlocal raised_once
+                if not raised_once:
+                    raised_once = True
+                    raise RuntimeError("simulated flush error")
+                return orig_enqueue(event, epoch=epoch)
+
+            monkeypatch.setattr(server.protocol, "enqueue_event", _flaky_enqueue)
+            bridge._pending.append(
+                (
+                    RawEvent(
+                        payload=b"will-fail",
+                        source_ip="127.0.0.1",
+                        received_at=datetime.now(timezone.utc),
+                        channel="udp",
+                    ),
+                    server.metrics.generation,
+                )
+            )
+            with pytest.raises(RuntimeError, match="simulated flush error"):
+                bridge.flush()
+
+            assert bridge.pending_count == 0
+            assert bridge.flush_scheduled is False
+
+            # Gửi gói tiếp theo sau exception vẫn chạy bình thường
+            send_udp_datagram(b"after-error", server.bound_port)
+            ev = await asyncio.wait_for(server.queue.get(), timeout=2.0)
+            assert ev.payload == b"after-error"
+
+            # Gửi dồn trong khi main loop tạm dừng rồi stop() phải giải phóng hết buffer trung gian
+            for i in range(6):
+                send_udp_datagram(f"stop-drop-{i}".encode(), server.bound_port)
+            time.sleep(0.05)
+        finally:
+            await server.stop()
+
+        assert bridge.pending_count == 0
+        assert bridge.flush_scheduled is False
+
+        # Restart trên cùng instance phải tạo cầu nối mới sạch và nhận bình thường
+        server.metrics.reset()
+        await server.start()
+        try:
+            send_udp_datagram(b"", server.bound_port)
+            send_udp_datagram(b"after-restart", server.bound_port)
+            ev_restart = await asyncio.wait_for(server.queue.get(), timeout=2.0)
+            assert ev_restart.payload == b"after-restart"
+            snap = server.metrics.snapshot()
+            assert snap["udp_received_total"] == 2
+            assert snap["udp_dropped_empty"] == 1
+            assert snap["udp_enqueued_total"] == 1
+        finally:
+            await server.stop()
+
+    async def test_stop_mid_burst_preserves_exact_metrics_accounting(self, monkeypatch):
+        """Kiểm tra 10 vòng stop() ngay giữa burst 100 gói không làm hụt tổng đối soát metrics."""
+        import app.receiver.server as server_mod
+
+        monkeypatch.setattr(server_mod, "_is_proactor_loop", lambda _loop: True)
+
+        for _ in range(10):
+            srv = SyslogReceiverServer(host="127.0.0.1", port=0, queue_size=10)
+            await srv.start()
+            try:
+                for i in range(100):
+                    send_udp_datagram(f"burst-{i}".encode(), srv.bound_port)
+            finally:
+                await srv.stop()
+
+            snap = srv.metrics.snapshot()
+            accounted = (
+                snap["udp_enqueued_total"]
+                + snap["udp_queue_full_drops"]
+                + snap["udp_handoff_drops"]
+                + snap["udp_dropped_empty"]
+                + snap["udp_errors"]
+            )
+            assert accounted == snap["udp_received_total"]
+            assert srv._handoff_bridge is None
+
+    async def test_benchmark_report_includes_udp_handoff_drops(self):
+        """Kiểm tra BenchmarkRunResult và báo cáo Markdown xuất trường udp_handoff_drops."""
+        result = await bench.run_single_benchmark(
+            label="Handoff-Report",
+            so_rcvbuf=262144,
+            queue_size=100,
+            count=10,
+            rate_pps=0,
+            payload_bytes=0,
+            consumer_delay_ms=0.0,
+            drain_timeout_sec=1.0,
+        )
+        assert result.udp_handoff_drops == 0
+        report = bench.format_markdown_report([result], count=10, payload_bytes=0)
+        assert "Loại cầu nối" in report
+        assert "udp_handoff_drops" in report

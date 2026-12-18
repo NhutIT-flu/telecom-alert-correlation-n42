@@ -12,6 +12,7 @@ class ReceiverMetrics:
     udp_truncated_total: int = 0
     udp_dropped_empty: int = 0
     udp_queue_full_drops: int = 0
+    udp_handoff_drops: int = 0
     udp_errors: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     _generation: int = field(default=0, init=False, repr=False, compare=False)
@@ -47,6 +48,11 @@ class ReceiverMetrics:
             if epoch is None or epoch == self._generation:
                 self.udp_queue_full_drops += 1
 
+    def record_handoff_drop(self, epoch: Optional[int] = None) -> None:
+        with self._lock:
+            if epoch is None or epoch == self._generation:
+                self.udp_handoff_drops += 1
+
     def record_error(self, epoch: Optional[int] = None) -> None:
         with self._lock:
             if epoch is None or epoch == self._generation:
@@ -61,6 +67,7 @@ class ReceiverMetrics:
                 "udp_truncated_total": self.udp_truncated_total,
                 "udp_dropped_empty": self.udp_dropped_empty,
                 "udp_queue_full_drops": self.udp_queue_full_drops,
+                "udp_handoff_drops": self.udp_handoff_drops,
                 "udp_errors": self.udp_errors,
             }
 
@@ -73,4 +80,5 @@ class ReceiverMetrics:
             self.udp_truncated_total = 0
             self.udp_dropped_empty = 0
             self.udp_queue_full_drops = 0
+            self.udp_handoff_drops = 0
             self.udp_errors = 0

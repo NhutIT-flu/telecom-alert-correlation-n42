@@ -1,9 +1,10 @@
 import asyncio
+from collections import deque
 import logging
 import socket
 import sys
 import threading
-from typing import Any, Callable, Dict, Optional, cast
+from typing import Any, Callable, Deque, Dict, Optional, Tuple, cast
 
 from app.models.raw_event import RawEvent
 from app.receiver.metrics import ReceiverMetrics
@@ -119,6 +120,148 @@ class _ThreadSafeDatagramTransport:
         return getattr(self._raw_transport, name)
 
 
+class _BoundedEventLoopBridge:
+    """Cầu nối chuyển RawEvent có giới hạn từ selector thread sang main event loop.
+
+    Giới hạn số phần tử chờ chuyển tối đa bằng ``max_pending`` và chỉ đăng ký tối đa
+    một callback flush tại một thời điểm trên ``caller_loop``, tránh tích tụ callback
+    và payload ngoài ``queue_size`` khi event loop chính chậm hoặc bị chặn.
+    """
+
+    def __init__(
+        self,
+        caller_loop: asyncio.AbstractEventLoop,
+        caller_thread_id: int,
+        metrics: ReceiverMetrics,
+        max_pending: int,
+    ) -> None:
+        self._caller_loop = caller_loop
+        self._caller_thread_id = caller_thread_id
+        self._metrics = metrics
+        self._max_pending = max(1, max_pending)
+        self._protocol: Optional[SyslogUDPProtocol] = None
+        self._lock = threading.Lock()
+        self._pending: Deque[Tuple[RawEvent, int]] = deque()
+        self._flush_scheduled: bool = False
+        self._closed: bool = False
+        self._warned_full_episode: bool = False
+
+    def bind_protocol(self, protocol: SyslogUDPProtocol) -> None:
+        self._protocol = protocol
+
+    @property
+    def pending_count(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
+    @property
+    def flush_scheduled(self) -> bool:
+        with self._lock:
+            return self._flush_scheduled
+
+    def submit(self, event: RawEvent, epoch: int) -> None:
+        proto = self._protocol
+        if threading.get_ident() == self._caller_thread_id:
+            if proto is not None:
+                proto.enqueue_event(event, epoch=epoch)
+            return
+
+        need_schedule = False
+        dropped = False
+        should_warn = False
+
+        with self._lock:
+            if self._closed or proto is None or self._caller_loop.is_closed():
+                if proto is not None:
+                    self._metrics.record_handoff_drop(epoch)
+                return
+            if len(self._pending) >= self._max_pending:
+                dropped = True
+                if not self._warned_full_episode:
+                    self._warned_full_episode = True
+                    should_warn = True
+            else:
+                self._pending.append((event, epoch))
+                if not self._flush_scheduled:
+                    self._flush_scheduled = True
+                    need_schedule = True
+
+        if dropped:
+            self._metrics.record_handoff_drop(epoch)
+            if should_warn:
+                logger.warning(
+                    "UDP selector handoff buffer is full (%d items); dropping packet from %s",
+                    self._max_pending,
+                    event.source_ip,
+                )
+            return
+
+        if need_schedule:
+            try:
+                self._caller_loop.call_soon_threadsafe(self.flush)
+            except RuntimeError:
+                self.close_and_clear(record_drops=True)
+
+    def flush(self) -> None:
+        proto = self._protocol
+        if proto is None:
+            with self._lock:
+                self._pending.clear()
+                self._flush_scheduled = False
+            return
+
+        with self._lock:
+            if self._closed or not self._pending:
+                self._flush_scheduled = False
+                self._warned_full_episode = False
+                return
+            batch = list(self._pending)
+            self._pending.clear()
+            self._warned_full_episode = False
+
+        try:
+            for idx, (event, epoch) in enumerate(batch):
+                if self._closed:
+                    for _, rem_epoch in batch[idx:]:
+                        self._metrics.record_handoff_drop(rem_epoch)
+                    break
+                proto.enqueue_event(event, epoch=epoch)
+        finally:
+            batch.clear()
+            with self._lock:
+                if not self._closed and self._pending and not self._caller_loop.is_closed():
+                    try:
+                        self._caller_loop.call_soon(self.flush)
+                        self._flush_scheduled = True
+                    except RuntimeError:
+                        dropped_epochs = [epoch for _, epoch in self._pending]
+                        self._pending.clear()
+                        self._flush_scheduled = False
+                        for rem_epoch in dropped_epochs:
+                            self._metrics.record_handoff_drop(rem_epoch)
+                else:
+                    self._flush_scheduled = False
+
+    def begin_shutdown(self) -> None:
+        """Ngừng nhận thêm gói và ngăn flush() đẩy thêm vào queue chính khi đang stop()."""
+        with self._lock:
+            self._closed = True
+            self._flush_scheduled = False
+            self._warned_full_episode = False
+
+    def close_and_clear(self, *, record_drops: bool = False) -> None:
+        dropped_epochs: list[int] = []
+        with self._lock:
+            self._closed = True
+            if record_drops and self._pending:
+                dropped_epochs = [epoch for _, epoch in self._pending]
+            self._pending.clear()
+            self._flush_scheduled = False
+            self._warned_full_episode = False
+        for epoch in dropped_epochs:
+            self._metrics.record_handoff_drop(epoch)
+
+
 class SyslogReceiverServer:
     """Quản lý vòng đời máy chủ tiếp nhận Syslog UDP (Module M1 - BE1)."""
 
@@ -152,6 +295,7 @@ class SyslogReceiverServer:
         self._lifecycle_lock: asyncio.Lock = asyncio.Lock()
         self._selector_loop: Optional[asyncio.AbstractEventLoop] = None
         self._selector_thread: Optional[threading.Thread] = None
+        self._handoff_bridge: Optional[_BoundedEventLoopBridge] = None
 
     @property
     def is_running(self) -> bool:
@@ -252,11 +396,15 @@ class SyslogReceiverServer:
 
         target_loop = selector_loop if selector_loop is not None else self._selector_loop
         target_thread = selector_thread if selector_thread is not None else self._selector_thread
+        bridge = self._handoff_bridge
         if selector_loop is None:
             self._selector_loop = None
+            self._handoff_bridge = None
         if selector_thread is None:
             self._selector_thread = None
 
+        if bridge is not None:
+            bridge.begin_shutdown()
         if target_loop is not None and not target_loop.is_closed():
             try:
                 target_loop.call_soon_threadsafe(target_loop.stop)
@@ -264,6 +412,9 @@ class SyslogReceiverServer:
                 pass
         if target_thread is not None and target_thread.is_alive():
             target_thread.join(timeout=2.0)
+
+        if bridge is not None:
+            bridge.close_and_clear(record_drops=True)
 
     async def _start_on_selector_thread(
         self,
@@ -275,19 +426,18 @@ class SyslogReceiverServer:
         abort_event = threading.Event()
         state_lock = threading.Lock()
         startup_state: Dict[str, Any] = {}
-        protocol_holder: Dict[str, SyslogUDPProtocol] = {}
+        bridge = _BoundedEventLoopBridge(
+            caller_loop=caller_loop,
+            caller_thread_id=caller_thread_id,
+            metrics=self.metrics,
+            max_pending=self.queue_size,
+        )
 
         def _enqueue_from_protocol(event: RawEvent, epoch: int) -> None:
-            proto = protocol_holder["protocol"]
-            if threading.get_ident() == caller_thread_id:
-                proto.enqueue_event(event, epoch=epoch)
+            if not self._accepting_events:
+                self.metrics.record_handoff_drop(epoch)
                 return
-            if not self._accepting_events or caller_loop.is_closed():
-                return
-            try:
-                caller_loop.call_soon_threadsafe(lambda ev=event, ep=epoch: proto.enqueue_event(ev, epoch=ep))
-            except RuntimeError:
-                return
+            bridge.submit(event, epoch)
 
         def _thread_main() -> None:
             selector_loop = asyncio.SelectorEventLoop()
@@ -326,7 +476,7 @@ class SyslogReceiverServer:
                     selector_thread_id=selector_thread_id,
                 )
                 protocol.transport = cast(asyncio.DatagramTransport, proxy_transport)
-                protocol_holder["protocol"] = protocol
+                bridge.bind_protocol(protocol)
                 with state_lock:
                     startup_state["raw_transport"] = raw_transport
                     if abort_event.is_set():
@@ -375,6 +525,7 @@ class SyslogReceiverServer:
 
         def _cleanup_aborted_start() -> None:
             abort_event.set()
+            bridge.begin_shutdown()
             with state_lock:
                 sel_loop = startup_state.get("selector_loop")
                 loop_closed = startup_state.get("loop_closed", False)
@@ -396,6 +547,7 @@ class SyslogReceiverServer:
                     pass
             if thread.is_alive():
                 thread.join(timeout=2.0)
+            bridge.close_and_clear(record_drops=True)
 
         thread = threading.Thread(
             target=_thread_main,
@@ -417,6 +569,7 @@ class SyslogReceiverServer:
 
         self._selector_loop = startup_state["selector_loop"]
         self._selector_thread = thread
+        self._handoff_bridge = bridge
         return cast(asyncio.DatagramTransport, startup_state["transport"]), startup_state["protocol"]
 
     def status_snapshot(self) -> Dict[str, Any]:
@@ -440,6 +593,10 @@ class SyslogReceiverServer:
                 return
 
             self._is_running = False
+            bridge = self._handoff_bridge
+            self._handoff_bridge = None
+            if bridge is not None:
+                bridge.begin_shutdown()
             if self.transport and not self.transport.is_closing():
                 self.transport.close()
 
@@ -456,5 +613,7 @@ class SyslogReceiverServer:
             if selector_thread is not None and selector_thread.is_alive():
                 await asyncio.to_thread(selector_thread.join, 2.0)
 
+            if bridge is not None:
+                bridge.close_and_clear(record_drops=True)
             self._accepting_events = False
             logger.info("Syslog UDP Receiver stopped on %s:%d", self.host, self.port)
