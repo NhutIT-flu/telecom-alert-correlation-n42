@@ -28,7 +28,21 @@ def test_alert_list_cursor_and_status_validation(monkeypatch):
 
 def test_statistics_fills_empty_buckets(monkeypatch):
     point = datetime(2026, 12, 14, tzinfo=timezone.utc)
-    monkeypatch.setattr(statistics, "_read", lambda *_: [{"bucket_time": point, "level": "WARNING", "count": 2}])
+    monkeypatch.setenv("N42_DATABASE_DSN", "postgresql://test")
+    monkeypatch.setattr(
+        statistics.StatisticsReadStore,
+        "_query",
+        lambda *_: [{
+            "bucket_ts": point,
+            "critical_count": 0,
+            "major_count": 0,
+            "warning_count": 2,
+            "info_count": 0,
+            "debug_count": 0,
+            "unknown_count": 0,
+        }],
+    )
+
     api = client(monkeypatch)
     response = api.get(
         "/api/v1/statistics/events",
