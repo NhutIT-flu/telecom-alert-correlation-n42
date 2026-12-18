@@ -245,7 +245,7 @@ class EventReadStore:
         conditions = [
             "e.correlation_scope = 'live'",
             "e.effective_ts >= %s",
-            "e.effective_ts <= %s",
+            "e.effective_ts < %s",
         ]
         params: list[Any] = [query.from_time, query.to_time]
 
