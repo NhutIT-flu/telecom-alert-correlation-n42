@@ -6,10 +6,11 @@ import os
 from typing import Annotated, Optional, Union
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 
 from app.api.event_stream import catch_up as catch_up_events
+from app.store import event_stream as event_stream_store
 from app.schemas.event_contract import (
     EventCatchUpResponse,
     EventListQuery,
@@ -72,6 +73,7 @@ Store = Annotated[EventReader, Depends(event_store)]
 def list_events(
     _stream_guard: Annotated[None, Depends(_guard_event_stream_catch_up)],
     store: Store,
+    response: Response,
     from_time: str = Query(
         ...,
         alias="from",
@@ -142,6 +144,19 @@ def list_events(
             ) from None
 
     try:
+        if after is None and _is_event_stream_enabled() and isinstance(store, EventReadStore):
+            result, stream_watermark = store.list_events_with_watermark(query, after=None)
+            if stream_watermark is not None:
+                normalized_vendor = query.vendor.strip().lower() or None if query.vendor is not None else None
+                live_fh = event_stream_store.fingerprint(
+                    query.from_time,
+                    None,
+                    query.hostname,
+                    normalized_vendor,
+                    query.severity,
+                )
+                response.headers["X-Stream-Cursor"] = event_stream_store.encode(stream_watermark, live_fh)
+            return result
         return store.list_events(query, after=after)
     except EventStoreUnavailable:
         raise _unavailable() from None

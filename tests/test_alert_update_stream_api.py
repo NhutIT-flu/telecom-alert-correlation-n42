@@ -747,3 +747,87 @@ def test_cursor_ahead_of_watermark_expires_on_catchup_and_sse(monkeypatch: pytes
         "after": event_store.encode(5, ev_fh),
     }
     assert event_stream._limiter.active_count == 0
+
+
+def test_initial_event_snapshot_emits_x_stream_cursor_and_strict_dedupe_doc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.schemas.event_contract import EventListResponse
+    from app.store.event_read import EventReadStore
+
+    contract_doc = (ROOT_DIR / "docs" / "N42-51_STREAM_CONTRACT.md").read_text(encoding="utf-8")
+    assert "(id, received_at)" in contract_doc
+    assert "(hoặc id)" not in contract_doc
+
+    ev = _sample_event_view(hostname="192.0.2.10", state="DOWN")
+    monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
+
+    monkeypatch.setattr(
+        EventReadStore,
+        "list_events",
+        lambda self, query, after=None: EventListResponse(items=[ev], next_cursor=None, has_more=False),
+    )
+    monkeypatch.setattr(
+        EventReadStore,
+        "list_events_with_watermark",
+        lambda self, query, after=None: (EventListResponse(items=[ev], next_cursor=None, has_more=False), 42),
+    )
+
+    monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "false")
+    disabled_resp = TestClient(create_app()).get(
+        "/api/v1/events",
+        params={"from": "2026-12-16T00:00:00Z", "to": "2026-12-16T06:00:00Z"},
+    )
+    assert disabled_resp.status_code == 200
+    assert "X-Stream-Cursor" not in disabled_resp.headers
+
+    monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "true")
+    enabled_resp = TestClient(create_app()).get(
+        "/api/v1/events",
+        params={
+            "from": "2026-12-16T00:00:00Z",
+            "to": "2026-12-16T06:00:00Z",
+            "vendor": " Cisco ",
+        },
+    )
+    assert enabled_resp.status_code == 200
+    live_fh = event_store.fingerprint(
+        datetime(2026, 12, 16, 0, 0, 0, tzinfo=timezone.utc),
+        None,
+        None,
+        "cisco",
+        None,
+    )
+    assert event_store.decode(enabled_resp.headers["X-Stream-Cursor"], live_fh) == 42
+
+
+def test_alert_stream_lease_fails_fast_on_unmigrated_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg2
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            if "INSERT INTO public.alert_stream_counter" in sql:
+                raise psycopg2.errors.UndefinedColumn('column "enabled_until" does not exist')
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def cursor(self):
+            return _FakeCursor()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.store.alert_stream.psycopg2.connect", lambda *_args, **_kwargs: _FakeConn())
+    with pytest.raises(RuntimeError, match="Alert stream schema missing or unmigrated"):
+        alert_store.acquire_stream_lease("postgresql://dummy/n42", owner_token="owner-1")

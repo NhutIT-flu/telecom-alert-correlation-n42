@@ -2,8 +2,17 @@ BEGIN;
 
 CREATE TABLE IF NOT EXISTS public.alert_stream_counter (
   correlation_scope public.n42_correlation_scope PRIMARY KEY,
-  last_sequence BIGINT NOT NULL DEFAULT 0
+  last_sequence BIGINT NOT NULL DEFAULT 0,
+  enabled BOOLEAN NOT NULL DEFAULT false,
+  enabled_until TIMESTAMPTZ,
+  owner_token TEXT
 );
+ALTER TABLE public.alert_stream_counter
+  ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.alert_stream_counter
+  ADD COLUMN IF NOT EXISTS enabled_until TIMESTAMPTZ;
+ALTER TABLE public.alert_stream_counter
+  ADD COLUMN IF NOT EXISTS owner_token TEXT;
 CREATE TABLE IF NOT EXISTS public.alert_stream_outbox (
   publish_sequence BIGINT PRIMARY KEY,
   alert_id UUID NOT NULL,
@@ -21,8 +30,8 @@ CREATE INDEX IF NOT EXISTS alert_stream_outbox_host_seq_idx
   ON public.alert_stream_outbox(correlation_scope, (payload->>'hostname'), publish_sequence);
 CREATE INDEX IF NOT EXISTS alert_stream_outbox_rule_seq_idx
   ON public.alert_stream_outbox(correlation_scope, (payload->>'rule_key'), publish_sequence);
-INSERT INTO public.alert_stream_counter(correlation_scope, last_sequence)
-SELECT 'live', COALESCE(max(publish_sequence), 0) FROM public.alert_stream_outbox
+INSERT INTO public.alert_stream_counter(correlation_scope, last_sequence, enabled)
+SELECT 'live', COALESCE(max(publish_sequence), 0), false FROM public.alert_stream_outbox
 ON CONFLICT(correlation_scope) DO UPDATE SET
   last_sequence = GREATEST(public.alert_stream_counter.last_sequence, EXCLUDED.last_sequence);
 
@@ -32,6 +41,15 @@ DECLARE
   next_sequence BIGINT;
   alert_payload JSONB;
 BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.alert_stream_counter
+    WHERE correlation_scope = 'live'
+      AND enabled = true
+      AND (enabled_until IS NULL OR enabled_until > clock_timestamp())
+  ) THEN
+    RETURN NEW;
+  END IF;
   SELECT jsonb_build_object(
     'id', a.id, 'incident_name', a.incident_name, 'rule_key', a.rule_key,
     'rule_version', a.rule_version, 'group_values', a.group_values,
@@ -49,9 +67,11 @@ BEGIN
   UPDATE public.alert_stream_counter
   SET last_sequence = last_sequence + 1
   WHERE correlation_scope = 'live'
+    AND enabled = true
+    AND (enabled_until IS NULL OR enabled_until > clock_timestamp())
   RETURNING last_sequence INTO next_sequence;
   IF next_sequence IS NULL THEN
-    RAISE EXCEPTION 'alert stream counter missing for live scope';
+    RETURN NEW;
   END IF;
   INSERT INTO public.alert_stream_outbox
     (publish_sequence, alert_id, state_version, correlation_scope, payload)

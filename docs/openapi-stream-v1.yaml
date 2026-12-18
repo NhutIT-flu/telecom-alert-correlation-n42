@@ -162,7 +162,13 @@ paths:
             default: 50
       responses:
         "200":
-          description: Danh sách event mới theo thứ tự commit tăng dần
+          description: Danh sách event mới theo thứ tự commit tăng dần. Khi tải snapshot ban đầu không truyền `after`/`cursor` và `N42_ENABLE_EVENT_STREAM=true`, endpoint cũng trả kèm header `X-Stream-Cursor` lấy cùng snapshot `REPEATABLE READ` để mở `/api/v1/events/stream` nối tiếp không mất dữ liệu.
+          headers:
+            X-Stream-Cursor:
+              description: Stream cursor tương ứng watermark commit tại đúng snapshot `REPEATABLE READ` của lần tải snapshot ban đầu (dùng truyền vào `after` của `/api/v1/events/stream` không kèm `to`)
+              required: false
+              schema:
+                type: string
           content:
             application/json:
               schema:

@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime
 import hashlib
 import json
+import logging
 from typing import Any, Optional
 
 import psycopg2
@@ -17,6 +18,8 @@ from app.store.event_stream import (
     decode as decode_sequence,
     encode as encode_sequence,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def fingerprint(
@@ -105,6 +108,72 @@ def read(
     if check_expiry and (after < oldest - 1 or after > watermark):
         raise StreamCursorExpired()
     return [(row["payload"], int(row["publish_sequence"])) for row in rows[:limit]], len(rows) > limit, watermark
+
+
+ALERT_STREAM_LEASE_SECONDS = 120
+
+
+def acquire_stream_lease(dsn: str, *, owner_token: str, lease_seconds: int = ALERT_STREAM_LEASE_SECONDS) -> None:
+    """Kích hoạt lease ghi outbox cho trigger alert_stream_outbox; fail-fast nếu thiếu schema migration."""
+    try:
+        with closing(psycopg2.connect(dsn, connect_timeout=3)) as connection:
+            with connection, connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout='3s'")
+                cursor.execute(
+                    """
+                    INSERT INTO public.alert_stream_counter (
+                        correlation_scope, last_sequence, enabled, enabled_until, owner_token
+                    )
+                    VALUES (
+                        'live',
+                        0,
+                        true,
+                        clock_timestamp() + make_interval(secs => %s),
+                        %s
+                    )
+                    ON CONFLICT (correlation_scope) DO UPDATE SET
+                        enabled = true,
+                        enabled_until = clock_timestamp() + make_interval(secs => %s),
+                        owner_token = %s;
+                    """,
+                    (lease_seconds, owner_token, lease_seconds, owner_token),
+                )
+    except (
+        psycopg2.errors.UndefinedTable,
+        psycopg2.errors.UndefinedColumn,
+        psycopg2.errors.InsufficientPrivilege,
+    ) as err:
+        raise RuntimeError(
+            "Alert stream schema missing or unmigrated; apply docker/migrations/20261215_n42_alert_stream.sql"
+        ) from err
+    except psycopg2.Error:
+        logger.warning("Transient failure acquiring alert_stream_counter lease")
+
+
+def renew_stream_lease(dsn: str, *, owner_token: str, lease_seconds: int = ALERT_STREAM_LEASE_SECONDS) -> None:
+    """Gia hạn lease trigger alert_stream_outbox trong quá trình tiến trình stream đang hoạt động."""
+    acquire_stream_lease(dsn, owner_token=owner_token, lease_seconds=lease_seconds)
+
+
+def release_stream_lease(dsn: str, *, owner_token: str) -> None:
+    """Chỉ nhả lease khi chính tiến trình giữ `owner_token` hiện tại dừng sạch."""
+    try:
+        with closing(psycopg2.connect(dsn, connect_timeout=3)) as connection:
+            with connection, connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout='3s'")
+                cursor.execute(
+                    """
+                    UPDATE public.alert_stream_counter
+                    SET enabled = false,
+                        enabled_until = NULL,
+                        owner_token = NULL
+                    WHERE correlation_scope = 'live'
+                      AND owner_token = %s;
+                    """,
+                    (owner_token,),
+                )
+    except psycopg2.Error:
+        logger.warning("Failed to release alert_stream_counter lease cleanly")
 
 
 def prune(dsn: str, *, before: datetime) -> int:

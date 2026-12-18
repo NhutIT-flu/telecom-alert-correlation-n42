@@ -174,12 +174,12 @@ def test_event_stream_end_to_end_with_ios_xr_samples(timescaledb_dsn: str, monke
         items.append(map_alert_event_to_storage_v2(parsed, ingest_source="udp", correlation_scope="live"))
 
     with psycopg2.connect(timescaledb_dsn) as conn:
-        result = store.persist_batch(conn, items)
+        result = store.persist_batch(conn, [items[0]])
         with conn.cursor() as cur:
             # Verify duplicate/retry locators do NOT advance event_stream_counter.last_sequence
             cur.execute("SELECT last_sequence FROM public.event_stream_counter WHERE correlation_scope = 'live';")
             seq_before = cur.fetchone()[0]
-            inserted_dups = event_store.record_outbox_events(cur, [(it.event_id, it.received_at) for it in items])
+            inserted_dups = event_store.record_outbox_events(cur, [(items[0].event_id, items[0].received_at)])
             cur.execute("SELECT last_sequence FROM public.event_stream_counter WHERE correlation_scope = 'live';")
             seq_after = cur.fetchone()[0]
             assert inserted_dups == 0
@@ -188,11 +188,27 @@ def test_event_stream_end_to_end_with_ios_xr_samples(timescaledb_dsn: str, monke
             with pytest.raises(psycopg2.errors.InsufficientPrivilege):
                 cur.execute("DELETE FROM public.events WHERE false;")
         conn.rollback()
-    assert result.newly_committed_events == 2
+    assert result.newly_committed_events == 1
 
     client = TestClient(create_app())
     start = datetime(2026, 11, 13, 0, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 31, 0, 0, 0, tzinfo=timezone.utc)
     fh = event_store.fingerprint(start, None, None, "cisco", None)
+
+    # Initial REST snapshot returns X-Stream-Cursor from same REPEATABLE READ snapshot
+    initial_snapshot = client.get(
+        "/api/v1/events",
+        params={"from": start.isoformat(), "to": end.isoformat(), "vendor": "cisco"},
+    )
+    assert initial_snapshot.status_code == 200
+    assert [ev["state"] for ev in initial_snapshot.json()["items"]] == ["DOWN"]
+    snapshot_stream_cursor = initial_snapshot.headers["X-Stream-Cursor"]
+    assert event_store.decode(snapshot_stream_cursor, fh) == 1
+
+    # Commit XR-002 after initial REST snapshot; SSE starting at X-Stream-Cursor must not miss it
+    with psycopg2.connect(timescaledb_dsn) as conn:
+        result_2 = store.persist_batch(conn, [items[1]])
+    assert result_2.newly_committed_events == 1
 
     # REST catch-up from cursor 0 returns XR-001 (DOWN) then XR-002 (UP) in commit order
     catchup = client.get(
@@ -204,10 +220,10 @@ def test_event_stream_end_to_end_with_ios_xr_samples(timescaledb_dsn: str, monke
     assert [ev["state"] for ev in body["items"]] == ["DOWN", "UP"]
     assert body["has_more"] is False
 
-    # Reconnect from sequence 1 only delivers XR-002 (UP)
+    # Reconnect from X-Stream-Cursor delivers XR-002 (UP) without gap
     reconnect = client.get(
         "/api/v1/events",
-        params={"from": start.isoformat(), "vendor": "cisco", "after": event_store.encode(1, fh)},
+        params={"from": start.isoformat(), "vendor": "cisco", "after": snapshot_stream_cursor},
     )
     assert reconnect.status_code == 200
     assert [ev["state"] for ev in reconnect.json()["items"]] == ["UP"]
@@ -266,8 +282,9 @@ def test_event_stream_end_to_end_with_ios_xr_samples(timescaledb_dsn: str, monke
 
 
 def test_alert_stream_trigger_filters_and_expiry(timescaledb_dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
     monkeypatch.setenv("N42_DATABASE_DSN", timescaledb_dsn)
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "false")
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
 
     alert_id = str(uuid4())
     now = datetime(2026, 12, 16, 6, 10, 0, tzinfo=timezone.utc)
@@ -279,104 +296,214 @@ def test_alert_stream_trigger_filters_and_expiry(timescaledb_dsn: str, monkeypat
     )
     batch_store = TimescaleBatchEventStore()
     batch_item = map_alert_event_to_storage_v2(parsed, ingest_source="udp", correlation_scope="live")
-    with psycopg2.connect(timescaledb_dsn) as conn:
-        persist_res = batch_store.persist_batch(conn, [batch_item])
-        event_id, event_received_at, _ = persist_res.persisted_locators[0]
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO public.rules
-                    (rule_key, version, name, handler_key, handler_revision, alert_severity,
-                     enabled, definition, activated_at)
-                VALUES ('link_flap', '1', 'Link Flap', 'link_flap', '1', 3, true, '{}'::jsonb, now())
-                ON CONFLICT (rule_key, version) DO NOTHING;
-                """)
-            cur.execute(
-                """
-                INSERT INTO public.alerts (
-                    id, incident_name, rule_key, rule_version, correlation_scope, group_values,
-                    hostname, root_cause_type, severity, signal_status, workflow_status,
-                    first_seen, last_seen, event_count, summary
-                ) VALUES (
-                    %s::uuid, 'Cisco Link Flap', 'link_flap', '1', 'live',
-                    '{"device":"192.0.2.10","interface":"TenGigE0/1/0/4"}'::jsonb,
-                    '192.0.2.10', 'link_flap', 3, 'active', 'new',
-                    %s, %s, 1, 'Link flap detected'
-                );
-                """,
-                (alert_id, now, now),
-            )
-            cur.execute(
-                """
-                INSERT INTO public.alert_events (
-                    alert_id, event_id, event_received_at, correlation_scope, relation_type, evidence_active
-                ) VALUES (
-                    %s::uuid, %s::uuid, %s, 'live', 'correlated', true
-                );
-                """,
-                (alert_id, str(event_id), event_received_at),
-            )
-            cur.execute(
-                """
-                INSERT INTO public.alert_state_history (
-                    alert_id, state_version, effective_at, actor, decision_source,
-                    reason_code, before_state, after_state
-                ) VALUES (
-                    %s::uuid, 1, %s, 'rule-worker', 'syslog', 'THRESHOLD_REACHED',
-                    '{}'::jsonb, '{"signal_status":"active","workflow_status":"new"}'::jsonb
-                );
-                """,
-                (alert_id, now),
-            )
-            cur.execute(
-                """
-                UPDATE public.alerts
-                SET workflow_status = 'acknowledged'
-                WHERE id = %s::uuid;
-                """,
-                (alert_id,),
-            )
-            cur.execute(
-                """
-                INSERT INTO public.alert_state_history (
-                    alert_id, state_version, effective_at, actor, decision_source,
-                    reason_code, before_state, after_state
-                ) VALUES (
-                    %s::uuid, 2, %s, 'operator', NULL, 'OPERATOR_ACK',
-                    '{"workflow_status":"new"}'::jsonb, '{"workflow_status":"acknowledged"}'::jsonb
-                );
-                """,
-                (alert_id, now + timedelta(seconds=5)),
-            )
-        conn.commit()
+    # While N42_ENABLE_ALERT_STREAM=false, trigger must NOT write rows into alert_stream_outbox
+    with TestClient(create_app()):
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            persist_res = batch_store.persist_batch(conn, [batch_item])
+            event_id, event_received_at, _ = persist_res.persisted_locators[0]
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO public.rules
+                        (rule_key, version, name, handler_key, handler_revision, alert_severity,
+                         enabled, definition, activated_at)
+                    VALUES ('link_flap', '1', 'Link Flap', 'link_flap', '1', 3, true, '{}'::jsonb, now())
+                    ON CONFLICT (rule_key, version) DO NOTHING;
+                    """)
+                cur.execute(
+                    """
+                    INSERT INTO public.alerts (
+                        id, incident_name, rule_key, rule_version, correlation_scope, group_values,
+                        hostname, root_cause_type, severity, signal_status, workflow_status,
+                        first_seen, last_seen, event_count, summary
+                    ) VALUES (
+                        %s::uuid, 'Cisco Link Flap', 'link_flap', '1', 'live',
+                        '{"device":"192.0.2.10","interface":"TenGigE0/1/0/4"}'::jsonb,
+                        '192.0.2.10', 'link_flap', 3, 'active', 'new',
+                        %s, %s, 1, 'Link flap detected'
+                    );
+                    """,
+                    (alert_id, now, now),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_events (
+                        alert_id, event_id, event_received_at, correlation_scope, relation_type, evidence_active
+                    ) VALUES (
+                        %s::uuid, %s::uuid, %s, 'live', 'correlated', true
+                    );
+                    """,
+                    (alert_id, str(event_id), event_received_at),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_state_history (
+                        alert_id, state_version, effective_at, actor, decision_source,
+                        reason_code, before_state, after_state
+                    ) VALUES (
+                        %s::uuid, 1, %s, 'rule-worker', 'syslog', 'THRESHOLD_REACHED',
+                        '{}'::jsonb, '{"signal_status":"active","workflow_status":"new"}'::jsonb
+                    );
+                    """,
+                    (alert_id, now),
+                )
+                cur.execute("SELECT count(*) FROM public.alert_stream_outbox;")
+                assert cur.fetchone()[0] == 0
+            conn.commit()
 
-    client = TestClient(create_app())
-    ack_fh = alert_store.fingerprint(None, None, "192.0.2.10", "link_flap", "active", "acknowledged")
-    resp = client.get(
-        "/api/v1/alerts/changes",
-        params={
-            "after": alert_store.encode(0, ack_fh),
-            "hostname": "192.0.2.10",
-            "rule_key": "link_flap",
-            "signal_status": "active",
-            "workflow_status": "acknowledged",
-        },
-    )
-    assert resp.status_code == 200
-    items = resp.json()["items"]
-    assert len(items) == 1
-    assert items[0]["id"] == alert_id
-    assert items[0]["state_version"] == 2
-    assert items[0]["workflow_status"] == "acknowledged"
-    assert items[0]["severity"] == 3
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    with TestClient(create_app()) as client:
+        # Secondary process starting/stopping with N42_ENABLE_ALERT_STREAM=false must NOT disable active stream
+        with monkeypatch.context() as mp:
+            mp.setenv("N42_ENABLE_ALERT_STREAM", "false")
+            with TestClient(create_app()):
+                pass
 
-    with psycopg2.connect(timescaledb_dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE public.alert_stream_outbox SET recorded_at = %s WHERE publish_sequence = 1;",
-                (datetime.now(timezone.utc) - timedelta(days=2),),
-            )
-        conn.commit()
-    removed = alert_store.prune(timescaledb_dsn, before=datetime.now(timezone.utc) - timedelta(days=1))
-    assert removed == 1
-    with pytest.raises(StreamCursorExpired):
-        alert_store.read(timescaledb_dsn, after=0, check_expiry=True)
+        # Replay alert (correlation_scope='replay:run1') must NOT increment live last_sequence
+        replay_alert_id = str(uuid4())
+        replay_parsed = parse_cisco_syslog(
+            fixture["samples"][1]["raw_message"],
+            source_ip=fixture["context"]["source_ip"],
+            received_at=now + timedelta(seconds=1),
+        )
+        replay_item = map_alert_event_to_storage_v2(replay_parsed, ingest_source="udp", correlation_scope="replay:run1")
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            replay_persist = batch_store.persist_batch(conn, [replay_item])
+            replay_ev_id, replay_ev_rec, _ = replay_persist.persisted_locators[0]
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT last_sequence, enabled FROM public.alert_stream_counter WHERE correlation_scope = 'live';"
+                )
+                seq_before_replay, enabled_after_secondary = cur.fetchone()
+                assert enabled_after_secondary is True
+                assert seq_before_replay == 0
+                cur.execute(
+                    """
+                    INSERT INTO public.alerts (
+                        id, incident_name, rule_key, rule_version, correlation_scope, group_values,
+                        hostname, root_cause_type, severity, signal_status, workflow_status,
+                        first_seen, last_seen, event_count, summary
+                    ) VALUES (
+                        %s::uuid, 'Replay Link Flap', 'link_flap', '1', 'replay:run1',
+                        '{"device":"192.0.2.10","interface":"TenGigE0/1/0/4"}'::jsonb,
+                        '192.0.2.10', 'link_flap', 3, 'active', 'new',
+                        %s, %s, 1, 'Replay alert'
+                    );
+                    """,
+                    (replay_alert_id, now, now),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_events (
+                        alert_id, event_id, event_received_at, correlation_scope, relation_type, evidence_active
+                    ) VALUES (
+                        %s::uuid, %s::uuid, %s, 'replay:run1', 'correlated', true
+                    );
+                    """,
+                    (replay_alert_id, str(replay_ev_id), replay_ev_rec),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_state_history (
+                        alert_id, state_version, effective_at, actor, decision_source,
+                        reason_code, before_state, after_state
+                    ) VALUES (
+                        %s::uuid, 1, %s, 'replay-worker', 'syslog', 'THRESHOLD_REACHED',
+                        '{}'::jsonb, '{"signal_status":"active","workflow_status":"new"}'::jsonb
+                    );
+                    """,
+                    (replay_alert_id, now),
+                )
+                cur.execute("SELECT last_sequence FROM public.alert_stream_counter WHERE correlation_scope = 'live';")
+                assert cur.fetchone()[0] == 0
+                cur.execute("SELECT count(*) FROM public.alert_stream_outbox;")
+                assert cur.fetchone()[0] == 0
+            conn.commit()
+
+        # Catch-up from encode(0) must NOT falsely return 410 CURSOR_EXPIRED after replay alert
+        empty_resp = client.get("/api/v1/alerts/changes", params={"after": alert_store.encode(0)})
+        assert empty_resp.status_code == 200
+        assert empty_resp.json()["items"] == []
+
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE public.alerts
+                    SET workflow_status = 'acknowledged'
+                    WHERE id = %s::uuid;
+                    """,
+                    (alert_id,),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_state_history (
+                        alert_id, state_version, effective_at, actor, decision_source,
+                        reason_code, before_state, after_state
+                    ) VALUES (
+                        %s::uuid, 2, %s, 'operator', NULL, 'OPERATOR_ACK',
+                        '{"workflow_status":"new"}'::jsonb, '{"workflow_status":"acknowledged"}'::jsonb
+                    );
+                    """,
+                    (alert_id, now + timedelta(seconds=5)),
+                )
+            conn.commit()
+
+        ack_fh = alert_store.fingerprint(None, None, "192.0.2.10", "link_flap", "active", "acknowledged")
+        resp = client.get(
+            "/api/v1/alerts/changes",
+            params={
+                "after": alert_store.encode(0, ack_fh),
+                "hostname": "192.0.2.10",
+                "rule_key": "link_flap",
+                "signal_status": "active",
+                "workflow_status": "acknowledged",
+            },
+        )
+        assert resp.status_code == 200
+        items = resp.json()["items"]
+        assert len(items) == 1
+        assert items[0]["id"] == alert_id
+        assert items[0]["state_version"] == 2
+        assert items[0]["workflow_status"] == "acknowledged"
+        assert items[0]["severity"] == 3
+
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE public.alert_stream_outbox SET recorded_at = %s WHERE publish_sequence = 1;",
+                    (datetime.now(timezone.utc) - timedelta(days=2),),
+                )
+            conn.commit()
+        removed = alert_store.prune(timescaledb_dsn, before=datetime.now(timezone.utc) - timedelta(days=1))
+        assert removed == 1
+        with pytest.raises(StreamCursorExpired):
+            alert_store.read(timescaledb_dsn, after=0, check_expiry=True)
+
+    # Turning flag back off disables trigger writes cleanly
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "false")
+    with TestClient(create_app()):
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE public.alerts
+                    SET signal_status = 'recovered', workflow_status = 'closed'
+                    WHERE id = %s::uuid;
+                    """,
+                    (alert_id,),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_state_history (
+                        alert_id, state_version, effective_at, actor, decision_source,
+                        reason_code, before_state, after_state
+                    ) VALUES (
+                        %s::uuid, 3, %s, 'operator', NULL, 'OPERATOR_CLOSE',
+                        '{"workflow_status":"acknowledged"}'::jsonb, '{"workflow_status":"closed"}'::jsonb
+                    );
+                    """,
+                    (alert_id, now + timedelta(seconds=10)),
+                )
+                cur.execute("SELECT count(*) FROM public.alert_stream_outbox;")
+                assert cur.fetchone()[0] == 0
+            conn.commit()

@@ -5,6 +5,7 @@ import logging
 import math
 import os
 from typing import Callable, Literal, Optional, Tuple, cast
+from uuid import uuid4
 
 from fastapi import FastAPI
 
@@ -175,6 +176,17 @@ async def _stream_retention_loop(
         await asyncio.sleep(3600)
 
 
+async def _alert_stream_lease_loop(dsn: str, owner_token: str, interval_seconds: float = 30.0) -> None:
+    """Định kỳ gia hạn lease bật trigger alert_stream_outbox khi tiến trình đang chạy."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await asyncio.to_thread(alert_stream_store.renew_stream_lease, dsn, owner_token=owner_token)
+        except RuntimeError:
+            logger.exception("Alert stream lease schema error during renewal")
+            return
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     async with rule_read_lifespan(application):
@@ -294,6 +306,8 @@ async def _pipeline_lifespan(application: FastAPI):
 
     retention_tasks: list[asyncio.Task[None]] = []
     retention_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL") or ""
+    alert_stream_enabled = os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes")
+    alert_lease_owner: Optional[str] = None
     if retention_dsn.strip():
         if os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes"):
             event_retention_hours = _parse_int_env("N42_EVENT_STREAM_RETENTION_HOURS", 168, min_value=24)
@@ -302,13 +316,18 @@ async def _pipeline_lifespan(application: FastAPI):
                     _stream_retention_loop(retention_dsn, event_retention_hours, event_stream_store.prune, "event")
                 )
             )
-        if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
+        if alert_stream_enabled:
+            alert_lease_owner = uuid4().hex
+            await asyncio.to_thread(
+                alert_stream_store.acquire_stream_lease, retention_dsn, owner_token=alert_lease_owner
+            )
             alert_retention_hours = _parse_int_env("N42_ALERT_STREAM_RETENTION_HOURS", 168, min_value=24)
             retention_tasks.append(
                 asyncio.create_task(
                     _stream_retention_loop(retention_dsn, alert_retention_hours, alert_stream_store.prune, "alert")
                 )
             )
+            retention_tasks.append(asyncio.create_task(_alert_stream_lease_loop(retention_dsn, alert_lease_owner)))
 
     try:
         yield
@@ -317,6 +336,10 @@ async def _pipeline_lifespan(application: FastAPI):
             task.cancel()
         if retention_tasks:
             await asyncio.gather(*retention_tasks, return_exceptions=True)
+        if alert_lease_owner is not None:
+            await asyncio.to_thread(
+                alert_stream_store.release_stream_lease, retention_dsn, owner_token=alert_lease_owner
+            )
         if file_tailer and file_tailer.is_running:
             await file_tailer.stop()
         if udp_consumer and udp_consumer.is_running:
