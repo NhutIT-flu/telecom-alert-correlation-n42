@@ -68,6 +68,7 @@ class BenchmarkRunResult:
     udp_enqueued_total: int
     udp_truncated_total: int
     udp_queue_full_drops: int
+    udp_handoff_drops: int
     udp_dropped_empty: int
     udp_errors: int
     estimated_pre_app_drops: int
@@ -390,21 +391,29 @@ async def run_single_benchmark(
         )
         sent_count = len(sent_ids)
 
-        # Chờ ngắn cho datagram cuối kịp vào event loop trước khi báo xong gửi
+        # Chờ datagram cuối kịp vào event loop và hoàn tất đẩy sang queue trước khi báo xong gửi
         deadline = time.perf_counter() + drain_timeout_sec
         last_total = -1
         stable_ticks = 0
         while time.perf_counter() < deadline:
-            cur_total = server.metrics.udp_received_total
-            if cur_total >= sent_count:
+            snap = server.metrics.snapshot()
+            cur_received = snap["udp_received_total"]
+            cur_processed = (
+                snap["udp_enqueued_total"]
+                + snap["udp_queue_full_drops"]
+                + snap["udp_handoff_drops"]
+                + snap["udp_dropped_empty"]
+                + snap["udp_errors"]
+            )
+            if cur_received >= sent_count and cur_processed >= cur_received:
                 break
-            if cur_total == last_total:
+            if cur_received == last_total and cur_processed >= cur_received:
                 stable_ticks += 1
                 if stable_ticks >= 4:
                     break
             else:
                 stable_ticks = 0
-                last_total = cur_total
+                last_total = cur_received
             await asyncio.sleep(0.05)
 
         sending_done.set()
@@ -461,6 +470,7 @@ async def run_single_benchmark(
         udp_enqueued_total=snap["udp_enqueued_total"],
         udp_truncated_total=snap["udp_truncated_total"],
         udp_queue_full_drops=snap["udp_queue_full_drops"],
+        udp_handoff_drops=snap["udp_handoff_drops"],
         udp_dropped_empty=snap["udp_dropped_empty"],
         udp_errors=snap["udp_errors"],
         estimated_pre_app_drops=pre_app_drops,
@@ -500,6 +510,7 @@ def format_markdown_report(
         "Rớt trước app (OS)",
         "`RcvbufErrors` Δ",
         "Loại do queue",
+        "Loại cầu nối",
         "Thiếu ID",
         "Trùng ID",
         "Queue max",
@@ -530,7 +541,7 @@ def format_markdown_report(
             f"| {r.label} | {r.requested_so_rcvbuf} | {actual} | {rmem} | "
             f"{r.sent_count} | {r.send_errors} | {r.udp_received_total} | {r.udp_enqueued_total} | "
             f"{r.estimated_pre_app_drops} | {os_err} | {r.udp_queue_full_drops} | "
-            f"{r.missing_ids_count} | {r.duplicate_ids_count} | {r.queue_max_depth} | "
+            f"{r.udp_handoff_drops} | {r.missing_ids_count} | {r.duplicate_ids_count} | {r.queue_max_depth} | "
             f"{p95} | {r.cpu_time_sec:.4f} |"
         )
     lines.extend(
@@ -548,7 +559,8 @@ def format_markdown_report(
             ),
             (
                 "- `estimated_pre_app_drops = sent_count - udp_received_total` (mất trước khi vào `DatagramProtocol`), "
-                "tách biệt với `udp_queue_full_drops` (loại do đầy hàng đợi `asyncio.Queue`)."
+                "tách biệt với `udp_queue_full_drops` (loại do đầy hàng đợi `asyncio.Queue`) và "
+                "`udp_handoff_drops` (loại tại cầu nối trung gian trên Windows khi loop chính chậm)."
             ),
         ]
     )
