@@ -2,7 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import ipaddress
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 from app.models.raw_event import RawEvent
 from app.receiver.metrics import ReceiverMetrics
@@ -40,6 +40,7 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
         metrics: Optional[ReceiverMetrics] = None,
         max_payload_bytes: int = DEFAULT_MAX_UDP_PAYLOAD_BYTES,
         device_cache=None,
+        enqueue_callback: Optional[Callable[[RawEvent, int], None]] = None,
     ) -> None:
         if type(max_payload_bytes) is not int or max_payload_bytes <= 0:
             raise ValueError(f"max_payload_bytes phải là số nguyên lớn hơn 0, nhận được: {max_payload_bytes!r}")
@@ -47,27 +48,42 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
         self.metrics = metrics or ReceiverMetrics()
         self.max_payload_bytes = max_payload_bytes
         self.device_cache = device_cache
+        self._enqueue_callback = enqueue_callback
         self.transport: Optional[asyncio.DatagramTransport] = None
+
+    def enqueue_event(self, event: RawEvent, *, epoch: Optional[int] = None) -> None:
+        """Đẩy RawEvent vào bounded queue theo cơ chế non-blocking và cập nhật metrics."""
+        try:
+            self.queue.put_nowait(event)
+            self.metrics.record_enqueued(epoch)
+        except asyncio.QueueFull:
+            self.metrics.record_queue_full_drop(epoch)
+            logger.warning(
+                "Syslog UDP queue is full (%d items); dropped packet from %s",
+                self.queue.maxsize,
+                event.source_ip,
+            )
 
     def connection_made(self, transport: asyncio.DatagramTransport) -> None:  # type: ignore[override]
         self.transport = transport
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        epoch: Optional[int] = None
         try:
-            self.metrics.udp_received_total += 1
+            epoch = self.metrics.begin_datagram()
 
             # TC-ING-002: Kiểm tra biên dưới 0-byte (BVA-01)
             # Datagram rỗng bị drop, không crash, không đẩy vào queue
             if not data:
-                self.metrics.udp_dropped_empty += 1
+                self.metrics.record_empty_drop(epoch)
                 return
 
             source_ip = _extract_source_ip(addr)
             if self.device_cache is not None and not self.device_cache.authorize_udp(source_ip):
                 if source_ip in self.device_cache.snapshot.disabled_or_non_udp_ips:
-                    self.metrics.udp_rejected_disabled_device += 1
+                    self.metrics.record_rejected_disabled_device(epoch)
                 else:
-                    self.metrics.udp_rejected_unregistered_ip += 1
+                    self.metrics.record_rejected_unregistered_ip(epoch)
                 return
             received_at = datetime.now(timezone.utc)
 
@@ -78,7 +94,7 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
                 payload = data[: self.max_payload_bytes]
                 payload_truncated = True
                 original_payload_size: Optional[int] = original_size
-                self.metrics.udp_truncated_total += 1
+                self.metrics.record_truncated(epoch)
                 logger.warning(
                     "Truncated oversized UDP payload from %s: original_bytes=%d, max_bytes=%d",
                     source_ip,
@@ -100,25 +116,19 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
             )
 
             # Đẩy vào queue không nghẽn (non-blocking)
-            try:
-                self.queue.put_nowait(event)
-                self.metrics.udp_enqueued_total += 1
-            except asyncio.QueueFull:
-                self.metrics.udp_queue_full_drops += 1
-                logger.warning(
-                    "Syslog UDP queue is full (%d items); dropped packet from %s",
-                    self.queue.maxsize,
-                    source_ip,
-                )
+            if self._enqueue_callback is not None:
+                self._enqueue_callback(event, epoch)
+            else:
+                self.enqueue_event(event, epoch=epoch)
         except Exception as exc:
-            self.metrics.udp_errors += 1
+            self.metrics.record_error(epoch)
             logger.error("Unexpected error in datagram_received: %s", exc, exc_info=True)
 
     def error_received(self, exc: Exception) -> None:
-        self.metrics.udp_errors += 1
+        self.metrics.record_error()
         logger.error("UDP socket error received: %s", exc)
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         if exc:
-            self.metrics.udp_errors += 1
+            self.metrics.record_error()
             logger.error("UDP connection lost with error: %s", exc)

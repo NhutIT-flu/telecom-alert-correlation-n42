@@ -199,7 +199,7 @@ async def _pipeline_lifespan(application: FastAPI):
     _configure_app_logging()
     await asyncio.to_thread(bootstrap_rules_from_environment)
 
-    # Tích hợp Syslog UDP Receiver vào vòng đời ứng dụng (DoD N42-13, N42-32)
+    # Tích hợp Syslog UDP Receiver, File Tailer và BatchInsertWorker vào vòng đời ứng dụng
     receiver: Optional[SyslogReceiverServer] = None
     udp_consumer: Optional[RawEventQueueConsumer] = None
     enable_udp = os.getenv("N42_ENABLE_UDP_RECEIVER", "true").lower() in ("true", "1", "yes")
@@ -368,6 +368,7 @@ async def _pipeline_lifespan(application: FastAPI):
             )
             pipeline.drop_count = lambda: (
                 (receiver.metrics.udp_queue_full_drops if receiver else 0)
+                + (receiver.metrics.udp_handoff_drops if receiver else 0)
                 + (file_tailer.metrics.dropped_lines if file_tailer else 0)
             )
 
@@ -463,7 +464,7 @@ def create_app(
         if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
             application.include_router(alert_stream_router, prefix="/api")
         application.include_router(alerts_router, prefix="/api")
-        application.include_router(statistics_router, prefix="/api")
+    application.include_router(statistics_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
     if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(rules_router, prefix="/api")

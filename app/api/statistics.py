@@ -1,64 +1,88 @@
-"""Event counts for the lab statistics chart."""
+"""Event statistics API endpoint (N42-39, aligned with OpenAPI review.2 & N42-41)."""
 
-from datetime import datetime, timedelta, timezone
+from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+import os
+from typing import Annotated, Optional
 
-from app.api.alerts import _read, _time
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import ValidationError
+
+from app.schemas.statistics_contract import AlertStatisticsResponse, StatisticsQuery
+from app.store.event_read import EventStoreUnavailable
+from app.store.statistics_read import StatisticsReader, StatisticsReadStore
 
 router = APIRouter(prefix="/v1/statistics", tags=["Statistics"])
 
-BUCKET_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "6h": 21600, "12h": 43200, "1d": 86400}
-SEVERITIES = ("CRITICAL", "MAJOR", "WARNING", "INFO", "DEBUG", "UNKNOWN")
 
-
-def _counts():
-    return {name: 0 for name in SEVERITIES}
-
-
-@router.get("/events")
-def event_statistics(
-    from_time: str = Query(alias="from"),
-    to_time: str = Query(alias="to"),
-    bucket: str = "1h",
-):
-    start, end = _time(from_time), _time(to_time)
-    if start >= end or bucket not in BUCKET_SECONDS:
-        raise HTTPException(422, detail={"code": "INVALID_STATISTICS_QUERY"})
-    seconds = BUCKET_SECONDS[bucket]
-    first = int(start.timestamp()) // seconds * seconds
-    last = int((end - timedelta(microseconds=1)).timestamp()) // seconds * seconds
-    if (last - first) // seconds + 1 > 2000:
-        raise HTTPException(422, detail={"code": "TOO_MANY_BUCKETS"})
-    rows = _read(
-        """SELECT date_bin(%s::interval,received_at,'1970-01-01T00:00:00Z'::timestamptz) AS bucket_time,
-                  CASE WHEN severity BETWEEN 0 AND 2 THEN 'CRITICAL'
-                       WHEN severity=3 THEN 'MAJOR' WHEN severity=4 THEN 'WARNING'
-                       WHEN severity BETWEEN 5 AND 6 THEN 'INFO' WHEN severity=7 THEN 'DEBUG'
-                       ELSE 'UNKNOWN' END AS level, count(*) AS count
-           FROM events WHERE correlation_scope='live' AND received_at >= %s AND received_at < %s
-           GROUP BY 1,2 ORDER BY 1""",
-        (f"{seconds} seconds", start, end),
+def _unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"code": "EVENT_STORE_UNAVAILABLE", "message": "Event store is unavailable"},
     )
-    points = []
-    summary = _counts()
-    grouped = {}
-    for row in rows:
-        grouped.setdefault(row["bucket_time"], {})[row["level"]] = row["count"]
-    for offset in range(first, last + 1, seconds):
-        instant = datetime.fromtimestamp(offset, timezone.utc)
-        counts = _counts()
-        counts.update(grouped.get(instant, {}))
-        for name in SEVERITIES:
-            summary[name] += counts[name]
-        points.append(
-            {"timestamp": instant.isoformat().replace("+00:00", "Z"), "counts": counts, "total": sum(counts.values())}
+
+
+def _validation_detail(exc: ValidationError) -> list[dict[str, object]]:
+    return [{"loc": list(err["loc"]), "msg": err["msg"], "type": err["type"]} for err in exc.errors()]
+
+
+def statistics_store() -> StatisticsReader:
+    """Khởi tạo StatisticsReadStore từ biến môi trường DSN; trả 503 nếu chưa cấu hình."""
+    dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
+    if not dsn:
+        raise _unavailable()
+    return StatisticsReadStore(dsn)
+
+
+Store = Annotated[StatisticsReader, Depends(statistics_store)]
+
+
+@router.get(
+    "/events",
+    response_model=AlertStatisticsResponse,
+    summary="Thống kê cảnh báo theo khoảng thời gian và bucket",
+)
+def get_event_statistics(
+    store: Store,
+    from_time: str = Query(
+        ...,
+        alias="from",
+        description="Mốc thời gian bắt đầu (ISO-8601 bắt buộc có múi giờ UTC, from < to)",
+    ),
+    to_time: str = Query(
+        ...,
+        alias="to",
+        description="Mốc thời gian kết thúc (ISO-8601 bắt buộc có múi giờ UTC, from < to)",
+    ),
+    bucket: str = Query(
+        ...,
+        description="Khoảng tổng hợp thời gian: 1m, 5m, 15m, 30m, 1h, 6h, 12h, 1d",
+    ),
+    hostname: Optional[str] = Query(default=None, description="Lọc tùy chọn theo hostname"),
+    vendor: Optional[str] = Query(default=None, description="Lọc tùy chọn theo vendor"),
+    category: Optional[str] = Query(default=None, description="Lọc tùy chọn theo category"),
+    severity: Optional[str] = Query(
+        default=None,
+        description="Lọc tùy chọn theo mức độ nghiệp vụ: CRITICAL, MAJOR, WARNING, INFO, DEBUG, UNKNOWN",
+    ),
+) -> AlertStatisticsResponse:
+    """Thống kê số lượng cảnh báo (`correlation_scope='live'`) theo bucket thời gian và mức độ."""
+    try:
+        query = StatisticsQuery.model_validate(
+            {
+                "from": from_time,
+                "to": to_time,
+                "bucket": bucket,
+                "hostname": hostname,
+                "vendor": vendor,
+                "category": category,
+                "severity": severity,
+            }
         )
-    summary["total"] = sum(summary.values())
-    return {
-        "from": start.isoformat().replace("+00:00", "Z"),
-        "to": end.isoformat().replace("+00:00", "Z"),
-        "bucket": bucket,
-        "points": points,
-        "summary": summary,
-    }
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=_validation_detail(exc)) from None
+
+    try:
+        return store.get_event_statistics(query)
+    except EventStoreUnavailable:
+        raise _unavailable() from None
