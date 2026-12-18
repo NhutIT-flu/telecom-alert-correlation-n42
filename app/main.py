@@ -30,6 +30,7 @@ from app.api.rate_limiter import (
 )
 from app.api.rules import router as rules_router, rule_read_lifespan
 from app.api.sse import validate_sse_env_config
+from app.api.statistics import router as statistics_router
 from app.store import alert_stream as alert_stream_store, event_stream as event_stream_store
 from app.store.event_read import EventStoreUnavailable
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
@@ -368,6 +369,7 @@ def create_app() -> FastAPI:
     application.include_router(events_router, prefix="/api")
     if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
         application.include_router(alert_stream_router, prefix="/api")
+    application.include_router(statistics_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.
     if os.getenv("N42_ENABLE_RULE_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(rules_router, prefix="/api")

@@ -1,0 +1,96 @@
+run {"case": "main", "sha": "968100b31652f6590f4ab1d52342faff0a63e10f", "test_sha256": "f3157c11b09be0b760218b9f61e4d633e61520770a31c4b5add5abf99c5d3b17", "scope": "replay:n42-35-2c2f37096dac454bb16296f47c5f793e", "manifest": "N42-74-v1", "expected_schema": "20261201_n42_storage_v2_fresh.sql"}
+database {"writer": {"db": "n42", "role": "n42_35_writer", "server_started_at": "2026-12-17 16:26:38.769137+00:00", "postgresql": "16.15", "timescaledb": "2.31.0", "events_pk": "PRIMARY KEY (id, received_at)", "raw_creator_fk": true, "raw_exists": true}, "reader": {"db": "n42", "role": "n42_vscode_kiet", "server_started_at": "2026-12-17 16:26:38.769137+00:00", "postgresql": "16.15", "timescaledb": "2.31.0", "events_pk": "PRIMARY KEY (id, received_at)", "raw_creator_fk": true, "raw_exists": true}}
+F
+================================== FAILURES ===================================
+____________________________ test_n42_35_udp_to_db ____________________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001EE379E1FD0>
+tmp_path = WindowsPath('C:/Users/ngoch/Downloads/VNPT NET/.n42-35-review-49da91aa519f43a6a230db078013838e/test_n42_35_udp_to_db0')
+
+    @pytest.mark.asyncio
+    async def test_n42_35_udp_to_db(monkeypatch, tmp_path):
+        samples = _samples()
+>       async with _lab(monkeypatch, tmp_path, "main") as (reader, scope):
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_n42_35_udp_to_db.py:377: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:210: in __aenter__
+    return await anext(self.gen)
+           ^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001EE379E1FD0>
+tmp_path = WindowsPath('C:/Users/ngoch/Downloads/VNPT NET/.n42-35-review-49da91aa519f43a6a230db078013838e/test_n42_35_udp_to_db0')
+case = 'main'
+
+    @asynccontextmanager
+    async def _lab(monkeypatch, tmp_path, case):
+        writer_dsn = os.getenv("N42_35_WRITER_DSN")
+        reader_dsn = os.getenv("N42_35_READER_DSN")
+        if not writer_dsn or not reader_dsn:
+            pytest.skip("N42-35 requires N42_35_WRITER_DSN and N42_35_READER_DSN for the QA Storage v2 database")
+    
+        scope = f"replay:n42-35-{uuid4().hex}"
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=FIXTURE.parents[3], text=True).strip()
+        _report(
+            "run",
+            {
+                "case": case,
+                "sha": sha,
+                "test_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                "scope": scope,
+                "manifest": "N42-74-v1",
+                "expected_schema": "20261201_n42_storage_v2_fresh.sql",
+            },
+        )
+        settings = {
+            "N42_DATABASE_DSN": writer_dsn,
+            "N42_ENABLE_UDP_RECEIVER": "true",
+            "N42_ENABLE_UDP_CONSUMER": "false",
+            "N42_ENABLE_FILE_TAILER": "false",
+            "N42_UDP_HOST": LOOPBACK,
+            "N42_UDP_PORT": "0",
+            "N42_ENABLE_BATCH_WRITER": "true",
+            "N42_BATCH_WRITER_SOURCE": "udp",
+            "N42_BATCH_SIZE": "10",
+            "N42_BATCH_FLUSH_INTERVAL": "1",
+            "N42_BATCH_DEAD_LETTER_FALLBACK_PATH": str(tmp_path / "batch-dead-letter.jsonl"),
+            "N42_SOURCE_TIMEZONE": "+07:00",
+            "N42_CORRELATION_SCOPE": scope,
+        }
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+    
+        stage = "writer DB connection"
+        try:
+            with closing(psycopg2.connect(writer_dsn, connect_timeout=5)) as writer_probe:
+                writer_identity = _db_identity(writer_probe)
+            stage = "independent reader DB connection"
+            with closing(psycopg2.connect(reader_dsn, connect_timeout=5)) as reader:
+                reader.set_session(isolation_level="REPEATABLE READ", readonly=True)
+                reader_identity = _db_identity(reader)
+                _report("database", {"writer": writer_identity, "reader": reader_identity})
+                assert reader_identity["db"] == writer_identity["db"]
+                assert reader_identity["server_started_at"] == writer_identity["server_started_at"]
+                assert reader_identity["timescaledb"] and reader_identity["raw_exists"]
+                assert reader_identity["events_pk"] == "PRIMARY KEY (id, received_at)"
+                assert reader_identity["raw_creator_fk"]
+                with reader, reader.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT has_column_privilege(current_user, 'public.devices', 'id', 'SELECT'),
+                               has_column_privilege(current_user, 'public.devices', 'hostname', 'SELECT')
+                        """)
+>                   assert all(
+                        cursor.fetchone()
+                    ), f"Reader {reader_identity['role']} requires SELECT (id, hostname) on public.devices"
+E                   AssertionError: Reader n42_vscode_kiet requires SELECT (id, hostname) on public.devices
+E                   assert False
+E                    +  where False = all((False, False))
+E                    +    where (False, False) = <built-in method fetchone of psycopg2.extensions.cursor object at 0x000001EE379DB920>()
+E                    +      where <built-in method fetchone of psycopg2.extensions.cursor object at 0x000001EE379DB920> = <cursor object at 0x000001EE379DB920; closed: 0>.fetchone
+
+tests\test_n42_35_udp_to_db.py:257: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_n42_35_udp_to_db.py::test_n42_35_udp_to_db - AssertionError...
+1 failed in 1.18s
