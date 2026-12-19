@@ -1,0 +1,168 @@
+{
+  "captured_at": "2026-12-19T13:43:54.428747+00:00",
+  "runtime": "FastAPI TestClient, read-only same committed isolated DB",
+  "ordered_locators": [
+    [
+      "10000000-0000-0000-0000-000000000003",
+      "2026-12-11T10:00:05Z"
+    ],
+    [
+      "10000000-0000-0000-0000-000000000002",
+      "2026-12-11T10:00:02Z"
+    ],
+    [
+      "10000000-0000-0000-0000-000000000003",
+      "2026-12-11T10:00:01Z"
+    ],
+    [
+      "10000000-0000-0000-0000-000000000001",
+      "2026-12-11T09:55:00Z"
+    ]
+  ],
+  "requests": [
+    {
+      "name": "tie-page-1",
+      "method": "GET",
+      "url": "http://testserver/api/v1/events?from=2026-12-11T09%3A00%3A00Z&to=2026-12-11T11%3A00%3A00Z&limit=2",
+      "http_status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "10000000-0000-0000-0000-000000000003",
+            "event_timestamp": "2026-12-11T10:00:00Z",
+            "received_at": "2026-12-11T10:00:05Z",
+            "source_ip": "192.0.2.10",
+            "hostname": "r-core-01",
+            "facility": 23,
+            "severity": 3,
+            "vendor_severity": 3,
+            "timestamp_origin": "PARSED",
+            "interface": "Gi0/0/1",
+            "state": "DOWN",
+            "severity_label": "ERROR",
+            "vendor": "cisco",
+            "program": "LINK",
+            "mnemonic": "UPDOWN",
+            "category": "interface_status",
+            "message": "Event 10000000-0000-0000-0000-000000000003",
+            "parse_status": "parsed"
+          },
+          {
+            "id": "10000000-0000-0000-0000-000000000002",
+            "event_timestamp": "2026-12-11T10:00:00Z",
+            "received_at": "2026-12-11T10:00:02Z",
+            "source_ip": "192.0.2.10",
+            "hostname": "r-core-01",
+            "facility": 23,
+            "severity": 3,
+            "vendor_severity": null,
+            "timestamp_origin": "PARSED",
+            "interface": null,
+            "state": null,
+            "severity_label": "ERROR",
+            "vendor": "cisco",
+            "program": "LINK",
+            "mnemonic": "UPDOWN",
+            "category": "interface_status",
+            "message": "Event 10000000-0000-0000-0000-000000000002",
+            "parse_status": "parsed"
+          }
+        ],
+        "next_cursor": "eyJ0cyI6IjIwMjYtMTItMTFUMTA6MDA6MDArMDA6MDAiLCJyZWMiOiIyMDI2LTEyLTExVDEwOjAwOjAyKzAwOjAwIiwiaWQiOiIxMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDIiLCJmaCI6IjNmMDljMTEwMzc5ZmZkOGQifQ==",
+        "has_more": true,
+        "total_matched": null
+      }
+    },
+    {
+      "name": "tie-page-2",
+      "method": "GET",
+      "url": "http://testserver/api/v1/events?from=2026-12-11T09%3A00%3A00Z&to=2026-12-11T11%3A00%3A00Z&limit=2&cursor=eyJ0cyI6IjIwMjYtMTItMTFUMTA6MDA6MDArMDA6MDAiLCJyZWMiOiIyMDI2LTEyLTExVDEwOjAwOjAyKzAwOjAwIiwiaWQiOiIxMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDIiLCJmaCI6IjNmMDljMTEwMzc5ZmZkOGQifQ%3D%3D",
+      "http_status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "10000000-0000-0000-0000-000000000003",
+            "event_timestamp": "2026-12-11T10:00:00Z",
+            "received_at": "2026-12-11T10:00:01Z",
+            "source_ip": "192.0.2.10",
+            "hostname": "r-core-01",
+            "facility": 23,
+            "severity": 3,
+            "vendor_severity": 3,
+            "timestamp_origin": "PARSED",
+            "interface": "Gi0/0/1",
+            "state": "UP",
+            "severity_label": "ERROR",
+            "vendor": "cisco",
+            "program": "LINK",
+            "mnemonic": "UPDOWN",
+            "category": "interface_status",
+            "message": "Event 10000000-0000-0000-0000-000000000003",
+            "parse_status": "parsed"
+          },
+          {
+            "id": "10000000-0000-0000-0000-000000000001",
+            "event_timestamp": "2026-12-11T09:55:00Z",
+            "received_at": "2026-12-11T09:55:00Z",
+            "source_ip": "192.0.2.10",
+            "hostname": "linux-01",
+            "facility": null,
+            "severity": null,
+            "vendor_severity": null,
+            "timestamp_origin": "RECEIVED_FALLBACK",
+            "interface": null,
+            "state": null,
+            "severity_label": "UNKNOWN",
+            "vendor": "linux",
+            "program": "LINK",
+            "mnemonic": "UPDOWN",
+            "category": "interface_status",
+            "message": "Event 10000000-0000-0000-0000-000000000001",
+            "parse_status": "partial"
+          }
+        ],
+        "next_cursor": null,
+        "has_more": false,
+        "total_matched": null
+      }
+    },
+    {
+      "name": "ambiguous-locator",
+      "method": "GET",
+      "url": "http://testserver/api/v1/events/10000000-0000-0000-0000-000000000003?event_timestamp=2026-12-11T10%3A00%3A00Z",
+      "http_status": 409,
+      "body": {
+        "detail": {
+          "code": "AMBIGUOUS_EVENT_LOCATOR",
+          "message": "Multiple events match (id, event_timestamp); provide received_at"
+        }
+      }
+    },
+    {
+      "name": "exact-locator",
+      "method": "GET",
+      "url": "http://testserver/api/v1/events/10000000-0000-0000-0000-000000000003?event_timestamp=2026-12-11T10%3A00%3A00Z&received_at=2026-12-11T10%3A00%3A01Z",
+      "http_status": 200,
+      "body": {
+        "id": "10000000-0000-0000-0000-000000000003",
+        "event_timestamp": "2026-12-11T10:00:00Z",
+        "received_at": "2026-12-11T10:00:01Z",
+        "source_ip": "192.0.2.10",
+        "hostname": "r-core-01",
+        "facility": 23,
+        "severity": 3,
+        "vendor_severity": 3,
+        "timestamp_origin": "PARSED",
+        "interface": "Gi0/0/1",
+        "state": "UP",
+        "severity_label": "ERROR",
+        "vendor": "cisco",
+        "program": "LINK",
+        "mnemonic": "UPDOWN",
+        "category": "interface_status",
+        "message": "Event 10000000-0000-0000-0000-000000000003",
+        "parse_status": "parsed"
+      }
+    }
+  ]
+}

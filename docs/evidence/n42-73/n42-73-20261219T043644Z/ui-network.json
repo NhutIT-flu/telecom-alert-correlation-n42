@@ -1,0 +1,372 @@
+[
+  {
+    "scenario": "initial",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/health",
+    "captured_at": "2026-12-19T04:41:49.767Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "status": "UP",
+      "service": "n42-api",
+      "version": "0.1.0"
+    }
+  },
+  {
+    "scenario": "live-filter",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/health",
+    "captured_at": "2026-12-19T04:41:49.851Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "status": "UP",
+      "service": "n42-api",
+      "version": "0.1.0"
+    }
+  },
+  {
+    "scenario": "live-filter",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-12-18T04:41:49.539Z&to=2026-12-19T04:41:49.539Z&limit=5",
+    "captured_at": "2026-12-19T04:41:49.851Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "live-filter",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/api/v1/statistics/events?from=2026-12-19T03:41:49.761Z&to=2026-12-19T04:41:49.761Z&bucket=5m",
+    "captured_at": "2026-12-19T04:41:49.852Z",
+    "status": 404,
+    "mime": "application/json",
+    "body": {
+      "detail": "Not Found"
+    }
+  },
+  {
+    "scenario": "live-filter",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1",
+    "captured_at": "2026-12-19T04:41:50.168Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [
+        {
+          "id": "e34a8c01-030e-4574-a977-efe984eae166",
+          "event_timestamp": "2026-11-13T02:06:45.832000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "UP",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Up",
+          "parse_status": "parsed"
+        },
+        {
+          "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+          "event_timestamp": "2026-11-13T02:06:45.781000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "DOWN",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Down",
+          "parse_status": "parsed"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "vendor-defect-before",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1&vendor=CISCO",
+    "captured_at": "2026-12-19T04:41:52.418Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "vendor-defect-before",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1",
+    "captured_at": "2026-12-19T04:41:52.997Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [
+        {
+          "id": "e34a8c01-030e-4574-a977-efe984eae166",
+          "event_timestamp": "2026-11-13T02:06:45.832000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "UP",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Up",
+          "parse_status": "parsed"
+        },
+        {
+          "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+          "event_timestamp": "2026-11-13T02:06:45.781000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "DOWN",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Down",
+          "parse_status": "parsed"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "empty-host",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=n42-73-no-such-host",
+    "captured_at": "2026-12-19T04:41:53.219Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "empty-host",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1",
+    "captured_at": "2026-12-19T04:41:53.893Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [
+        {
+          "id": "e34a8c01-030e-4574-a977-efe984eae166",
+          "event_timestamp": "2026-11-13T02:06:45.832000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "UP",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Up",
+          "parse_status": "parsed"
+        },
+        {
+          "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+          "event_timestamp": "2026-11-13T02:06:45.781000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "DOWN",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Down",
+          "parse_status": "parsed"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "rapid-filter-change",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=n42-73-no-such-host",
+    "captured_at": "2026-12-19T04:41:54.097Z",
+    "error": "net::ERR_ABORTED",
+    "canceled": true
+  },
+  {
+    "scenario": "rapid-filter-change",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1",
+    "captured_at": "2026-12-19T04:41:54.261Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [
+        {
+          "id": "e34a8c01-030e-4574-a977-efe984eae166",
+          "event_timestamp": "2026-11-13T02:06:45.832000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "UP",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Up",
+          "parse_status": "parsed"
+        },
+        {
+          "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+          "event_timestamp": "2026-11-13T02:06:45.781000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "DOWN",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Down",
+          "parse_status": "parsed"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  },
+  {
+    "scenario": "events-api-error",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1",
+    "captured_at": "2026-12-19T04:41:56.163Z",
+    "error": "",
+    "canceled": false
+  },
+  {
+    "scenario": "events-api-retry",
+    "method": "GET",
+    "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1",
+    "captured_at": "2026-12-19T04:41:56.747Z",
+    "status": 200,
+    "mime": "application/json",
+    "body": {
+      "items": [
+        {
+          "id": "e34a8c01-030e-4574-a977-efe984eae166",
+          "event_timestamp": "2026-11-13T02:06:45.832000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "UP",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Up",
+          "parse_status": "parsed"
+        },
+        {
+          "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+          "event_timestamp": "2026-11-13T02:06:45.781000Z",
+          "received_at": "2026-12-17T16:37:20.356451Z",
+          "source_ip": "127.0.0.1",
+          "hostname": "127.0.0.1",
+          "facility": null,
+          "severity": null,
+          "vendor_severity": 3,
+          "timestamp_origin": "INFERRED",
+          "interface": "TenGigE0/1/0/4",
+          "state": "DOWN",
+          "severity_label": "UNKNOWN",
+          "vendor": "cisco",
+          "program": "ifmgr",
+          "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+          "category": "link_status",
+          "message": "Interface TenGigE0/1/0/4, changed state to Down",
+          "parse_status": "parsed"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false,
+      "total_matched": null
+    }
+  }
+]

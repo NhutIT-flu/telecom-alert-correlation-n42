@@ -1,0 +1,13 @@
+{
+  "captured_at": "2026-12-19T05:42:36.000477Z",
+  "method": "GET",
+  "url": "http://127.0.0.1:18000/api/v1/events?from=2026-11-13T02%3A06%3A45Z&to=2026-11-13T02%3A06%3A46Z&hostname=n42-73-no-such-host&vendor=cisco&limit=1&cursor=eyJ0cyI6IjIwMjYtMTEtMTNUMDI6MDY6NDUuODMyMDAwKzAwOjAwIiwicmVjIjoiMjAyNi0xMi0xN1QxNjozNzoyMC4zNTY0NTErMDA6MDAiLCJpZCI6ImUzNGE4YzAxLTAzMGUtNDU3NC1hOTc3LWVmZTk4NGVhZTE2NiIsImZoIjoiMDQzNGMwOTllNjJiZGE3OCJ9",
+  "status": 422,
+  "content_type": "application/json",
+  "body": {
+    "detail": {
+      "code": "CURSOR_FILTER_MISMATCH",
+      "message": "Pagination cursor does not match current query filters"
+    }
+  }
+}

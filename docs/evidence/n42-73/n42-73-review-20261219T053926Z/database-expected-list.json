@@ -1,0 +1,62 @@
+{
+  "captured_at": "2026-12-19T05:42:35.026009Z",
+  "filters": {
+    "from": "2026-11-13T02:06:45Z",
+    "to": "2026-11-13T02:06:46Z",
+    "hostname": "127.0.0.1",
+    "vendor": "cisco"
+  },
+  "sql": "SELECT e.id, e.received_at, e.event_time, e.effective_ts, e.time_status,\n       e.hostname, e.source_ip, e.vendor, e.program, e.mnemonic, e.category,\n       e.message, e.facility, e.severity, e.normalization_status,\n       e.attributes->'vendor_severity' AS vendor_severity,\n       e.attributes->'interface' AS interface,\n       e.attributes->'state' AS state,\n       e.attributes->'parse_status' AS attribute_parse_status\nFROM public.events e\nWHERE e.correlation_scope = 'live'\n AND e.effective_ts >= %s::timestamptz AND e.effective_ts < %s::timestamptz\n AND e.hostname = %s AND e.vendor = %s\n AND (%s::integer IS NULL OR e.severity = %s)\nORDER BY e.effective_ts DESC, e.received_at DESC, e.id DESC",
+  "parameters": [
+    "2026-11-13T02:06:45Z",
+    "2026-11-13T02:06:46Z",
+    "127.0.0.1",
+    "cisco",
+    null,
+    null
+  ],
+  "rows": [
+    {
+      "id": "e34a8c01-030e-4574-a977-efe984eae166",
+      "received_at": "2026-12-17T16:37:20.356451Z",
+      "event_time": "2026-11-13T02:06:45.832000Z",
+      "effective_ts": "2026-11-13T02:06:45.832000Z",
+      "time_status": "inferred",
+      "hostname": "127.0.0.1",
+      "source_ip": "127.0.0.1",
+      "vendor": "cisco",
+      "program": "ifmgr",
+      "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+      "category": "link_status",
+      "message": "Interface TenGigE0/1/0/4, changed state to Up",
+      "facility": null,
+      "severity": null,
+      "normalization_status": "success",
+      "vendor_severity": 3,
+      "interface": "TenGigE0/1/0/4",
+      "state": "UP",
+      "attribute_parse_status": null
+    },
+    {
+      "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+      "received_at": "2026-12-17T16:37:20.356451Z",
+      "event_time": "2026-11-13T02:06:45.781000Z",
+      "effective_ts": "2026-11-13T02:06:45.781000Z",
+      "time_status": "inferred",
+      "hostname": "127.0.0.1",
+      "source_ip": "127.0.0.1",
+      "vendor": "cisco",
+      "program": "ifmgr",
+      "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+      "category": "link_status",
+      "message": "Interface TenGigE0/1/0/4, changed state to Down",
+      "facility": null,
+      "severity": null,
+      "normalization_status": "success",
+      "vendor_severity": 3,
+      "interface": "TenGigE0/1/0/4",
+      "state": "DOWN",
+      "attribute_parse_status": null
+    }
+  ]
+}

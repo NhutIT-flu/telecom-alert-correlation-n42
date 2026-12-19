@@ -1,0 +1,8 @@
+﻿.\.venv\Scripts\python.exe : All done! \u2728 \U0001f370 \u2728
+At line:2 char:143
++ ... | Out-Null; .\.venv\Scripts\python.exe -m black --check --no-cache te ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (All done! \u2728 \U0001f370 \u2728:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+1 file would be left unchanged.
