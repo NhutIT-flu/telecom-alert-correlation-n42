@@ -100,8 +100,16 @@ def catch_up(
         )
 
     next_seq = items[-1][1] if more and items else watermark
+    upserts: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    for entry, _ in items:
+        if isinstance(entry, store.AlertRemoved):
+            removed.append(entry.to_dict())
+        else:
+            upserts.append(entry)
     return {
-        "items": [alert for alert, _ in items],
+        "items": upserts,
+        "removed": removed,
         "next_after": store.encode(next_seq, fh),
         "has_more": more,
     }
@@ -145,7 +153,9 @@ async def alert_stream(
         expired_message="Alert stream cursor expired past outbox retention",
         encode_cursor=lambda seq: store.encode(seq, fh),
         read_page=lambda seq: store.read(dsn, **filters, after=seq, limit=100),
-        serialize_item=lambda alert: alert,
+        serialize_item=lambda entry: entry.to_dict() if isinstance(entry, store.AlertRemoved) else entry,
         event_name="alerts",
         oversized_code="OVERSIZED_ALERT",
+        include_removed=True,
+        is_removed=lambda entry: isinstance(entry, store.AlertRemoved),
     )

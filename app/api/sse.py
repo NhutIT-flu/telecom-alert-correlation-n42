@@ -145,13 +145,25 @@ class _SlotBoundStream:
             await self._release_once()
 
 
-def _format_data_frame(event_name: str, cursor_token: str, batch: list[dict[str, Any]]) -> str:
-    payload = {"items": batch, "count": len(batch)}
+def _format_data_frame(
+    event_name: str,
+    cursor_token: str,
+    batch: list[dict[str, Any]],
+    removed: Optional[list[dict[str, Any]]] = None,
+) -> str:
+    payload: dict[str, Any] = {"items": batch, "count": len(batch)}
+    if removed is not None:
+        payload["removed"] = removed
     return f"id: {cursor_token}\nevent: {event_name}\ndata: {json.dumps(payload)}\n\n"
 
 
-def _frame_byte_size(event_name: str, cursor_token: str, batch: list[dict[str, Any]]) -> int:
-    return len(_format_data_frame(event_name, cursor_token, batch).encode("utf-8"))
+def _frame_byte_size(
+    event_name: str,
+    cursor_token: str,
+    batch: list[dict[str, Any]],
+    removed: Optional[list[dict[str, Any]]] = None,
+) -> int:
+    return len(_format_data_frame(event_name, cursor_token, batch, removed).encode("utf-8"))
 
 
 def _format_reset_frame(code: str, after: Optional[str] = None) -> str:
@@ -203,6 +215,8 @@ async def build_sse_response(
     serialize_item: Callable[[Any], dict[str, Any]],
     event_name: str,
     oversized_code: str,
+    include_removed: bool = False,
+    is_removed: Optional[Callable[[Any], bool]] = None,
 ) -> StreamingResponse:
     """Khởi tạo StreamingResponse SSE; giữ slot quota trước khi chạm DB để bảo vệ tải."""
     _, max_frame_bytes, keepalive_seconds, slow_timeout_seconds = validate_sse_env_config()
@@ -249,32 +263,62 @@ async def build_sse_response(
 
             if items:
                 batch: list[dict[str, Any]] = []
+                removed_batch: list[dict[str, Any]] = []
                 batch_last = current
                 for raw_item, sequence in items:
                     item = serialize_item(raw_item)
+                    item_is_removed = include_removed and is_removed is not None and is_removed(raw_item)
                     seq_cursor = encode_cursor(sequence)
-                    if _frame_byte_size(event_name, seq_cursor, [item]) > max_frame_bytes:
-                        if batch:
+                    single_items = [] if item_is_removed else [item]
+                    single_removed = [item] if item_is_removed else ([] if include_removed else None)
+                    if _frame_byte_size(event_name, seq_cursor, single_items, single_removed) > max_frame_bytes:
+                        if batch or removed_batch:
                             deliver_started = time.monotonic()
-                            yield _format_data_frame(event_name, encode_cursor(batch_last), batch)
+                            yield _format_data_frame(
+                                event_name,
+                                encode_cursor(batch_last),
+                                batch,
+                                removed_batch if include_removed else None,
+                            )
                             current = batch_last
                             batch = []
+                            removed_batch = []
                             if _is_slow_delivery(deliver_started, slow_timeout_seconds, event_name, current):
                                 return
                         yield _format_reset_frame(oversized_code, encode_cursor(current))
                         return
-                    if batch and _frame_byte_size(event_name, seq_cursor, batch + [item]) > max_frame_bytes:
-                        frame = _format_data_frame(event_name, encode_cursor(batch_last), batch)
+                    next_items = batch if item_is_removed else batch + [item]
+                    next_removed = (
+                        (removed_batch + [item] if item_is_removed else removed_batch) if include_removed else None
+                    )
+                    if (batch or removed_batch) and _frame_byte_size(
+                        event_name, seq_cursor, next_items, next_removed
+                    ) > max_frame_bytes:
+                        frame = _format_data_frame(
+                            event_name,
+                            encode_cursor(batch_last),
+                            batch,
+                            removed_batch if include_removed else None,
+                        )
                         deliver_started = time.monotonic()
                         yield frame
                         current = batch_last
                         if _is_slow_delivery(deliver_started, slow_timeout_seconds, event_name, current):
                             return
                         batch = []
-                    batch.append(item)
+                        removed_batch = []
+                    if item_is_removed:
+                        removed_batch.append(item)
+                    else:
+                        batch.append(item)
                     batch_last = sequence
-                if batch:
-                    frame = _format_data_frame(event_name, encode_cursor(batch_last), batch)
+                if batch or removed_batch:
+                    frame = _format_data_frame(
+                        event_name,
+                        encode_cursor(batch_last),
+                        batch,
+                        removed_batch if include_removed else None,
+                    )
                     deliver_started = time.monotonic()
                     yield frame
                     current = batch_last

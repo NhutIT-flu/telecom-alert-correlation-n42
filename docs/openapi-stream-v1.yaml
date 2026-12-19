@@ -246,7 +246,8 @@ paths:
       responses:
         "200":
           description: |
-            Luồng SSE `text/event-stream` phát `event: ready`, `event: alerts`, `: keep-alive`, `event: reset`.
+            Luồng SSE `text/event-stream` phát `event: ready`, `event: alerts` (`{"items":[AlertView...],"count":N,"removed":[{"id":"<uuid>","state_version":V},...]}`), `: keep-alive`, `event: reset`.
+            Khi alert rời bộ lọc động (`signal_status`, `workflow_status`, `from`/`to`), bản ghi được đưa vào `removed` để FE gỡ khỏi bảng khi `state_version` mới lớn hơn phiên bản đang hiển thị.
           content:
             text/event-stream:
               schema:
@@ -439,15 +440,31 @@ components:
           type: string
           format: date-time
 
+    AlertRemoval:
+      type: object
+      additionalProperties: false
+      required: [id, state_version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state_version:
+          type: integer
+          minimum: 1
+
     AlertCatchUpResponse:
       type: object
       additionalProperties: false
-      required: [items, next_after, has_more]
+      required: [items, removed, next_after, has_more]
       properties:
         items:
           type: array
           items:
             $ref: "#/components/schemas/AlertView"
+        removed:
+          type: array
+          items:
+            $ref: "#/components/schemas/AlertRemoval"
         next_after:
           type: string
         has_more:

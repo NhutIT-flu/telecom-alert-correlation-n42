@@ -461,6 +461,7 @@ def test_alert_stream_filters_and_catch_up_validation(monkeypatch: pytest.Monkey
     assert ok.status_code == 200
     assert ok.json() == {
         "items": [al],
+        "removed": [],
         "next_after": alert_store.encode(8, fh),
         "has_more": False,
     }
@@ -474,6 +475,7 @@ def test_alert_stream_filters_and_catch_up_validation(monkeypatch: pytest.Monkey
     assert baseline_ok.status_code == 200
     assert baseline_ok.json() == {
         "items": [al],
+        "removed": [],
         "next_after": alert_store.encode(8, baseline_fh),
         "has_more": False,
     }
@@ -831,3 +833,183 @@ def test_alert_stream_lease_fails_fast_on_unmigrated_schema(monkeypatch: pytest.
     monkeypatch.setattr("app.store.alert_stream.psycopg2.connect", lambda *_args, **_kwargs: _FakeConn())
     with pytest.raises(RuntimeError, match="Alert stream schema missing or unmigrated"):
         alert_store.acquire_stream_lease("postgresql://dummy/n42", owner_token="owner-1")
+
+
+def _apply_fe_alert_delta(
+    table: dict[str, dict[str, Any]],
+    versions: dict[str, int],
+    items: list[dict[str, Any]],
+    removed: list[dict[str, Any]],
+) -> None:
+    """Mô phỏng đúng quy tắc FE trong N42-51_STREAM_CONTRACT.md cho cả SSE và REST catch-up."""
+    changes: list[tuple[int, str, dict[str, Any]]] = []
+    for item in items:
+        changes.append((int(item["state_version"]), "upsert", item))
+    for entry in removed:
+        changes.append((int(entry["state_version"]), "remove", entry))
+    changes.sort(key=lambda row: row[0])
+    for version, kind, payload in changes:
+        alert_id = str(payload["id"])
+        if version <= versions.get(alert_id, 0):
+            continue
+        versions[alert_id] = version
+        if kind == "upsert":
+            table[alert_id] = payload
+        else:
+            table.pop(alert_id, None)
+
+
+def test_alert_filter_leave_emits_removed_for_sse_and_catchup_and_matches_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
+    monkeypatch.setattr(alert_stream, "_limiter", StreamSlotLimiter())
+
+    spec = yaml.safe_load((ROOT_DIR / "docs" / "openapi-stream-v1.yaml").read_text(encoding="utf-8"))
+    assert "AlertRemoval" in spec["components"]["schemas"]
+    assert "removed" in spec["components"]["schemas"]["AlertCatchUpResponse"]["required"]
+
+    alert_a_id = str(uuid4())
+    alert_b_id = str(uuid4())
+    a_v1 = {
+        **_sample_alert(state_version=1, workflow_status="new"),
+        "id": alert_a_id,
+        "signal_status": "active",
+    }
+    b_v1 = {
+        **_sample_alert(state_version=1, workflow_status="new"),
+        "id": alert_b_id,
+        "signal_status": "active",
+    }
+    a_v2_recovered = {**a_v1, "signal_status": "recovered", "state_version": 2}
+    b_v2_acked = {**b_v1, "workflow_status": "acknowledged", "state_version": 2}
+    a_v3_reactivated = {**a_v1, "signal_status": "active", "state_version": 3}
+
+    # In-memory outbox backing store using alert_store.matches_dynamic_filters (same logic as SQL store.read)
+    outbox: list[tuple[int, dict[str, Any]]] = [(1, a_v1), (2, b_v1)]
+
+    def fake_read(
+        _dsn: str,
+        *,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        hostname: str | None = None,
+        rule_key: str | None = None,
+        signal_status: str | None = None,
+        workflow_status: str | None = None,
+        after: int = 0,
+        limit: int = 100,
+        check_expiry: bool = True,
+    ):
+        watermark = outbox[-1][0] if outbox else 0
+        if check_expiry and after > watermark:
+            raise StreamCursorExpired()
+        matched_rows: list[tuple[alert_store.AlertStreamEntry, int]] = []
+        for seq, payload in outbox:
+            if seq <= after:
+                continue
+            if hostname is not None and payload["hostname"] != hostname:
+                continue
+            if rule_key is not None and payload["rule_key"] != rule_key:
+                continue
+            if alert_store.matches_dynamic_filters(
+                payload,
+                start=start,
+                end=end,
+                signal_status=signal_status,
+                workflow_status=workflow_status,
+            ):
+                matched_rows.append((payload, seq))
+            else:
+                matched_rows.append(
+                    (alert_store.AlertRemoved(id=payload["id"], state_version=payload["state_version"]), seq)
+                )
+        return matched_rows[:limit], len(matched_rows) > limit, watermark
+
+    monkeypatch.setattr(alert_store, "read", fake_read)
+    client = TestClient(create_app())
+
+    # 1) active -> recovered: live SSE client & disconnected-then-reconnected client (SSE + REST catch-up)
+    active_fh = alert_store.fingerprint(signal_status="active")
+    live_table = {alert_a_id: a_v1, alert_b_id: b_v1}
+    live_versions = {alert_a_id: 1, alert_b_id: 1}
+    offline_cursor = alert_store.encode(2, active_fh)
+
+    async def read_live_sse_after_transition() -> str:
+        resp = await alert_stream.alert_stream(
+            _FakeRequest(disconnects_after=2),
+            signal_status="active",
+            after=None,
+            last_event_id=None,
+        )
+        it = resp.body_iterator
+        ready_f = await anext(it)
+        assert json.loads(ready_f.split("data: ", 1)[1]) == {"cursor": offline_cursor}
+        # Transition happens while client is connected
+        outbox.append((3, a_v2_recovered))
+        frame = await anext(it)
+        await it.aclose()
+        return frame
+
+    sse_frame = asyncio.run(read_live_sse_after_transition())
+    sse_payload = json.loads(sse_frame.split("data: ", 1)[1])
+    assert sse_payload == {"items": [], "count": 0, "removed": [{"id": alert_a_id, "state_version": 2}]}
+    _apply_fe_alert_delta(live_table, live_versions, sse_payload["items"], sse_payload["removed"])
+    assert set(live_table.keys()) == {alert_b_id}
+
+    # Disconnected client reconnects via REST catch-up
+    catchup_table = {alert_a_id: a_v1, alert_b_id: b_v1}
+    catchup_versions = {alert_a_id: 1, alert_b_id: 1}
+    catchup_resp = client.get(
+        "/api/v1/alerts/changes",
+        params={"after": offline_cursor, "signal_status": "active"},
+    )
+    assert catchup_resp.status_code == 200
+    catchup_body = catchup_resp.json()
+    assert catchup_body["items"] == []
+    assert catchup_body["removed"] == [{"id": alert_a_id, "state_version": 2}]
+    _apply_fe_alert_delta(catchup_table, catchup_versions, catchup_body["items"], catchup_body["removed"])
+    assert set(catchup_table.keys()) == {alert_b_id}
+
+    # 2) new -> acknowledged: live SSE & disconnected reconnect (Last-Event-ID + REST catch-up)
+    new_fh = alert_store.fingerprint(workflow_status="new")
+    new_offline_cursor = alert_store.encode(3, new_fh)
+    outbox.append((4, b_v2_acked))
+
+    async def read_reconnect_sse_for_ack() -> str:
+        resp = await alert_stream.alert_stream(
+            _FakeRequest(disconnects_after=2),
+            workflow_status="new",
+            after=None,
+            last_event_id=new_offline_cursor,
+        )
+        it = resp.body_iterator
+        await anext(it)  # ready
+        frame = await anext(it)
+        await it.aclose()
+        return frame
+
+    ack_sse_frame = asyncio.run(read_reconnect_sse_for_ack())
+    ack_sse_payload = json.loads(ack_sse_frame.split("data: ", 1)[1])
+    assert ack_sse_payload == {"items": [], "count": 0, "removed": [{"id": alert_b_id, "state_version": 2}]}
+
+    new_table = {alert_a_id: a_v2_recovered, alert_b_id: b_v1}
+    new_versions = {alert_a_id: 2, alert_b_id: 1}
+    _apply_fe_alert_delta(new_table, new_versions, ack_sse_payload["items"], ack_sse_payload["removed"])
+    assert set(new_table.keys()) == {alert_a_id}
+
+    # 3) Multi-transition in same catch-up window: active(v1) -> recovered(v2) -> active(v3)
+    outbox.append((5, a_v3_reactivated))
+    multi_table = {alert_a_id: a_v1, alert_b_id: b_v1}
+    multi_versions = {alert_a_id: 1, alert_b_id: 1}
+    multi_resp = client.get(
+        "/api/v1/alerts/changes",
+        params={"after": offline_cursor, "signal_status": "active"},
+    )
+    assert multi_resp.status_code == 200
+    multi_body = multi_resp.json()
+    _apply_fe_alert_delta(multi_table, multi_versions, multi_body["items"], multi_body["removed"])
+    assert set(multi_table.keys()) == {alert_a_id, alert_b_id}
+    assert multi_table[alert_a_id]["state_version"] == 3
+    assert alert_stream._limiter.active_count == 0

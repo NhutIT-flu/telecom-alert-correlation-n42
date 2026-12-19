@@ -42,7 +42,7 @@ data: {"items":[{"id":"11111111-1111-4111-8111-111111111111","event_timestamp":"
 - **REST Catch-up:** `GET /api/v1/alerts/changes?after=<cursor>[&limit=<1..500>&from=<UTC>&to=<UTC>&hostname=...&rule_key=...&signal_status=...&workflow_status=...]` (mặc định `limit=100`, giữ tương thích tham số `limit` ở PR #51)
 - **Ràng buộc:**
   - Bộ lọc khớp với `GET /api/v1/alerts`: `from` (`last_seen >= from`), `to` (`last_seen < to`, `from < to`), `hostname`, `rule_key`, `signal_status` (`active | recovered`), `workflow_status` (`new | acknowledged | closed`).
-  - Dữ liệu lấy từ `alert_stream_outbox` (được ghi qua trigger `trg_alert_stream_publish` trên `alert_state_history` ở `correlation_scope = 'live'`). Mỗi bản tin là full snapshot alert ở `state_version` tương ứng.
+  - Dữ liệu lấy từ `alert_stream_outbox` (được ghi qua trigger `trg_alert_stream_publish` trên `alert_state_history` ở `correlation_scope = 'live'`). Bản ghi khớp bộ lọc trả về full snapshot trong `items`; bản ghi cùng `hostname`/`rule_key` nhưng **rời khỏi bộ lọc động** (`signal_status`, `workflow_status`, `from`/`to` — ví dụ `active → recovered` hoặc `new → acknowledged`) trả về cặp `{"id", "state_version"}` trong `removed` trên **cả SSE lẫn REST catch-up**.
 
 **Ví dụ frame SSE (`event: alerts`):**
 ```text
@@ -51,7 +51,11 @@ data: {"cursor":"WzUsImFsZXJ0cy1maWx0ZXItaGFzaCJd"}
 
 id: WzYsImFsZXJ0cy1maWx0ZXItaGFzaCJd
 event: alerts
-data: {"items":[{"id":"22222222-2222-4222-8222-222222222222","incident_name":"Cisco Link Flap","rule_key":"link_flap","rule_version":"1","group_values":{"device":"192.0.2.10","interface":"TenGigE0/1/0/4"},"hostname":"192.0.2.10","severity":3,"signal_status":"active","workflow_status":"new","state_version":1,"first_seen":"2026-12-16T06:00:00Z","last_seen":"2026-12-16T06:00:10Z","event_count":5,"summary":"5 transitions within 60s","evidence_review_required":false,"created_at":"2026-12-16T06:00:10Z","updated_at":"2026-12-16T06:00:10Z"}],"count":1}
+data: {"items":[{"id":"22222222-2222-4222-8222-222222222222","incident_name":"Cisco Link Flap","rule_key":"link_flap","rule_version":"1","group_values":{"device":"192.0.2.10","interface":"TenGigE0/1/0/4"},"hostname":"192.0.2.10","severity":3,"signal_status":"active","workflow_status":"new","state_version":1,"first_seen":"2026-12-16T06:00:00Z","last_seen":"2026-12-16T06:00:10Z","event_count":5,"summary":"5 transitions within 60s","evidence_review_required":false,"created_at":"2026-12-16T06:00:10Z","updated_at":"2026-12-16T06:00:10Z"}],"count":1,"removed":[]}
+
+id: WzcsImFsZXJ0cy1maWx0ZXItaGFzaCJd
+event: alerts
+data: {"items":[],"count":0,"removed":[{"id":"22222222-2222-4222-8222-222222222222","state_version":2}]}
 ```
 
 ---
@@ -67,7 +71,9 @@ data: {"items":[{"id":"22222222-2222-4222-8222-222222222222","incident_name":"Ci
   - Nếu cursor cũ hơn mốc retention của outbox (mặc định `168` giờ, tối thiểu `24` giờ) hoặc lớn hơn `watermark` hiện tại của DB → trả `410 CURSOR_EXPIRED` trước khi stream, hoặc gửi `event: reset` (`{"code":"CURSOR_EXPIRED"}`) và đóng stream. FE xóa cursor và tải lại snapshot qua REST query.
 - **Chống trùng phía nhận (FE):**
   - Event: khử trùng **bắt buộc theo cặp khóa tổ hợp `(id, received_at)`** của Storage v2 (không dùng riêng `id` để tránh nhầm bản ghi khác phân vùng `received_at`).
-  - Alert: upsert theo `id` và **chỉ cập nhật khi `incoming.state_version > current.state_version`**.
+  - Alert: áp dụng **cùng quy tắc cho cả SSE (`event: alerts`) và REST catch-up (`GET /api/v1/alerts/changes`)** theo thứ tự `state_version` tăng dần (theo dõi `last_version[id]`):
+    - Với từng phần tử trong `items`: upsert theo `id` nếu chưa có hoặc `incoming.state_version > last_version[id]`.
+    - Với từng phần tử trong `removed` (`{id, state_version}`): nếu `incoming.state_version > last_version[id]` thì cập nhật `last_version[id]` và **gỡ `id` khỏi bảng** (nếu `id` chưa có trên bảng thì bỏ qua). Cách này đảm bảo danh sách ID trên FE luôn khớp với một lần gọi REST `GET /api/v1/alerts` mới cùng bộ lọc.
 - **Giới hạn tài nguyên & Client đọc chậm (Hardening bổ sung trên nền PR #51):**
   - Số kết nối SSE đồng thời tối đa: **`20` / endpoint / process** (`N42_SSE_MAX_STREAMS`, mặc định `20`); vượt ngưỡng trả `429 TOO_MANY_STREAMS`. Quota được kiểm tra và giữ **trước** truy vấn DB khởi tạo để bảo vệ tải PostgreSQL; mọi lỗi khởi tạo (`410`/`503`) hoặc đóng stream ngay trước frame đầu đều giải phóng slot an toàn.
   - Kích thước tối đa mỗi frame SSE: **`65536` bytes (64 KiB)** tính cả phần vỏ SSE (`id:`, `event:`, `data:`, `"count"`, `\n\n`) (`N42_SSE_MAX_FRAME_BYTES`). Item đơn lẻ vượt quá ngưỡng → gửi `event: reset` mã `OVERSIZED_EVENT` / `OVERSIZED_ALERT` kèm `after` và đóng kết nối.

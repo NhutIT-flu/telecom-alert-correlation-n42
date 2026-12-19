@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -20,6 +21,56 @@ from app.store.event_stream import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AlertRemoved:
+    """Tín hiệu cho biết alert đã rời khỏi bộ lọc động hiện hành tại `state_version` tương ứng."""
+
+    id: str
+    state_version: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "state_version": self.state_version}
+
+
+AlertStreamEntry = Union[dict[str, Any], AlertRemoved]
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def matches_dynamic_filters(
+    payload: dict[str, Any],
+    *,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    signal_status: Optional[str] = None,
+    workflow_status: Optional[str] = None,
+) -> bool:
+    """Kiểm tra snapshot alert có còn khớp các bộ lọc có thể đổi theo vòng đời hay không."""
+    if signal_status is not None and payload.get("signal_status") != signal_status:
+        return False
+    if workflow_status is not None and payload.get("workflow_status") != workflow_status:
+        return False
+    if start is not None or end is not None:
+        last_seen = _parse_iso_utc(payload.get("last_seen"))
+        if last_seen is None:
+            return False
+        if start is not None and last_seen < start:
+            return False
+        if end is not None and last_seen >= end:
+            return False
+    return True
 
 
 def fingerprint(
@@ -67,17 +118,13 @@ def read(
     after: int = 0,
     limit: int = 100,
     check_expiry: bool = True,
-) -> tuple[list[tuple[dict[str, Any], int]], bool, int]:
-    """Đọc các snapshot alert đã commit sau `after` theo bộ lọc và thứ tự publish_sequence tăng dần."""
+) -> tuple[list[tuple[AlertStreamEntry, int]], bool, int]:
+    """Đọc thay đổi alert đã commit sau `after`: snapshot khớp bộ lọc hoặc tín hiệu `AlertRemoved` khi rời bộ lọc."""
     conditions = ["o.correlation_scope = 'live'", "o.publish_sequence > %s"]
     params: list[Any] = [after]
     for expression, value in (
-        ("(o.payload->>'last_seen')::timestamptz >= %s", start),
-        ("(o.payload->>'last_seen')::timestamptz < %s", end),
         ("o.payload->>'hostname' = %s", hostname),
         ("o.payload->>'rule_key' = %s", rule_key),
-        ("o.payload->>'signal_status' = %s", signal_status),
-        ("o.payload->>'workflow_status' = %s", workflow_status),
     ):
         if value is not None:
             conditions.append(expression)
@@ -89,7 +136,7 @@ def read(
             with connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute("SET LOCAL statement_timeout='3s'")
                 cursor.execute(
-                    "SELECT o.publish_sequence, o.payload FROM alert_stream_outbox o"
+                    "SELECT o.publish_sequence, o.alert_id, o.state_version, o.payload FROM alert_stream_outbox o"
                     " WHERE " + " AND ".join(conditions) + " ORDER BY o.publish_sequence LIMIT %s",
                     (*params, limit + 1),
                 )
@@ -107,7 +154,27 @@ def read(
         raise EventStoreUnavailable() from None
     if check_expiry and (after < oldest - 1 or after > watermark):
         raise StreamCursorExpired()
-    return [(row["payload"], int(row["publish_sequence"])) for row in rows[:limit]], len(rows) > limit, watermark
+
+    entries: list[tuple[AlertStreamEntry, int]] = []
+    for row in rows[:limit]:
+        payload = row["payload"]
+        seq = int(row["publish_sequence"])
+        if matches_dynamic_filters(
+            payload,
+            start=start,
+            end=end,
+            signal_status=signal_status,
+            workflow_status=workflow_status,
+        ):
+            entries.append((payload, seq))
+        else:
+            entries.append(
+                (
+                    AlertRemoved(id=str(row["alert_id"]), state_version=int(row["state_version"])),
+                    seq,
+                )
+            )
+    return entries, len(rows) > limit, watermark
 
 
 ALERT_STREAM_LEASE_SECONDS = 120
