@@ -6,7 +6,8 @@ import type {
 } from '../types/statistics';
 import { buildMockStatistics } from './mockStatistics';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
+const RAW_API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
+const API_BASE_URL = RAW_API_BASE_URL.replace(/\/api\/?$/, '');
 const USE_MOCK_STATISTICS =
   import.meta.env.VITE_USE_MOCK_STATISTICS === 'true' ||
   import.meta.env.VITE_USE_MOCK === 'true';

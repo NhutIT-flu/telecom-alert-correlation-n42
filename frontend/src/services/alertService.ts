@@ -111,7 +111,7 @@ export function buildEventQueryParams(
   }
 
   if (criteria.vendor && criteria.vendor.trim() !== '' && criteria.vendor !== 'ALL') {
-    params.vendor = criteria.vendor.trim();
+    params.vendor = criteria.vendor.trim().toLowerCase();
   }
 
   // OpenAPI v1.0.0 hiện khai báo severity đơn lẻ (integer 0..7)
