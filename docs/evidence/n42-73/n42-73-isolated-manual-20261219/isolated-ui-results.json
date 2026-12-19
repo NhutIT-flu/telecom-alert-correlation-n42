@@ -1,0 +1,223 @@
+[
+  {
+    "scenario": "page-1",
+    "name": "first page",
+    "page": 1,
+    "ids": [
+      "5a2593f5-775d-4136-ad09-32e7c130deb8",
+      "e9143730-c405-44bd-92c3-f74783c40bfc",
+      "2460fdcb-7e3f-4b06-8002-1d2a9a0e61a5",
+      "5d340762-caad-4ee0-95d6-fc535cd1af8b",
+      "90520d3b-7570-47c7-a74e-5134bb949a30"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "page-2",
+    "name": "next page",
+    "page": 2,
+    "ids": [
+      "bcfe8632-fd03-4e6b-bf75-81ca0201e98d",
+      "0adecd3d-43c7-4a0d-89b2-ed0a0eb918cf",
+      "404916ee-3353-45f2-a535-d4c488543270",
+      "4993afde-c52b-4f2c-ad28-1100d3cffeec",
+      "03124052-0193-43fd-ad42-e94c1d4d1743"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "back-page-1",
+    "name": "previous page",
+    "page": 1,
+    "ids": [
+      "5a2593f5-775d-4136-ad09-32e7c130deb8",
+      "e9143730-c405-44bd-92c3-f74783c40bfc",
+      "2460fdcb-7e3f-4b06-8002-1d2a9a0e61a5",
+      "5d340762-caad-4ee0-95d6-fc535cd1af8b",
+      "90520d3b-7570-47c7-a74e-5134bb949a30"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "page-2-before-reset",
+    "name": "before filter change",
+    "page": 2,
+    "ids": [
+      "bcfe8632-fd03-4e6b-bf75-81ca0201e98d",
+      "0adecd3d-43c7-4a0d-89b2-ed0a0eb918cf",
+      "404916ee-3353-45f2-a535-d4c488543270",
+      "4993afde-c52b-4f2c-ad28-1100d3cffeec",
+      "03124052-0193-43fd-ad42-e94c1d4d1743"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "filter-reset",
+    "status": "PASS",
+    "page": 1,
+    "items": 0
+  },
+  {
+    "scenario": "restore-page-1",
+    "name": "restore filter",
+    "page": 1,
+    "ids": [
+      "5a2593f5-775d-4136-ad09-32e7c130deb8",
+      "e9143730-c405-44bd-92c3-f74783c40bfc",
+      "2460fdcb-7e3f-4b06-8002-1d2a9a0e61a5",
+      "5d340762-caad-4ee0-95d6-fc535cd1af8b",
+      "90520d3b-7570-47c7-a74e-5134bb949a30"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-2",
+    "name": "full traversal",
+    "page": 2,
+    "ids": [
+      "bcfe8632-fd03-4e6b-bf75-81ca0201e98d",
+      "0adecd3d-43c7-4a0d-89b2-ed0a0eb918cf",
+      "404916ee-3353-45f2-a535-d4c488543270",
+      "4993afde-c52b-4f2c-ad28-1100d3cffeec",
+      "03124052-0193-43fd-ad42-e94c1d4d1743"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-3",
+    "name": "full traversal",
+    "page": 3,
+    "ids": [
+      "aefaf20f-56f8-46cb-888a-cc49c614f0b3",
+      "b05c3625-0637-4b17-9f2a-f9b43c03aa85",
+      "ea20c684-b289-48ff-980f-30c91bbec122",
+      "093c89dd-2574-4f87-a6be-8a2e0ae09f46",
+      "dde3ba6d-0800-4b94-8579-e0a685043664"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-4",
+    "name": "full traversal",
+    "page": 4,
+    "ids": [
+      "1fff8ac1-d2bf-43ab-9695-7f8340979a43",
+      "1d898287-463b-43df-a541-75e8d7707729",
+      "c205a3c8-d05d-4611-a5f9-9053961fccc0",
+      "5c93e95f-e0cd-4a3d-b0a9-359e9f1b8311",
+      "498ca8de-df18-4a09-acb7-de640c30a6d1"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-5",
+    "name": "full traversal",
+    "page": 5,
+    "ids": [
+      "532d623e-de43-46b5-8f0e-8e10ad63f8ed",
+      "3a385240-6127-4bdd-b5c4-8e07ae9191d4",
+      "50015d66-fa2a-4b44-9686-c9eb1936518b",
+      "8b594732-3a41-473b-9421-5705b49efbc9",
+      "23eb136d-e38a-48d7-b410-c60c07b59af0"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-6",
+    "name": "full traversal",
+    "page": 6,
+    "ids": [
+      "aa0dc19a-128e-4547-a45c-3b405d4745a2",
+      "2fc718f0-9e67-4758-bd27-10fb981dfe5d",
+      "467f4a53-d491-4cb4-8484-d2c90e4d2242",
+      "0d42c9c0-63ec-48fb-a0fc-2e5f93f0d95d",
+      "756a8c0d-b7d6-476e-b270-4af7ebdaaee4"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-7",
+    "name": "full traversal",
+    "page": 7,
+    "ids": [
+      "f36fbd20-c521-4dfb-b784-43e918435a90",
+      "1a66d1a8-43f9-426a-8f7c-6b510703635f",
+      "f39c65de-c589-43a8-96a8-463a10bd3f42",
+      "32a98949-8f10-4d0c-a2cb-b2fd015d6ebf",
+      "6dd76d47-0405-4c0d-b16e-55a98d1b5b94"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-8",
+    "name": "full traversal",
+    "page": 8,
+    "ids": [
+      "4730952c-7621-4543-bb12-4898a5f173b5",
+      "25671997-a2ad-41d5-b941-cf95d99e9a29",
+      "55d5a808-845a-4ca6-8f51-7c5a6c7a4ef9",
+      "d80c4021-eeff-452b-966c-6c5c86c2b6c9",
+      "3a3a4e76-7170-40eb-b159-8790d98eb710"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-9",
+    "name": "full traversal",
+    "page": 9,
+    "ids": [
+      "cf8a08aa-6aa1-4049-a863-c7c2c709f1e5",
+      "bb6ef5ad-7d01-415d-96a7-99d0d00ccbcc",
+      "a5fca050-f94f-4ac1-b0bf-3bbd14e25a2a",
+      "9c2f2268-2321-4e3e-b062-48be89a6e83a",
+      "3663a5a2-bc8c-4c9c-b1fa-8e837178457c"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-10",
+    "name": "full traversal",
+    "page": 10,
+    "ids": [
+      "775e9aa7-631f-4fd1-9eca-355f384ec5b4",
+      "b666ca23-4ad3-475f-9e0a-25ef0a09ab81",
+      "5a8facce-171e-4e8c-ab21-06a69c803869",
+      "ffc10d3c-8b6e-4542-8b5a-d494e4660827",
+      "cd4727c8-bd57-4610-adfb-8af553bbbdfe"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-11",
+    "name": "full traversal",
+    "page": 11,
+    "ids": [
+      "6933b355-16fe-4a6a-91c8-00f46f9fce61",
+      "34b2e126-da82-4ce0-a1cd-36af2d07aad1",
+      "25d96b7e-c797-4729-b911-07d1e0cba37c",
+      "b427d3cd-1356-46e6-b24d-097e401730ac",
+      "6a30c2b3-18ff-40fd-ab29-f6d8465cb661"
+    ],
+    "status": "PASS"
+  },
+  {
+    "scenario": "traverse-page-12",
+    "name": "full traversal",
+    "page": 12,
+    "ids": [
+      "756a5d8f-27ba-44fe-8de7-e87488f8f251",
+      "c3532a15-3885-4f79-8186-73667025281a",
+      "cc35807e-0929-4886-aa7a-487df55a5312",
+      "f9bc9fde-2ea7-49f4-9f19-968e0522f809",
+      "a4997b48-1505-492a-b1fe-af81e580dbd8"
+    ],
+    "status": "PASS"
+  },
+  {
+    "name": "cursor reset and full real API traversal",
+    "status": "PASS",
+    "pages": 12,
+    "records": 60,
+    "final_cursor": null
+  }
+]

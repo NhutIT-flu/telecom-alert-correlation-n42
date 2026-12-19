@@ -1,0 +1,13 @@
+{
+  "captured_at": "2026-12-19T04:44:50.083019Z",
+  "method": "GET",
+  "url": "http://127.0.0.1:18000/api/v1/events?from=2026-11-13T02%3A06%3A45Z&to=2026-11-13T02%3A06%3A46Z&hostname=127.0.0.1&vendor=cisco&limit=5&cursor=not-base64%21",
+  "status": 422,
+  "content_type": "application/json",
+  "body": {
+    "detail": {
+      "code": "INVALID_CURSOR",
+      "message": "Invalid pagination cursor"
+    }
+  }
+}
