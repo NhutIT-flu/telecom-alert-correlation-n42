@@ -14,6 +14,8 @@ class ReceiverMetrics:
     udp_queue_full_drops: int = 0
     udp_handoff_drops: int = 0
     udp_errors: int = 0
+    udp_rejected_unregistered_ip: int = 0
+    udp_rejected_disabled_device: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     _generation: int = field(default=0, init=False, repr=False, compare=False)
 
@@ -58,6 +60,16 @@ class ReceiverMetrics:
             if epoch is None or epoch == self._generation:
                 self.udp_errors += 1
 
+    def record_rejected_unregistered_ip(self, epoch: Optional[int] = None) -> None:
+        with self._lock:
+            if epoch is None or epoch == self._generation:
+                self.udp_rejected_unregistered_ip += 1
+
+    def record_rejected_disabled_device(self, epoch: Optional[int] = None) -> None:
+        with self._lock:
+            if epoch is None or epoch == self._generation:
+                self.udp_rejected_disabled_device += 1
+
     def snapshot(self) -> Dict[str, int]:
         """Trả về bản sao nhất quán của các chỉ số hiện tại."""
         with self._lock:
@@ -69,6 +81,8 @@ class ReceiverMetrics:
                 "udp_queue_full_drops": self.udp_queue_full_drops,
                 "udp_handoff_drops": self.udp_handoff_drops,
                 "udp_errors": self.udp_errors,
+                "udp_rejected_unregistered_ip": self.udp_rejected_unregistered_ip,
+                "udp_rejected_disabled_device": self.udp_rejected_disabled_device,
             }
 
     def reset(self) -> None:
@@ -82,3 +96,5 @@ class ReceiverMetrics:
             self.udp_queue_full_drops = 0
             self.udp_handoff_drops = 0
             self.udp_errors = 0
+            self.udp_rejected_unregistered_ip = 0
+            self.udp_rejected_disabled_device = 0

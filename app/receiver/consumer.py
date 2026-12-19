@@ -19,7 +19,7 @@ from app.services.cisco_parser import (
     _parse_tz_token,
 )
 from app.services.juniper_parser import RE_DAEMON_TAG_BOUNDARY, JuniperNormalizer, _has_non_juniper_marker
-from app.services.parser import MAX_PAYLOAD_BYTES, parse_syslog_rfc3164
+from app.services.parser import parse_syslog_rfc3164
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ def normalize_raw_event(raw: RawEvent, *, source_timezone: Optional[tzinfo] = No
     safe_raw = raw if safe_ip == raw.source_ip else replace(raw, source_ip=safe_ip)
 
     if safe_raw.payload_truncated:
-        safe_text = safe_raw.payload[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+        safe_text = safe_raw.payload.decode("utf-8", errors="replace")
         return _make_raw_fallback(safe_raw, safe_ip, safe_text, "payload_truncated")
 
     cisco = CiscoNormalizer(source_timezone=tz)
@@ -170,7 +170,7 @@ def normalize_raw_event(raw: RawEvent, *, source_timezone: Optional[tzinfo] = No
     try:
         text = safe_raw.payload.decode("utf-8")
     except UnicodeDecodeError:
-        safe_text = safe_raw.payload[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="replace")
+        safe_text = safe_raw.payload.decode("utf-8", errors="replace")
         return _make_raw_fallback(safe_raw, safe_ip, safe_text, "invalid_encoding")
 
     if _looks_like_cisco(text):

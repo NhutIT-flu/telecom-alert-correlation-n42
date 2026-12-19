@@ -1,11 +1,13 @@
 """PostgreSQL BGP integration. Enabled publications exist only in isolated test DBs."""
 
 import json
+import os
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 import pytest
+import psycopg2
 from tests.test_postgres_correlation_integration import isolated_db as _db, DEVICE, RULE, T0
 from tests.test_worker_retry import poller
 from app.services.rule_registry import RuleRegistry, default_registrations
@@ -17,6 +19,7 @@ DEFINITION = {
     "recovery": {"mode": "observed_state", "state": "ESTABLISHED"},
 }
 MIGRATION = Path(__file__).parents[1] / "docker/migrations/20261210_n42_65_evidence_roles.sql"
+ALERT_STREAM_MIGRATION = Path(__file__).parents[1] / "docker/migrations/20261215_n42_alert_stream.sql"
 
 
 @pytest.fixture
@@ -93,6 +96,48 @@ def rows(db, query):
     with db, db.cursor() as c:
         c.execute(query)
         return c.fetchall()
+
+
+def test_bgp_alert_and_ack_are_published_to_realtime_stream(db, monkeypatch):
+    from app.store import alert_stream
+    from app.main import create_app
+    from fastapi.testclient import TestClient
+
+    parameters = psycopg2.extensions.parse_dsn(os.environ["N42_TEST_DB_DSN"])
+    parameters["dbname"] = db.get_dsn_parameters()["dbname"]
+    test_dsn = psycopg2.extensions.make_dsn(**parameters)
+
+    with db, db.cursor() as cursor:
+        cursor.execute(ALERT_STREAM_MIGRATION.read_text(encoding="utf-8-sig"))
+    alert_stream.acquire_stream_lease(test_dsn, owner_token="isolated-bgp-test")
+    seed(db, 1, 0)
+    worker = engine(db)
+    worker.run_once(T0 + timedelta(seconds=5))
+    worker.run_once(T0 + timedelta(seconds=40))
+
+    alert_id, active_version = rows(db, "SELECT id,state_version FROM alerts WHERE rule_key='bgp_peer_down'")[0]
+    initial, more, watermark = alert_stream.read(test_dsn, after=0)
+    assert not more
+    assert initial[-1][0]["id"] == str(alert_id)
+    assert initial[-1][0]["rule_key"] == "bgp_peer_down"
+    assert initial[-1][0]["state_version"] == active_version
+    assert initial[-1][0]["signal_status"] == "active"
+
+    worker.store.lifecycle.acknowledge(alert_id, actor="lab", authorize=lambda *args: True)
+    updated, more, next_watermark = alert_stream.read(test_dsn, after=watermark)
+    assert not more
+    assert next_watermark > watermark
+    assert len(updated) == 1
+    assert updated[0][0]["id"] == str(alert_id)
+    assert updated[0][0]["state_version"] == active_version + 1
+    assert updated[0][0]["workflow_status"] == "acknowledged"
+
+    monkeypatch.setenv("N42_DATABASE_DSN", test_dsn)
+    monkeypatch.setenv("N42_ENABLE_ALERT_API", "true")
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    response = TestClient(create_app()).get("/api/v1/alerts/changes", params={"after": alert_stream.encode(watermark)})
+    assert response.status_code == 200
+    assert response.json()["items"] == [updated[0][0]]
 
 
 @pytest.mark.parametrize("recovery", [29, 30])

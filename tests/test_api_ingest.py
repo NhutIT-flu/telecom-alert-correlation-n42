@@ -9,7 +9,7 @@ from app.api.ingest import default_ingest_rate_limiter, ingest_metrics, ingest_q
 from app.main import app
 from app.models.raw_event import RawEvent
 
-client = TestClient(app)
+client = TestClient(app, client=("127.0.0.1", 1))
 
 
 @pytest.fixture(autouse=True)
@@ -207,3 +207,9 @@ class TestBatchFileImport:
         assert data["failed"] == 2
         assert data["error_lines"] == [3, 4]
         assert small_queue.qsize() == 2
+
+
+@pytest.fixture(autouse=True)
+def explicit_loopback_import_permission(monkeypatch):
+    """These import/rate-limit cases exercise the explicit isolated lab path."""
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")

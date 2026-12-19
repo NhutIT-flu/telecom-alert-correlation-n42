@@ -316,7 +316,7 @@ def _normalize_control_chars(raw: str) -> Optional[str]:
         work_raw = f"{wrap_match.group('head')} {wrap_match.group('body')}"
 
     for ch in work_raw:
-        if ord(ch) < 32:
+        if ord(ch) < 32 or ord(ch) == 127:
             return None
 
     return work_raw
@@ -517,7 +517,11 @@ def parse_juniper_syslog(
     if len(raw) == 0:
         return _make_juniper_fallback(raw, source_ip, received_at, "empty_input")
 
-    if len(raw.encode("utf-8")) > MAX_JUNIPER_PAYLOAD_BYTES:
+    try:
+        payload_size = len(raw.encode("utf-8"))
+    except UnicodeEncodeError:
+        return _make_juniper_fallback(raw, source_ip, received_at, "malformed_header")
+    if payload_size > MAX_JUNIPER_PAYLOAD_BYTES:
         return _make_juniper_fallback(raw, source_ip, received_at, "payload_too_large")
 
     work_raw = _normalize_control_chars(raw)

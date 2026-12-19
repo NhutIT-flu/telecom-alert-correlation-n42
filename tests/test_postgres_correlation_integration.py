@@ -873,6 +873,29 @@ def test_invalid_input_is_processed_but_guard_still_blocks_quiet(isolated_db) ->
     assert store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0)) == 0
 
 
+@pytest.mark.parametrize("guard_interface,expected_recoveries", [("Gi0/1", 1), ("Gi0/0", 0)])
+def test_missing_device_guard_only_blocks_matching_interface(isolated_db, guard_interface, expected_recoveries):
+    locators = [
+        seed_rule_and_event(isolated_db, number=i + 1, seconds=5 * i, state="UP" if i % 2 == 0 else "DOWN")
+        for i in range(6)
+    ]
+    store = PostgresCorrelationStore(isolated_db, scope="live", owner_instance_id="scope-guard-test")
+    store.acquire_owner()
+    worker = CorrelationWorker(store)
+    for locator in locators:
+        process(worker, locator)
+    bad = seed_rule_and_event(isolated_db, number=7, seconds=40, interface_name=guard_interface)
+    with isolated_db.cursor() as cursor:
+        cursor.execute("UPDATE events SET device_id=NULL WHERE id=%s AND received_at=%s", (str(bad[0]), bad[1]))
+    isolated_db.commit()
+    decision = process(worker, bad)
+    assert (decision.kind, decision.reason_code) == ("INVALID_FOR_RULE", "MISSING_DEVICE")
+    assert (
+        store.recover_due_alerts(CutoffDecision(T0 + timedelta(seconds=100), True, safe_since=T0))
+        == expected_recoveries
+    )
+
+
 def test_other_interface_layer_is_finalized_without_quiet_guard(isolated_db) -> None:
     locator = seed_rule_and_event(isolated_db)
     with isolated_db.cursor() as cursor:
