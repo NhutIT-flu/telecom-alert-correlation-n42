@@ -32,15 +32,17 @@ def test_statistics_fills_empty_buckets(monkeypatch):
     monkeypatch.setattr(
         statistics.StatisticsReadStore,
         "_query",
-        lambda *_: [{
-            "bucket_ts": point,
-            "critical_count": 0,
-            "major_count": 0,
-            "warning_count": 2,
-            "info_count": 0,
-            "debug_count": 0,
-            "unknown_count": 0,
-        }],
+        lambda *_: [
+            {
+                "bucket_ts": point,
+                "critical_count": 0,
+                "major_count": 0,
+                "warning_count": 2,
+                "info_count": 0,
+                "debug_count": 0,
+                "unknown_count": 0,
+            }
+        ],
     )
 
     api = client(monkeypatch)
