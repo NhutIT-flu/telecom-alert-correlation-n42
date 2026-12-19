@@ -1,18 +1,19 @@
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import logging
 import math
 import os
-from typing import Literal, Optional, Tuple, cast
+from typing import Callable, Literal, Optional, Tuple, cast
+from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 
+from app.api.alert_stream import router as alert_stream_router
+from app.api.event_stream import router as event_stream_router
 from app.api.events import router as events_router
 from app.api.event_raws import router as event_raws_router
-from app.api.event_stream import router as event_stream_router
-from app.api.alert_stream import router as alert_stream_router
 from app.api.alerts import router as alerts_router
 from app.api.statistics import router as statistics_router
 from app.api.devices import router as devices_router
@@ -45,8 +46,9 @@ from app.api.ingest_limits import IngestBodyLimit
 from app.pipeline.runtime import NormalizationRuntime
 from app.pipeline.source_context import SourceInventory
 from app.store.normalization import NormalizationStore
-from app.store import event_stream as stream_store
 from app.store import alert_stream as alert_stream_store
+from app.api.sse import validate_sse_env_config
+from app.store import event_stream as event_stream_store
 from app.store.event_read import EventStoreUnavailable
 from app.receiver.consumer import RawEventQueueConsumer, parse_source_timezone
 from app.receiver.file_tailer import (
@@ -73,18 +75,6 @@ from app.workers.batch_insert import (
 from app.services.rule_bootstrap import bootstrap_rules_from_environment
 
 logger = logging.getLogger(__name__)
-
-
-async def _stream_retention_loop(dsn: str, hours: int, prune, label: str) -> None:
-    while True:
-        try:
-            before = datetime.now(timezone.utc) - timedelta(hours=hours)
-            removed = await asyncio.to_thread(prune, dsn, before=before)
-            if removed:
-                logger.info("Pruned %d expired %s stream locators", removed, label)
-        except EventStoreUnavailable:
-            logger.warning("%s stream retention pass failed; will retry", label)
-        await asyncio.sleep(3600)
 
 
 def _parse_int_env(
@@ -187,6 +177,35 @@ def _configure_app_logging() -> None:
         app_logger.propagate = False
 
 
+async def _stream_retention_loop(
+    dsn: str,
+    retention_hours: int,
+    prune_fn: Callable[..., int],
+    label: str,
+) -> None:
+    """Định kỳ dọn locator outbox hết hạn mà không xóa bản ghi events/alerts."""
+    while True:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=retention_hours)
+        try:
+            removed = await asyncio.to_thread(prune_fn, dsn, before=cutoff)
+            if removed:
+                logger.info("Pruned %d expired %s stream outbox rows", removed, label)
+        except EventStoreUnavailable:
+            logger.warning("%s stream retention pass failed; will retry", label)
+        await asyncio.sleep(3600)
+
+
+async def _alert_stream_lease_loop(dsn: str, owner_token: str, interval_seconds: float = 30.0) -> None:
+    """Định kỳ gia hạn lease bật trigger alert_stream_outbox khi tiến trình đang chạy."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await asyncio.to_thread(alert_stream_store.renew_stream_lease, dsn, owner_token=owner_token)
+        except RuntimeError:
+            logger.exception("Alert stream lease schema error during renewal")
+            return
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     async with rule_read_lifespan(application):
@@ -210,10 +229,34 @@ async def _pipeline_lifespan(application: FastAPI):
     file_tailer: Optional[FileTailer] = None
     pipeline = None
     device_cache = None
-    retention_tasks = []
     queue = ingest_queue
 
+    retention_tasks: list[asyncio.Task[None]] = []
+    retention_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL") or ""
+    alert_stream_enabled = os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes")
+    alert_lease_owner: Optional[str] = None
     try:
+        if retention_dsn.strip():
+            if os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes"):
+                event_retention_hours = _parse_int_env("N42_EVENT_STREAM_RETENTION_HOURS", 168, min_value=24)
+                retention_tasks.append(
+                    asyncio.create_task(
+                        _stream_retention_loop(retention_dsn, event_retention_hours, event_stream_store.prune, "event")
+                    )
+                )
+            if alert_stream_enabled:
+                alert_lease_owner = uuid4().hex
+                await asyncio.to_thread(
+                    alert_stream_store.acquire_stream_lease, retention_dsn, owner_token=alert_lease_owner
+                )
+                alert_retention_hours = _parse_int_env("N42_ALERT_STREAM_RETENTION_HOURS", 168, min_value=24)
+                retention_tasks.append(
+                    asyncio.create_task(
+                        _stream_retention_loop(retention_dsn, alert_retention_hours, alert_stream_store.prune, "alert")
+                    )
+                )
+                retention_tasks.append(asyncio.create_task(_alert_stream_lease_loop(retention_dsn, alert_lease_owner)))
+
         enable_normalization = os.getenv("N42_ENABLE_NORMALIZATION", "false").lower() in ("true", "1", "yes")
         factory = getattr(application.state, "normalization_store_factory", None)
         if enable_batch_writer and (enable_normalization or factory is not None):
@@ -372,32 +415,16 @@ async def _pipeline_lifespan(application: FastAPI):
                 + (file_tailer.metrics.dropped_lines if file_tailer else 0)
             )
 
-        if os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes"):
-            retention_hours = _parse_int_env("N42_EVENT_STREAM_RETENTION_HOURS", 168, min_value=24)
-            retention_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
-            if retention_dsn:
-                retention_tasks.append(
-                    asyncio.create_task(
-                        _stream_retention_loop(retention_dsn, retention_hours, stream_store.prune, "event")
-                    )
-                )
-        if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
-            retention_hours = _parse_int_env("N42_ALERT_STREAM_RETENTION_HOURS", 168, min_value=24)
-            retention_dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
-            if retention_dsn:
-                retention_tasks.append(
-                    asyncio.create_task(
-                        _stream_retention_loop(retention_dsn, retention_hours, alert_stream_store.prune, "alert")
-                    )
-                )
-
         yield
     finally:
-        for retention_task in retention_tasks:
-            retention_task.cancel()
-        for retention_task in retention_tasks:
-            with suppress(asyncio.CancelledError):
-                await retention_task
+        for task in retention_tasks:
+            task.cancel()
+        if retention_tasks:
+            await asyncio.gather(*retention_tasks, return_exceptions=True)
+        if alert_lease_owner is not None:
+            await asyncio.to_thread(
+                alert_stream_store.release_stream_lease, retention_dsn, owner_token=alert_lease_owner
+            )
         if receiver and receiver.is_running:
             await receiver.stop()
         if file_tailer and file_tailer.is_running:
@@ -415,6 +442,7 @@ async def _pipeline_lifespan(application: FastAPI):
 def create_app(
     *, normalization_store_factory=None, source_inventory=None, device_registry_store_factory=None
 ) -> FastAPI:
+    validate_sse_env_config()
     application = FastAPI(
         title="N42 — Hệ thống phân tích cảnh báo mạng",
         version="0.1.0",
@@ -460,9 +488,9 @@ def create_app(
     # Raw syslog payloads are more sensitive than normalized events; opt-in for the lab drill-down.
     if os.getenv("N42_ENABLE_RAW_READ_API", "false").lower() in ("true", "1", "yes"):
         application.include_router(event_raws_router, prefix="/api")
+    if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
+        application.include_router(alert_stream_router, prefix="/api")
     if os.getenv("N42_ENABLE_ALERT_API", "false").lower() in ("true", "1", "yes"):
-        if os.getenv("N42_ENABLE_ALERT_STREAM", "false").lower() in ("true", "1", "yes"):
-            application.include_router(alert_stream_router, prefix="/api")
         application.include_router(alerts_router, prefix="/api")
     application.include_router(statistics_router, prefix="/api")
     # Lab-only, read-only contract; no new identity or role system in N42-38.

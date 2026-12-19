@@ -30,6 +30,7 @@ services:
     init: true
     stop_grace_period: 20s
     environment:
+      N42_LAB_ALLOW_PROTOTYPE_ADMIN: "false"
       N42_ENABLE_NORMALIZATION: "true"
       N42_ENABLE_BATCH_WRITER: "false"
       N42_ENABLE_ALERT_API: "true"

@@ -281,13 +281,35 @@ class EventReadStore:
         params.append(query.limit + 1)
         return sql, tuple(params)
 
-    def list_events(
-        self,
-        query: EventListQuery,
-        after: Optional[EventKeysetCursor] = None,
-    ) -> EventListResponse:
-        sql, params = self._build_list_query(query, after=after)
-        rows = self._query(sql, params)
+    def _query_with_watermark(
+        self, statement: str, params: tuple[Any, ...]
+    ) -> tuple[list[dict[str, Any]], Optional[int]]:
+        try:
+            with closing(psycopg2.connect(self.dsn, connect_timeout=3)) as connection:
+                connection.set_session(readonly=True, isolation_level="REPEATABLE READ")
+                with connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+                    cursor.execute("SET LOCAL statement_timeout='3s'")
+                    cursor.execute(statement, params)
+                    rows = [dict(row) for row in cursor.fetchall()]
+                    cursor.execute("""
+                        SELECT CASE
+                            WHEN to_regclass('public.event_stream_counter') IS NULL THEN NULL
+                            ELSE (
+                                SELECT c.last_sequence
+                                FROM public.event_stream_counter c
+                                WHERE c.correlation_scope = 'live'
+                            )
+                        END AS watermark
+                        """)
+                    boundary = cursor.fetchone()
+                    watermark = (
+                        int(boundary["watermark"]) if boundary and boundary.get("watermark") is not None else None
+                    )
+                    return rows, watermark
+        except psycopg2.Error:
+            raise EventStoreUnavailable() from None
+
+    def _build_list_response(self, query: EventListQuery, rows: list[dict[str, Any]]) -> EventListResponse:
         has_more = len(rows) > query.limit
         page_rows = rows[: query.limit]
         items = [_row_to_event_view(row) for row in page_rows]
@@ -309,6 +331,25 @@ class EventReadStore:
             has_more=has_more,
             total_matched=None,
         )
+
+    def list_events(
+        self,
+        query: EventListQuery,
+        after: Optional[EventKeysetCursor] = None,
+    ) -> EventListResponse:
+        sql, params = self._build_list_query(query, after=after)
+        rows = self._query(sql, params)
+        return self._build_list_response(query, rows)
+
+    def list_events_with_watermark(
+        self,
+        query: EventListQuery,
+        after: Optional[EventKeysetCursor] = None,
+    ) -> tuple[EventListResponse, Optional[int]]:
+        """Đọc danh sách event kèm watermark outbox trong cùng snapshot REPEATABLE READ."""
+        sql, params = self._build_list_query(query, after=after)
+        rows, watermark = self._query_with_watermark(sql, params)
+        return self._build_list_response(query, rows), watermark
 
     def get_event_by_locator(
         self,

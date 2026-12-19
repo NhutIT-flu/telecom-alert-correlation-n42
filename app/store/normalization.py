@@ -169,16 +169,9 @@ class NormalizationStore:
                     "1",
                     "yes",
                 ):
-                    cursor.execute("""UPDATE event_stream_counter SET last_sequence=last_sequence+1
-                           WHERE correlation_scope='live' RETURNING last_sequence""")
-                    sequence = cursor.fetchone()
-                    if sequence is not None:
-                        cursor.execute(
-                            """INSERT INTO event_stream_outbox
-                               (publish_sequence,event_id,event_received_at,correlation_scope)
-                               VALUES (%s,%s,%s,'live')""",
-                            (sequence["last_sequence"], str(receipt.raw_id), receipt.received_at),
-                        )
+                    from app.store.event_stream import record_outbox_events
+
+                    record_outbox_events(cursor, [(receipt.raw_id, receipt.received_at)])
             cursor.execute(
                 """UPDATE raw_syslogs SET parse_status=%s,parse_error=%s,event_id=%s,event_received_at=%s,
                    processing_metadata=processing_metadata || %s WHERE raw_id=%s""",

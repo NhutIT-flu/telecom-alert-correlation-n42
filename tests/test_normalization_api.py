@@ -21,6 +21,7 @@ def test_lifespan_routes_udp_rest_import_and_tailer_through_raw_first(monkeypatc
     monkeypatch.setenv("N42_FILE_TAILER_PATH", str(path))
     monkeypatch.setenv("N42_FILE_TAILER_FROM_BEGINNING", "true")
     store = MemoryStore()
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
     app = create_app(normalization_store_factory=lambda: store)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         assert client.post("/api/v1/events/ingest", json={"raw_message": MESSAGE}).status_code == 201
@@ -44,6 +45,7 @@ def test_lifespan_routes_udp_rest_import_and_tailer_through_raw_first(monkeypatc
 def test_rest_worker_runs_with_udp_disabled(monkeypatch):
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
     store = MemoryStore()
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
     app = create_app(normalization_store_factory=lambda: store)
     with TestClient(app, client=("127.0.0.1", 1)) as client:
         assert client.post("/api/v1/events/ingest", json={"raw_message": MESSAGE}).status_code == 201
@@ -52,12 +54,13 @@ def test_rest_worker_runs_with_udp_disabled(monkeypatch):
 
 def test_size_limits_reject_before_enqueue(monkeypatch):
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
     app = create_app()
     from app.api.ingest import ingest_queue
 
     while not ingest_queue.empty():
         ingest_queue.get_nowait()
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
         assert client.post("/api/v1/events/ingest", json={"raw_message": "x" * 65536}).status_code == 413
         assert (
             client.post(
@@ -82,6 +85,7 @@ def test_chunked_body_limit_and_utf8_byte_limit(monkeypatch):
 
 def test_normalization_and_upstream_batch_writer_are_mutually_exclusive(monkeypatch):
     monkeypatch.setenv("N42_ENABLE_BATCH_WRITER", "true")
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
     app = create_app(normalization_store_factory=MemoryStore)
     with pytest.raises(ValueError, match="cannot be enabled together"):
         with TestClient(app):

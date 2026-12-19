@@ -33,7 +33,7 @@ def test_catch_up_rejects_legacy_cursor_combination(monkeypatch):
 def test_catch_up_returns_next_after(monkeypatch):
     monkeypatch.setenv("N42_ENABLE_EVENT_STREAM", "true")
     monkeypatch.setenv("N42_DATABASE_DSN", "dummy")
-    monkeypatch.setattr(event_stream, "_dsn", lambda: "dummy")
+    monkeypatch.setattr(event_stream, "get_store_dsn", lambda *_args: "dummy")
     monkeypatch.setattr(event_stream.stream_store, "read", lambda *_args, **_kwargs: ([], False, 7))
     start = datetime(2026, 12, 15, tzinfo=timezone.utc)
     cursor = encode(6, fingerprint(start, None, None, None, None))
@@ -82,7 +82,7 @@ def test_expired_cursor_returns_410_before_stream_starts(monkeypatch):
 
 
 def test_last_event_id_reconnect_and_retention_reset(monkeypatch):
-    monkeypatch.setattr(event_stream, "_dsn", lambda: "dummy")
+    monkeypatch.setattr(event_stream, "get_store_dsn", lambda *_args: "dummy")
     start = datetime(2026, 12, 15, tzinfo=timezone.utc)
     fh = fingerprint(start, None, None, None, None)
     reads = []

@@ -1,153 +1,151 @@
-"""Resumable SSE and REST catch-up for committed alert state changes."""
+"""Resumable SSE and REST catch-up for committed alert state changes (N42-51)."""
 
-import asyncio
-import json
-import os
-import time
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.api.sse import StreamSlotLimiter, build_sse_response, get_store_dsn, parse_utc_datetime
 from app.store import alert_stream as store
 from app.store.event_read import EventStoreUnavailable
 from app.store.event_stream import StreamCursorExpired
-from app.security import local_auth
 
 router = APIRouter(prefix="/v1/alerts", tags=["Alerts"])
-_active_streams = 0
-_stream_lock = asyncio.Lock()
+_limiter = StreamSlotLimiter()
 
 
-def _dsn():
-    dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
-    if not dsn:
-        raise HTTPException(503, detail={"code": "ALERT_STORE_UNAVAILABLE"})
-    return dsn
+def _parse_alert_filters(
+    from_time: Optional[str],
+    to_time: Optional[str],
+    hostname: Optional[str],
+    rule_key: Optional[str],
+    signal_status: Optional[str],
+    workflow_status: Optional[str],
+) -> dict[str, Any]:
+    start: Optional[datetime] = parse_utc_datetime(from_time) if from_time is not None else None
+    end: Optional[datetime] = parse_utc_datetime(to_time) if to_time is not None else None
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_TIME_RANGE", "message": "'from' must be strictly less than 'to'"},
+        )
+    if signal_status not in (None, "active", "recovered") or workflow_status not in (
+        None,
+        "new",
+        "acknowledged",
+        "closed",
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_ALERT_STATUS", "message": "Invalid signal_status or workflow_status filter"},
+        )
+    return {
+        "start": start,
+        "end": end,
+        "hostname": hostname,
+        "rule_key": rule_key,
+        "signal_status": signal_status,
+        "workflow_status": workflow_status,
+    }
 
 
-def _position(value):
+def _decode_alert_cursor(raw_cursor: str, filter_hash: str) -> int:
     try:
-        return store.decode(value)
+        return store.decode(raw_cursor, filter_hash)
     except ValueError:
-        raise HTTPException(422, detail={"code": "INVALID_CURSOR"}) from None
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_CURSOR", "message": "Invalid or filter-mismatched alert stream cursor"},
+        ) from None
 
 
-@router.get("/changes")
-def catch_up(after: str, limit: int = Query(100, ge=1, le=500)):
-    position = _position(after)
+@router.get(
+    "/changes",
+    summary="REST Catch-up thay đổi trạng thái Alert đã commit",
+)
+def catch_up(
+    after: Annotated[str, Query()],
+    from_time: Annotated[Optional[str], Query(alias="from")] = None,
+    to_time: Annotated[Optional[str], Query(alias="to")] = None,
+    hostname: Annotated[Optional[str], Query()] = None,
+    rule_key: Annotated[Optional[str], Query()] = None,
+    signal_status: Annotated[Optional[str], Query()] = None,
+    workflow_status: Annotated[Optional[str], Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> dict[str, Any]:
+    """REST catch-up cho các snapshot alert đã commit sau `after` theo bộ lọc hiện hành."""
+    filters = _parse_alert_filters(from_time, to_time, hostname, rule_key, signal_status, workflow_status)
+    fh = store.fingerprint(**filters)
+    position = _decode_alert_cursor(after, fh)
+    dsn = get_store_dsn("ALERT_STORE_UNAVAILABLE")
     try:
-        items, more, watermark = store.read(_dsn(), after=position, limit=limit)
+        items, more, watermark = store.read(dsn, **filters, after=position, limit=limit)
     except StreamCursorExpired:
-        raise HTTPException(410, detail={"code": "CURSOR_EXPIRED"}) from None
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "CURSOR_EXPIRED", "message": "Alert stream cursor expired past outbox retention"},
+        ) from None
     except EventStoreUnavailable:
-        raise HTTPException(503, detail={"code": "ALERT_STORE_UNAVAILABLE"}) from None
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ALERT_STORE_UNAVAILABLE", "message": "Alert store is unavailable"},
+        ) from None
+    if position > watermark:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "CURSOR_EXPIRED", "message": "Alert stream cursor expired past outbox retention"},
+        )
+
+    next_seq = items[-1][1] if more and items else watermark
     return {
         "items": [alert for alert, _ in items],
-        "next_after": store.encode(items[-1][1] if more else watermark),
+        "next_after": store.encode(next_seq, fh),
         "has_more": more,
     }
 
 
-@router.get("/stream")
-async def alert_stream(request: Request, after: str | None = None, last_event_id: str | None = Header(None)):
-    position = _position(last_event_id or after) if last_event_id or after else 0
-    dsn = _dsn()
-    try:
-        _, _, watermark = await asyncio.to_thread(
-            store.read,
+@router.get(
+    "/stream",
+    summary="Luồng SSE phát snapshot Alert tương quan khi thay đổi trạng thái",
+)
+async def alert_stream(
+    request: Request,
+    from_time: Annotated[Optional[str], Query(alias="from")] = None,
+    to_time: Annotated[Optional[str], Query(alias="to")] = None,
+    hostname: Annotated[Optional[str], Query()] = None,
+    rule_key: Annotated[Optional[str], Query()] = None,
+    signal_status: Annotated[Optional[str], Query()] = None,
+    workflow_status: Annotated[Optional[str], Query()] = None,
+    after: Annotated[Optional[str], Query()] = None,
+    last_event_id: Annotated[Optional[str], Header()] = None,
+) -> StreamingResponse:
+    """Mở kết nối SSE theo dõi thay đổi trạng thái alert mới trong phạm vi live."""
+    filters = _parse_alert_filters(from_time, to_time, hostname, rule_key, signal_status, workflow_status)
+    fh = store.fingerprint(**filters)
+    resume_token = last_event_id if last_event_id is not None else after
+    position = _decode_alert_cursor(resume_token, fh) if resume_token is not None else 0
+    dsn = get_store_dsn("ALERT_STORE_UNAVAILABLE")
+
+    return await build_sse_response(
+        request=request,
+        limiter=_limiter,
+        resume_position=position if resume_token is not None else None,
+        read_initial=lambda: store.read(
             dsn,
+            **filters,
             after=position,
             limit=1,
-            check_expiry=bool(last_event_id or after),
-        )
-    except StreamCursorExpired:
-        raise HTTPException(410, detail={"code": "CURSOR_EXPIRED"}) from None
-    except EventStoreUnavailable:
-        raise HTTPException(503, detail={"code": "ALERT_STORE_UNAVAILABLE"}) from None
-    if not last_event_id and not after:
-        position = watermark
-
-    global _active_streams
-    async with _stream_lock:
-        if _active_streams >= 20:
-            raise HTTPException(429, detail={"code": "TOO_MANY_STREAMS"})
-        _active_streams += 1
-
-    async def frames():
-        global _active_streams
-        current = position
-        auth_state = getattr(getattr(request, "app", None), "state", None)
-        auth_token = (
-            request.cookies.get(local_auth.cookie_settings()[0])
-            if getattr(auth_state, "user_auth_mode", None) == "local"
-            else None
-        )
-        next_auth_check = 0.0
-        try:
-            yield "event: ready\ndata: " + json.dumps({"cursor": store.encode(current)}) + "\n\n"
-            while not await request.is_disconnected():
-                if auth_token and time.monotonic() >= next_auth_check:
-                    try:
-                        actor = await asyncio.to_thread(local_auth.resolve, auth_token, touch=False)
-                    except Exception:
-                        return
-                    if actor is None or not local_auth.has_permission(actor, "stream.read"):
-                        yield 'event: reset\ndata: {"code":"AUTH_EXPIRED"}\n\n'
-                        return
-                    next_auth_check = time.monotonic() + 10
-                try:
-                    items, more, watermark = await asyncio.to_thread(store.read, dsn, after=current, limit=100)
-                except StreamCursorExpired:
-                    yield 'event: reset\ndata: {"code":"CURSOR_EXPIRED"}\n\n'
-                    return
-                except EventStoreUnavailable:
-                    return
-                if items:
-                    batch = []
-                    batch_last = current
-                    for alert, sequence in items:
-                        if len(json.dumps({"items": [alert]}).encode()) > 65536:
-                            yield 'event: reset\ndata: {"code":"OVERSIZED_ALERT"}\n\n'
-                            return
-                        if batch and len(json.dumps({"items": batch + [alert]}).encode()) > 65536:
-                            yield (
-                                "id: "
-                                + store.encode(batch_last)
-                                + "\nevent: alerts\ndata: "
-                                + json.dumps({"items": batch, "count": len(batch)})
-                                + "\n\n"
-                            )
-                            current = batch_last
-                            batch = []
-                        batch.append(alert)
-                        batch_last = sequence
-                    if batch:
-                        yield (
-                            "id: "
-                            + store.encode(batch_last)
-                            + "\nevent: alerts\ndata: "
-                            + json.dumps({"items": batch, "count": len(batch)})
-                            + "\n\n"
-                        )
-                        current = batch_last
-                if not more and watermark > current:
-                    current = watermark
-                    yield (
-                        "id: "
-                        + store.encode(current)
-                        + "\nevent: ready\ndata: "
-                        + json.dumps({"cursor": store.encode(current)})
-                        + "\n\n"
-                    )
-                if not items and not more:
-                    yield ": keep-alive\n\n"
-                    await asyncio.sleep(1)
-        finally:
-            async with _stream_lock:
-                _active_streams -= 1
-
-    return StreamingResponse(
-        frames(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+            check_expiry=bool(resume_token),
+        ),
+        unavailable_code="ALERT_STORE_UNAVAILABLE",
+        unavailable_message="Alert store is unavailable",
+        expired_message="Alert stream cursor expired past outbox retention",
+        encode_cursor=lambda seq: store.encode(seq, fh),
+        read_page=lambda seq: store.read(dsn, **filters, after=seq, limit=100),
+        serialize_item=lambda alert: alert,
+        event_name="alerts",
+        oversized_code="OVERSIZED_ALERT",
     )

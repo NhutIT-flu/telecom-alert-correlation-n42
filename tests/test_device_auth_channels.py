@@ -20,6 +20,7 @@ def isolated_db():
 
 
 def app_for(db, monkeypatch, udp=False):
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true" if udp else "false")
     monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
     monkeypatch.setenv("N42_UDP_PORT", "0")
@@ -41,7 +42,7 @@ def message(hostname="router-a", state="down"):
 
 def test_expired_registry_blocks_rest_and_udp_until_reload(isolated_db, monkeypatch):
     app = app_for(isolated_db, monkeypatch, udp=True)
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 1)) as client:
         device = register(client, channels=["api", "udp"])
         cache = app.state.device_registry_cache
         headers = {"X-Device-Token": device["device_token"]}
@@ -68,7 +69,7 @@ def test_ack_id_is_committed_event_locator(isolated_db, monkeypatch):
     migration = Path(__file__).resolve().parents[1] / "docker/migrations/20261213_n42_67_events_query_index.sql"
     with isolated_db, isolated_db.cursor() as cursor:
         cursor.execute(migration.read_text(encoding="utf-8"))
-    with TestClient(app_for(isolated_db, monkeypatch)) as client:
+    with TestClient(app_for(isolated_db, monkeypatch), client=("127.0.0.1", 1)) as client:
         device = register(client)
         response = client.post(
             "/api/v1/events/ingest",
@@ -102,7 +103,7 @@ def wait_for_events(db, count):
 
 
 def test_device_vendor_filter_normalizes_case_and_whitespace(isolated_db, monkeypatch):
-    with TestClient(app_for(isolated_db, monkeypatch)) as client:
+    with TestClient(app_for(isolated_db, monkeypatch), client=("127.0.0.1", 1)) as client:
         device = register(client, vendor="cisco")
         register(client, "router-b", allowed_ips=["127.0.0.2"], vendor="juniper")
         for vendor in ("cisco", "CISCO", " CiScO "):
@@ -181,7 +182,7 @@ def test_udp_gate_and_hostname_mismatch_do_not_poison_coverage(isolated_db, monk
 
 def test_file_hostnames_and_bad_device_clock_are_isolated(isolated_db, monkeypatch):
     app = app_for(isolated_db, monkeypatch)
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 1)) as client:
         first = register(client, channels=["file"])
         second = register(client, "router-b", channels=["file"], clock_verified=False)
         content = "\n".join([message(), message("router-b"), message("unknown-router")]).encode()
@@ -212,7 +213,7 @@ def test_authenticated_receipt_provenance_survives_pending_recovery(isolated_db,
     receipt = store.append_raw(IngressEnvelope(raw, UUID(str(row["id"])), "device_token"), raw_id=uuid4(), scope="live")
     loaded = store.load_pending("live", 1)[0]
     assert loaded.authenticated_device_id == receipt.authenticated_device_id
-    with TestClient(app):
+    with TestClient(app, client=("127.0.0.1", 1)):
         wait_for_events(isolated_db, 1)
     with isolated_db, isolated_db.cursor() as cursor:
         cursor.execute("SELECT device_id FROM events")

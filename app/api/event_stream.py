@@ -1,185 +1,135 @@
-"""SSE of committed normalized events, with DB-backed catch-up."""
+"""SSE and REST catch-up for committed normalized events (N42-51)."""
 
-import asyncio
-import json
-import os
-import time
-from datetime import datetime, timezone
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.api.sse import StreamSlotLimiter, build_sse_response, get_store_dsn, parse_utc_datetime
+from app.schemas.event_contract import EventCatchUpResponse
 from app.store import event_stream as stream_store
-from app.store.event_stream import StreamCursorExpired
 from app.store.event_read import EventStoreUnavailable
-from app.security import local_auth
+from app.store.event_stream import StreamCursorExpired
 
 router = APIRouter(prefix="/v1/events", tags=["Events"])
-_active_streams = 0
-_stream_lock = asyncio.Lock()
+_limiter = StreamSlotLimiter()
 
 
-def _filters(from_time, to_time, hostname, vendor, severity):
-    try:
-        start = datetime.fromisoformat(from_time.replace("Z", "+00:00"))
-        end = datetime.fromisoformat(to_time.replace("Z", "+00:00")) if to_time else None
-        if start.utcoffset() != timezone.utc.utcoffset(start) or (
-            end and end.utcoffset() != timezone.utc.utcoffset(end)
-        ):
-            raise ValueError()
-        if end and start > end:
-            raise ValueError()
-    except (ValueError, AttributeError):
-        raise HTTPException(422, detail={"code": "INVALID_TIME_RANGE"}) from None
-    vendor = vendor.strip().lower() or None if vendor is not None else None
-    return dict(start=start, end=end, hostname=hostname, vendor=vendor, severity=severity)
-
-
-def _dsn():
-    dsn = os.getenv("N42_DATABASE_DSN") or os.getenv("DATABASE_URL")
-    if not dsn:
-        raise HTTPException(503, detail={"code": "EVENT_STORE_UNAVAILABLE"})
-    return dsn
-
-
-def catch_up(
-    from_time: str = Query(alias="from"),
-    to_time: str | None = Query(None, alias="to"),
-    hostname: str | None = None,
-    vendor: str | None = None,
-    severity: int | None = Query(None, ge=0, le=7),
-    after: str = "",
-    limit: int = Query(100, ge=1, le=500),
-):
-    filters = _filters(from_time, to_time, hostname, vendor, severity)
-    fh = stream_store.fingerprint(**filters)
-    try:
-        position = stream_store.decode(after, fh)
-    except ValueError:
-        raise HTTPException(422, detail={"code": "INVALID_CURSOR"}) from None
-    try:
-        items, more, watermark = stream_store.read(_dsn(), **filters, after=position, limit=limit)
-    except StreamCursorExpired:
-        raise HTTPException(410, detail={"code": "CURSOR_EXPIRED"}) from None
-    except EventStoreUnavailable:
-        raise HTTPException(503, detail={"code": "EVENT_STORE_UNAVAILABLE"}) from None
+def _parse_event_filters(
+    from_time: str,
+    to_time: Optional[str],
+    hostname: Optional[str],
+    vendor: Optional[str],
+    severity: Optional[int],
+) -> dict[str, Any]:
+    start: datetime = parse_utc_datetime(from_time)
+    end: Optional[datetime] = parse_utc_datetime(to_time) if to_time is not None else None
+    if end is not None and start > end:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_TIME_RANGE", "message": "'from' must be less than or equal to 'to'"},
+        )
+    normalized_vendor = vendor.strip().lower() or None if vendor is not None else None
     return {
-        "items": [view.model_dump(mode="json") for view, _ in items],
-        "next_after": stream_store.encode(items[-1][1] if more else watermark, fh),
-        "has_more": more,
+        "start": start,
+        "end": end,
+        "hostname": hostname,
+        "vendor": normalized_vendor,
+        "severity": severity,
     }
 
 
-@router.get("/stream")
+def _decode_event_cursor(raw_cursor: str, filter_hash: str) -> int:
+    try:
+        return stream_store.decode(raw_cursor, filter_hash)
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_CURSOR", "message": "Invalid or filter-mismatched stream cursor"},
+        ) from None
+
+
+def catch_up(
+    from_time: str,
+    to_time: Optional[str] = None,
+    hostname: Optional[str] = None,
+    vendor: Optional[str] = None,
+    severity: Optional[int] = None,
+    after: str = "",
+    limit: int = 100,
+) -> EventCatchUpResponse:
+    """REST catch-up cho các event đã commit sau `after` (phạm vi live)."""
+    filters = _parse_event_filters(from_time, to_time, hostname, vendor, severity)
+    fh = stream_store.fingerprint(**filters)
+    position = _decode_event_cursor(after, fh)
+    dsn = get_store_dsn("EVENT_STORE_UNAVAILABLE")
+    try:
+        items, more, watermark = stream_store.read(dsn, **filters, after=position, limit=limit)
+    except StreamCursorExpired:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "CURSOR_EXPIRED", "message": "Stream cursor expired past outbox retention"},
+        ) from None
+    except EventStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "EVENT_STORE_UNAVAILABLE", "message": "Event store is unavailable"},
+        ) from None
+    if position > watermark:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "CURSOR_EXPIRED", "message": "Stream cursor expired past outbox retention"},
+        )
+
+    next_seq = items[-1][1] if more and items else watermark
+    return EventCatchUpResponse(
+        items=[view for view, _ in items],
+        next_after=stream_store.encode(next_seq, fh),
+        has_more=more,
+    )
+
+
+@router.get(
+    "/stream",
+    summary="Luồng SSE phát Event đã chuẩn hóa và commit",
+)
 async def event_stream(
     request: Request,
-    from_time: str = Query(alias="from"),
-    to_time: str | None = Query(None, alias="to"),
-    hostname: str | None = None,
-    vendor: str | None = None,
-    severity: int | None = Query(None, ge=0, le=7),
-    after: str | None = None,
-    last_event_id: str | None = Header(None),
-):
-    filters = _filters(from_time, to_time, hostname, vendor, severity)
+    from_time: Annotated[str, Query(alias="from")],
+    to_time: Annotated[Optional[str], Query(alias="to")] = None,
+    hostname: Annotated[Optional[str], Query()] = None,
+    vendor: Annotated[Optional[str], Query()] = None,
+    severity: Annotated[Optional[int], Query(ge=0, le=7)] = None,
+    after: Annotated[Optional[str], Query()] = None,
+    last_event_id: Annotated[Optional[str], Header()] = None,
+) -> StreamingResponse:
+    """Mở kết nối SSE theo dõi các event chuẩn hóa mới trong phạm vi live."""
+    filters = _parse_event_filters(from_time, to_time, hostname, vendor, severity)
     fh = stream_store.fingerprint(**filters)
-    try:
-        position = stream_store.decode(last_event_id or after, fh) if last_event_id or after else 0
-    except ValueError:
-        raise HTTPException(422, detail={"code": "INVALID_CURSOR"}) from None
-    dsn = _dsn()
-    try:
-        _, _, watermark = await asyncio.to_thread(
-            stream_store.read,
+    resume_token = last_event_id if last_event_id is not None else after
+    position = _decode_event_cursor(resume_token, fh) if resume_token is not None else 0
+    dsn = get_store_dsn("EVENT_STORE_UNAVAILABLE")
+
+    return await build_sse_response(
+        request=request,
+        limiter=_limiter,
+        resume_position=position if resume_token is not None else None,
+        read_initial=lambda: stream_store.read(
             dsn,
             **filters,
             after=position,
             limit=1,
-            check_expiry=bool(last_event_id or after),
-        )
-    except StreamCursorExpired:
-        raise HTTPException(410, detail={"code": "CURSOR_EXPIRED"}) from None
-    except EventStoreUnavailable:
-        raise HTTPException(503, detail={"code": "EVENT_STORE_UNAVAILABLE"}) from None
-    if not last_event_id and not after:
-        position = watermark
-
-    global _active_streams
-    async with _stream_lock:
-        if _active_streams >= 20:
-            raise HTTPException(429, detail={"code": "TOO_MANY_STREAMS"})
-        _active_streams += 1
-
-    async def frames():
-        global _active_streams
-        current = position
-        auth_state = getattr(getattr(request, "app", None), "state", None)
-        auth_token = (
-            request.cookies.get(local_auth.cookie_settings()[0])
-            if getattr(auth_state, "user_auth_mode", None) == "local"
-            else None
-        )
-        next_auth_check = 0.0
-        try:
-            yield "event: ready\ndata: " + json.dumps({"cursor": stream_store.encode(current, fh)}) + "\n\n"
-            while not await request.is_disconnected():
-                if auth_token and time.monotonic() >= next_auth_check:
-                    try:
-                        actor = await asyncio.to_thread(local_auth.resolve, auth_token, touch=False)
-                    except Exception:
-                        return
-                    if actor is None or not local_auth.has_permission(actor, "stream.read"):
-                        yield 'event: reset\ndata: {"code":"AUTH_EXPIRED"}\n\n'
-                        return
-                    next_auth_check = time.monotonic() + 10
-                try:
-                    items, more, watermark = await asyncio.to_thread(
-                        stream_store.read, dsn, **filters, after=current, limit=100
-                    )
-                except StreamCursorExpired:
-                    yield "event: reset\ndata: " + json.dumps({"code": "CURSOR_EXPIRED"}) + "\n\n"
-                    return
-                except EventStoreUnavailable:
-                    return
-                if items:
-                    batch = []
-                    batch_last = current
-                    for view, sequence in items:
-                        item = view.model_dump(mode="json")
-                        if len(json.dumps({"items": [item]}).encode()) > 65536:
-                            yield "event: reset\ndata: " + json.dumps(
-                                {"code": "OVERSIZED_EVENT", "after": stream_store.encode(current, fh)}
-                            ) + "\n\n"
-                            return
-                        if batch and len(json.dumps({"items": batch + [item]}).encode()) > 65536:
-                            payload = {"items": batch, "count": len(batch)}
-                            yield "id: " + stream_store.encode(batch_last, fh) + "\nevent: events\ndata: " + json.dumps(
-                                payload
-                            ) + "\n\n"
-                            batch = []
-                            current = batch_last
-                        batch.append(item)
-                        batch_last = sequence
-                    if batch:
-                        payload = {"items": batch, "count": len(batch)}
-                        yield "id: " + stream_store.encode(batch_last, fh) + "\nevent: events\ndata: " + json.dumps(
-                            payload
-                        ) + "\n\n"
-                        current = batch_last
-                if not more and watermark > current:
-                    current = watermark
-                    yield "id: " + stream_store.encode(current, fh) + "\nevent: ready\ndata: " + json.dumps(
-                        {"cursor": stream_store.encode(current, fh)}
-                    ) + "\n\n"
-                if not items and not more:
-                    yield ": keep-alive\n\n"
-                    await asyncio.sleep(1)
-        finally:
-            async with _stream_lock:
-                _active_streams -= 1
-
-    return StreamingResponse(
-        frames(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+            check_expiry=bool(resume_token),
+        ),
+        unavailable_code="EVENT_STORE_UNAVAILABLE",
+        unavailable_message="Event store is unavailable",
+        expired_message="Stream cursor expired past outbox retention",
+        encode_cursor=lambda seq: stream_store.encode(seq, fh),
+        read_page=lambda seq: stream_store.read(dsn, **filters, after=seq, limit=100),
+        serialize_item=lambda view: view.model_dump(mode="json"),
+        event_name="events",
+        oversized_code="OVERSIZED_EVENT",
     )

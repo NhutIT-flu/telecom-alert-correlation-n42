@@ -106,6 +106,7 @@ def test_udp_to_durable_events_to_link_flap_alert(isolated_db, monkeypatch):
 
 
 def test_real_http_udp_and_file_smoke(isolated_db, monkeypatch):
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
     from tools.smoke_normalization_pipeline import main
 
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")

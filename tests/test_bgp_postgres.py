@@ -109,6 +109,7 @@ def test_bgp_alert_and_ack_are_published_to_realtime_stream(db, monkeypatch):
 
     with db, db.cursor() as cursor:
         cursor.execute(ALERT_STREAM_MIGRATION.read_text(encoding="utf-8-sig"))
+    alert_stream.acquire_stream_lease(test_dsn, owner_token="isolated-bgp-test")
     seed(db, 1, 0)
     worker = engine(db)
     worker.run_once(T0 + timedelta(seconds=5))
