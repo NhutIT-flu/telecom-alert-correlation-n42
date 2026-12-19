@@ -145,7 +145,7 @@ def read(
     conditions = ["o.publish_sequence > %s", "e.effective_ts >= %s"]
     params: list[Any] = [after, start]
     for expression, value in (
-        ("e.effective_ts <= %s", end),
+        ("e.effective_ts < %s", end),
         ("e.hostname = %s", hostname),
         ("e.vendor = %s", vendor),
         ("e.severity = %s", severity),

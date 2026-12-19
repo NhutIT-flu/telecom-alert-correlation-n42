@@ -168,6 +168,27 @@ def _is_slow_delivery(deliver_started: float, slow_timeout_seconds: float, event
     return False
 
 
+class TimedStreamingResponse(StreamingResponse):
+    """Bound network sends and always close the iterator holding the quota slot."""
+
+    def __init__(self, *args, send_timeout: float, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.send_timeout = send_timeout
+
+    async def stream_response(self, send):
+        async def timed_send(message):
+            await asyncio.wait_for(send(message), timeout=self.send_timeout)
+
+        try:
+            await super().stream_response(timed_send)
+        except TimeoutError:
+            logger.warning("Closing SSE subscriber after send timeout")
+        finally:
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                await close()
+
+
 async def build_sse_response(
     *,
     request: Request,
@@ -271,8 +292,9 @@ async def build_sse_response(
 
     stream_iterator = _SlotBoundStream(frames(), limiter)
     try:
-        return StreamingResponse(
+        return TimedStreamingResponse(
             stream_iterator,
+            send_timeout=slow_timeout_seconds,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
