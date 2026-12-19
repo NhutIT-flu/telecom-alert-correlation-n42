@@ -105,7 +105,11 @@ export const DashboardOverviewPage: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-white flex items-center space-x-2">
             <span>Dòng thời gian cảnh báo mạng viễn thông</span>
-            {activeSource === 'api' && !error ? (
+            {sourceMode === 'api' && error ? (
+              <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
+                <Server className="w-3 h-3 mr-1" /> API Lab (Lỗi kết nối)
+              </span>
+            ) : activeSource === 'api' && !error ? (
               <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                 <Server className="w-3 h-3 mr-1" /> API Lab
               </span>
@@ -192,9 +196,15 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Tổng sự kiện</span>
             <Activity className="w-5 h-5" />
           </div>
-          <div className="text-2xl font-bold font-mono text-white">{totalEventsDisplay}</div>
+          <div className="text-2xl font-bold font-mono text-white">
+            {error ? '—' : totalEventsDisplay}
+          </div>
           <div className="text-xs text-slate-400 mt-1">
-            {totalMatched !== null ? 'Tổng bản ghi khớp bộ lọc' : 'Số bản tin trên trang hiện tại'}
+            {error
+              ? 'Lỗi kết nối API'
+              : totalMatched !== null
+                ? 'Tổng bản ghi khớp bộ lọc'
+                : 'Số bản tin trên trang hiện tại'}
           </div>
         </div>
 
