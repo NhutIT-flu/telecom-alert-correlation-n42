@@ -85,13 +85,22 @@ export const IncidentEvidenceModal: React.FC<IncidentEvidenceModalProps> = ({
                   {detail.evidenceAlerts.map((alert) => (
                     <div
                       key={alert.id}
-                      className="p-3 rounded-lg bg-[#0a0b0d] border border-white/10 text-xs space-y-1"
+                      className="p-3 rounded-lg bg-[#0a0b0d] border border-white/10 text-xs space-y-1.5"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-cyan-400">{alert.id}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2">
+                          <span className="font-mono text-cyan-400">{alert.id}</span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-500/15 text-red-300 border border-red-500/30">
+                            {alert.severity}
+                          </span>
+                        </div>
                         <span className="font-mono text-slate-400">{alert.timestamp}</span>
                       </div>
                       <div className="text-slate-200">{alert.message}</div>
+                      <div className="text-[11px] text-slate-400">
+                        Thiết bị: <span className="text-slate-300">{alert.device}</span>
+                        {alert.interfaceName ? ` | Cổng: ${alert.interfaceName}` : ''}
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -16,7 +16,7 @@ const MOCK_INCIDENTS: Incident[] = [
     device: 'SW-ACCESS-08',
     deviceIp: '10.10.5.8',
     interfaceName: 'GigabitEthernet0/0/24',
-    alertCount: 7,
+    alertCount: 2,
     noiseReductionPct: 85.7,
     firstSeen: '2026-11-09T03:04:12Z',
     lastSeen: '2026-11-09T03:05:00Z',
