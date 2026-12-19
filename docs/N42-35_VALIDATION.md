@@ -29,7 +29,7 @@ Lượt replay 14/12/2026 trên `9eecaaf` đã xác nhận nhận và parse 2/2 
 - [x] Chạy các ca biên và lưu expected/actual theo từng scope ở mục 5. Log lỗi xen hợp lệ, tập rỗng và bản tin sát cuối lượt đạt.
 - [x] TL chốt nghiệm thu trên cả Windows và Linux, với kết quả ghi riêng theo nền tảng.
 - [x] Chạy đủ sáu ca trên Windows Proactor với bản sửa receiver của PR #58 (`d42ee54`) trước merge. Kết quả `6 passed in 10.12s`. Ca 0 byte đạt 2 gửi, 2 nhận, 1 drop rỗng và đúng 1 raw cùng 1 event đã commit. [Stdout](evidence/n42-35/pytest-windows-pr58-premerge.txt)
-- [ ] Sau khi bản sửa receiver của PR #58 và bộ test N42-35 cùng có trong bản dựng tích hợp, chạy lại cả sáu ca trên Windows. Lưu SHA bản dựng, event loop và stdout. Giữ kết quả Proactor 5/6 và lượt Selector chẩn đoán để truy vết.
+- [x] Chạy lại cả sáu ca trên Windows Proactor tại commit hợp nhất `a7a4601`, chứa bản sửa receiver PR #58 và bộ test N42-35. Kết quả `6 passed in 10.09s`, kiểm thử bổ sung UDP receiver `44 passed in 8.86s`. Lưu SHA, event loop và stdout tại mục 13. Giữ kết quả Proactor 5/6 và lượt Selector chẩn đoán để truy vết.
 - [x] Chạy đủ sáu ca trên Linux với bản test ban đầu (`15a94b…`). Log xác nhận `6 passed, 1 warning in 9.59s`.
 - [x] Chạy lại đủ sáu ca trên Linux bằng bản test sau review (`f3157c…`). Kết quả `6 passed, 1 warning in 9.32s`. [Stdout](evidence/n42-35/pytest-linux-review.txt)
 - [x] Đính kèm [stdout Linux đầy đủ](evidence/n42-35/pytest-linux-rerun.txt) và đối chiếu cả sáu scope, gồm ca tập rỗng và bộ đếm drop 0 byte.
@@ -220,3 +220,22 @@ Lượt chạy ngày 18/12/2026 theo giờ Việt Nam đạt **`6 passed in 10.1
 | Restart `TC-INT-003` | Scope `replay:n42-35-811895f3d0914ee393751196fbb419cd`. Giữ đúng hai locator và `raw_id`, receiver ghi nhận 0 datagram mới sau restart. |
 
 Lượt này xác nhận bản sửa trên checkout PR #58 trước merge. Lượt xác nhận Windows tiếp theo sẽ dùng SHA của bản dựng chứa cả bộ test N42-35 và bản sửa receiver đã hợp nhất.
+
+## 13. Xác nhận Windows sau khi merge bản sửa receiver (18/12/2026)
+
+QA chạy lại bộ test trên mã nguồn đã hợp nhất từ `main`, commit `a7a4601bdd37300bf09fca452c58cc91d05e2bf8` (merge [PR #58](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/58)), bao gồm cả bộ kiểm thử từ [PR #57](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/57). Môi trường Windows, Python `3.12.10`, `ProactorEventLoop`; DB lab `n42` trên PostgreSQL `16.15`, TimescaleDB `2.31.0`. Writer `n42_35_writer` và kết nối đọc độc lập `n42_vscode_kiet`. SHA-256 file test N42-35 là `f3157c11b09be0b760218b9f61e4d633e61520770a31c4b5add5abf99c5d3b17`.
+
+- `python -X utf8 -m pytest -q -s -rs -p no:cacheprovider --basetemp <thu-muc-tam> tests/test_n42_35_udp_to_db.py`: **6 passed in 10.09s**, mã thoát `0`.
+- `python -X utf8 -m pytest -q -s -rs -p no:cacheprovider --basetemp <thu-muc-tam> tests/test_udp_ingestion.py`: **44 passed in 8.86s**, mã thoát `0`.
+- [Stdout đầy đủ của hai lệnh trên](evidence/n42-35/pytest-windows-postmerge.txt), gồm SHA, phiên bản Python, event loop, scope và kết quả expected/actual.
+
+| Ca | Scope | Expected và actual đã đối chiếu | Kết luận |
+| --- | --- | --- | --- |
+| Luồng chính | `replay:n42-35-1f17281b5c31420f8338fb14339a52c8` | 2 gửi, 2 nhận, 2 parse, 2 raw và 2 event đã commit. | PASS |
+| Log lỗi xen hợp lệ | `replay:n42-35-8c3171bc0b8d4a7b87b20363c63110bf` | 3 gửi, 3 nhận, 2 parse, 1 fallback, 3 raw và 2 event đã commit. | PASS |
+| Tập rỗng | `replay:n42-35-0ea1b0f3eec24d0b9742655277bf9412` | 0 gửi, 0 nhận, 0 raw và 0 event. | PASS |
+| Datagram 0 byte | `replay:n42-35-f362673f89784766aa2a2f8a4cfeafbb` | 2 gửi, 2 nhận, 1 vào queue, 1 drop rỗng, 1 raw và 1 event đã commit. | PASS |
+| Bản tin sát cuối lượt | `replay:n42-35-956c45795e7542e596b66d4c94048e6e` | 2 gửi, 2 nhận, 2 parse, 2 raw và 2 event đã commit; mẫu cuối có đúng một locator. | PASS |
+| Restart `TC-INT-003` | `replay:n42-35-7d23ea5dad9f4005970bff51cf30d1da` | Hai event và `raw_id` giữ nguyên trước và sau restart app, receiver ghi nhận 0 datagram mới. | PASS |
+
+**Kết luận Windows sau merge:** bản sửa receiver giải quyết ca datagram 0 byte trên Proactor theo kỳ vọng `udp_dropped_empty=1`. Toàn bộ sáu ca tích hợp N42-35 và 44 ca receiver đều đạt trên bản dựng đã hợp nhất. Kết quả này hoàn tất phần kiểm thử Windows còn mở tại checklist.
