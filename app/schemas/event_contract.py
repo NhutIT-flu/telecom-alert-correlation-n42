@@ -311,6 +311,16 @@ class EventListResponse(BaseModel):
     total_matched: Optional[int] = Field(default=None, description="Tổng số bản tin khớp bộ lọc (nếu có tính)")
 
 
+class EventCatchUpResponse(BaseModel):
+    """Mô hình phản hồi REST catch-up theo con trỏ sequence tăng dần (N42-51)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: List[EventView] = Field(default_factory=list, description="Danh sách sự kiện mới theo thứ tự commit")
+    next_after: str = Field(description="Con trỏ stream tiếp theo tại watermark hoặc phần tử cuối trang")
+    has_more: bool = Field(default=False, description="True nếu còn sự kiện mới chưa đọc hết")
+
+
 # ==============================================================================
 # TIỆN ÍCH MÃ HÓA / GIẢI MÃ CURSOR PHÂN TRANG (Cursor Pagination Helpers)
 # ==============================================================================

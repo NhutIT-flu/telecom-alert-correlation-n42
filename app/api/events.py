@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
-from typing import Annotated, Optional
+from typing import Annotated, Optional, Union
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 
+from app.api.event_stream import catch_up as catch_up_events
+from app.store import event_stream as event_stream_store
 from app.schemas.event_contract import (
+    EventCatchUpResponse,
     EventListQuery,
     EventListResponse,
     EventLocatorQuery,
@@ -27,6 +30,18 @@ from app.store.event_read import (
 )
 
 router = APIRouter(prefix="/v1/events", tags=["Events"])
+
+
+def _is_event_stream_enabled() -> bool:
+    return os.getenv("N42_ENABLE_EVENT_STREAM", "false").lower() in ("true", "1", "yes")
+
+
+def _guard_event_stream_catch_up(after: Optional[str] = Query(default=None)) -> None:
+    if after is not None and not _is_event_stream_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "EVENT_STREAM_DISABLED", "message": "Event stream catch-up is disabled"},
+        )
 
 
 def _unavailable() -> HTTPException:
@@ -52,28 +67,48 @@ Store = Annotated[EventReader, Depends(event_store)]
 
 @router.get(
     "",
-    response_model=EventListResponse,
-    summary="Truy vấn danh sách sự kiện phân trang theo Cursor",
+    response_model=Union[EventListResponse, EventCatchUpResponse],
+    summary="Truy vấn danh sách sự kiện phân trang theo Cursor hoặc catch-up stream",
 )
 def list_events(
+    _stream_guard: Annotated[None, Depends(_guard_event_stream_catch_up)],
     store: Store,
+    response: Response,
     from_time: str = Query(
         ...,
         alias="from",
         description="Mốc thời gian bắt đầu (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
     ),
-    to_time: str = Query(
-        ...,
+    to_time: Optional[str] = Query(
+        default=None,
         alias="to",
-        description="Mốc thời gian kết thúc (ISO-8601 bắt buộc có múi giờ UTC, from <= to)",
+        description="Mốc thời gian kết thúc (UTC; bắt buộc với phân trang lịch sử, tùy chọn khi dùng after)",
     ),
     hostname: Optional[str] = Query(default=None),
     severity: Optional[int] = Query(default=None, ge=0, le=7),
     vendor: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     cursor: Optional[str] = Query(default=None),
-) -> EventListResponse:
+    after: Optional[str] = Query(default=None),
+) -> Union[EventListResponse, EventCatchUpResponse]:
     """Truy vấn danh sách sự kiện đã chuẩn hóa (`correlation_scope='live'`) theo bộ lọc và con trỏ."""
+    if after is not None:
+        if not _is_event_stream_enabled():
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "EVENT_STREAM_DISABLED", "message": "Event stream catch-up is disabled"},
+            )
+        if cursor is not None:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "CURSOR_CONFLICT", "message": "Cannot combine 'after' and 'cursor'"},
+            )
+        return catch_up_events(from_time, to_time, hostname, vendor, severity, after, limit)
+    if to_time is None:
+        raise HTTPException(
+            status_code=422,
+            detail=[{"loc": ["query", "to"], "msg": "Field required", "type": "missing"}],
+        )
     try:
         query = EventListQuery.model_validate(
             {
@@ -109,13 +144,26 @@ def list_events(
             ) from None
 
     try:
+        if after is None and _is_event_stream_enabled() and isinstance(store, EventReadStore):
+            result, stream_watermark = store.list_events_with_watermark(query, after=None)
+            if stream_watermark is not None:
+                normalized_vendor = query.vendor.strip().lower() or None if query.vendor is not None else None
+                live_fh = event_stream_store.fingerprint(
+                    query.from_time,
+                    None,
+                    query.hostname,
+                    normalized_vendor,
+                    query.severity,
+                )
+                response.headers["X-Stream-Cursor"] = event_stream_store.encode(stream_watermark, live_fh)
+            return result
         return store.list_events(query, after=after)
     except EventStoreUnavailable:
         raise _unavailable() from None
 
 
 @router.get(
-    "/{id}",
+    "/{id:uuid}",
     response_model=EventView,
     summary="Lấy chi tiết đúng một sự kiện theo cặp khóa (id, event_timestamp)",
 )
