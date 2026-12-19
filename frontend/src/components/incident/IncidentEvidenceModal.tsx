@@ -53,15 +53,27 @@ export const IncidentEvidenceModal: React.FC<IncidentEvidenceModalProps> = ({
 
           {!loading && !error && detail && (
             <>
-              <div className="p-4 rounded-lg bg-[#0a0b0d] border border-white/10 space-y-1 text-xs">
-                <div className="text-sm font-bold text-white">
-                  {detail.incident.id} — {detail.incident.title}
+              <div className="p-4 rounded-lg bg-[#0a0b0d] border border-white/10 flex items-start justify-between gap-3 text-xs">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-white">
+                    {detail.incident.id} — {detail.incident.title}
+                  </div>
+                  <div className="text-slate-400">
+                    Thiết bị: <span className="text-slate-200">{detail.incident.device}</span> | Mức độ:{' '}
+                    <span className="text-slate-200">{detail.incident.severity}</span> | Trạng thái:{' '}
+                    <span className="text-slate-200">{detail.incident.status}</span>
+                  </div>
                 </div>
-                <div className="text-slate-400">
-                  Thiết bị: <span className="text-slate-200">{detail.incident.device}</span> | Mức độ:{' '}
-                  <span className="text-slate-200">{detail.incident.severity}</span> | Trạng thái:{' '}
-                  <span className="text-slate-200">{detail.incident.status}</span>
-                </div>
+                {detail.incident.canAcknowledge && (
+                  <button
+                    type="button"
+                    disabled
+                    title="Thao tác xác nhận trạng thái đang chờ API N42-46"
+                    className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 cursor-not-allowed"
+                  >
+                    Xác nhận sự cố
+                  </button>
+                )}
               </div>
 
               {detail.evidenceAlerts.length === 0 ? (

@@ -71,17 +71,14 @@ export const CorrelationAlertsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    listAbortRef.current?.abort();
-    listAbortRef.current = controller;
-
-    queueMicrotask(() => {
-      if (!controller.signal.aborted) {
-        fetchIncidents(filters);
-      }
+    const timer = queueMicrotask(() => {
+      fetchIncidents(filters);
     });
+    void timer;
 
-    return () => controller.abort();
+    return () => {
+      listAbortRef.current?.abort();
+    };
   }, [filters, fetchIncidents]);
 
   const handleSelectIncident = async (incidentId: string) => {
