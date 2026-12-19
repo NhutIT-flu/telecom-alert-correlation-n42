@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { Header, Sidebar } from './components/common';
 import type { ScreenTab } from './components/common';
 import {
@@ -33,11 +33,11 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-noc-bg text-slate-100 flex flex-col font-sans">
+    <div className="h-full overflow-hidden bg-noc-bg text-slate-100 flex flex-col font-sans">
       <Header />
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
         <Sidebar currentTab={currentTab} onSelectTab={setCurrentTab} />
-        <main className="flex-1 overflow-y-auto p-6 bg-[#050507]/40">
+        <main className="flex-1 min-h-0 overflow-y-auto p-6 bg-[#050507]/40">
           {renderActiveScreen()}
         </main>
       </div>
