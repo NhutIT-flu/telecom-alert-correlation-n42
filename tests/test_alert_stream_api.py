@@ -32,6 +32,7 @@ def test_cursor_and_catch_up(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {
         "items": [{"id": "alert-1", "state_version": 2}],
+        "removed": [],
         "next_after": encode(8),
         "has_more": False,
     }

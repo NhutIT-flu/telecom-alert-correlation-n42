@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 import psycopg2
 import pytest
 
-from app.api import event_stream
+from app.api import alert_stream, event_stream
 from app.api.sse import StreamSlotLimiter
 from app.main import create_app
 from app.services.cisco_parser import parse_cisco_syslog
@@ -507,3 +507,305 @@ def test_alert_stream_trigger_filters_and_expiry(timescaledb_dsn: str, monkeypat
                 cur.execute("SELECT count(*) FROM public.alert_stream_outbox;")
                 assert cur.fetchone()[0] == 0
             conn.commit()
+
+
+def _apply_fe_alert_delta(
+    table: dict[str, dict[str, object]],
+    versions: dict[str, int],
+    items: list[dict[str, object]],
+    removed: list[dict[str, object]],
+) -> None:
+    changes: list[tuple[int, str, dict[str, object]]] = [
+        *((int(item["state_version"]), "upsert", item) for item in items),
+        *((int(entry["state_version"]), "remove", entry) for entry in removed),
+    ]
+    changes.sort(key=lambda row: row[0])
+    for version, kind, payload in changes:
+        alert_id = str(payload["id"])
+        if version <= versions.get(alert_id, 0):
+            continue
+        versions[alert_id] = version
+        if kind == "upsert":
+            table[alert_id] = payload
+        else:
+            table.pop(alert_id, None)
+
+
+def test_alert_stream_filter_leave_reconciles_with_rest_timescaledb(
+    timescaledb_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify active->recovered and new->acknowledged across live SSE & reconnect/catch-up on real TimescaleDB."""
+    monkeypatch.setenv("N42_DATABASE_DSN", timescaledb_dsn)
+    monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    monkeypatch.setenv("N42_ENABLE_ALERT_API", "true")
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    monkeypatch.setattr(alert_stream, "_limiter", StreamSlotLimiter())
+
+    host = "192.0.2.77"
+    alert_a = str(uuid4())
+    alert_b = str(uuid4())
+    now = datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc)
+    fixture = json.loads(FIXTURES.read_text(encoding="utf-8"))
+    batch_store = TimescaleBatchEventStore()
+
+    def _query_rest_ids(signal_status: str | None = None, workflow_status: str | None = None) -> set[str]:
+        params = {"hostname": host}
+        if signal_status is not None:
+            params["signal_status"] = signal_status
+        if workflow_status is not None:
+            params["workflow_status"] = workflow_status
+        response = client.get("/api/v1/alerts", params=params)
+        assert response.status_code == 200
+        return {row["id"] for row in response.json()["items"]}
+
+    def _insert_alert(alert_id: str, iface: str, sample_idx: int) -> None:
+        parsed = parse_cisco_syslog(
+            fixture["samples"][sample_idx]["raw_message"],
+            source_ip=host,
+            received_at=now + timedelta(seconds=sample_idx),
+        )
+        batch_item = map_alert_event_to_storage_v2(parsed, ingest_source="udp", correlation_scope="live")
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            persist_res = batch_store.persist_batch(conn, [batch_item])
+            event_id, event_received_at, _ = persist_res.persisted_locators[0]
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO public.rules
+                        (rule_key, version, name, handler_key, handler_revision, alert_severity,
+                         enabled, definition, activated_at)
+                    VALUES ('link_flap', '1', 'Link Flap', 'link_flap', '1', 3, true, '{}'::jsonb, now())
+                    ON CONFLICT (rule_key, version) DO NOTHING;
+                    """)
+                cur.execute(
+                    """
+                    INSERT INTO public.alerts (
+                        id, incident_name, rule_key, rule_version, correlation_scope, group_values,
+                        hostname, root_cause_type, severity, signal_status, workflow_status,
+                        first_seen, last_seen, event_count, summary
+                    ) VALUES (
+                        %s::uuid, 'Cisco Link Flap', 'link_flap', '1', 'live',
+                        %s::jsonb, %s, 'link_flap', 3, 'active', 'new',
+                        %s, %s, 1, 'Link flap detected'
+                    );
+                    """,
+                    (alert_id, json.dumps({"device": host, "interface": iface}), host, now, now),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_events (
+                        alert_id, event_id, event_received_at, correlation_scope, relation_type, evidence_active
+                    ) VALUES (
+                        %s::uuid, %s::uuid, %s, 'live', 'correlated', true
+                    );
+                    """,
+                    (alert_id, str(event_id), event_received_at),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_state_history (
+                        alert_id, state_version, effective_at, actor, decision_source,
+                        reason_code, before_state, after_state
+                    ) VALUES (
+                        %s::uuid, 1, %s, 'rule-worker', 'syslog', 'THRESHOLD_REACHED',
+                        '{}'::jsonb, '{"signal_status":"active","workflow_status":"new"}'::jsonb
+                    );
+                    """,
+                    (alert_id, now),
+                )
+            conn.commit()
+
+    def _transition_alert(
+        alert_id: str,
+        *,
+        state_version: int,
+        signal_status: str | None = None,
+        workflow_status: str | None = None,
+    ) -> None:
+        with psycopg2.connect(timescaledb_dsn) as conn:
+            with conn.cursor() as cur:
+                if signal_status is not None:
+                    cur.execute(
+                        "UPDATE public.alerts SET signal_status = %s WHERE id = %s::uuid;",
+                        (signal_status, alert_id),
+                    )
+                if workflow_status is not None:
+                    cur.execute(
+                        "UPDATE public.alerts SET workflow_status = %s WHERE id = %s::uuid;",
+                        (workflow_status, alert_id),
+                    )
+                cur.execute(
+                    """
+                    INSERT INTO public.alert_state_history (
+                        alert_id, state_version, effective_at, actor, decision_source,
+                        reason_code, before_state, after_state
+                    ) VALUES (
+                        %s::uuid, %s, %s, 'operator', NULL, 'STATE_CHANGE',
+                        '{}'::jsonb, %s::jsonb
+                    );
+                    """,
+                    (
+                        alert_id,
+                        state_version,
+                        now + timedelta(seconds=state_version * 5),
+                        json.dumps({"signal_status": signal_status, "workflow_status": workflow_status}),
+                    ),
+                )
+            conn.commit()
+
+    class _Req:
+        def __init__(self, max_checks: int = 3) -> None:
+            self._n = 0
+            self._max = max_checks
+
+        async def is_disconnected(self) -> bool:
+            self._n += 1
+            return self._n > self._max
+
+    with TestClient(create_app()) as client:
+        _insert_alert(alert_a, "TenGigE0/0/0/1", 0)
+        _insert_alert(alert_b, "TenGigE0/0/0/2", 1)
+
+        assert _query_rest_ids(signal_status="active") == {alert_a, alert_b}
+        assert _query_rest_ids(workflow_status="new") == {alert_a, alert_b}
+
+        # Case 1: active -> recovered (connected SSE + disconnected reconnect SSE & REST catch-up)
+        async def run_live_active_stream() -> tuple[str, str]:
+            resp = await alert_stream.alert_stream(
+                _Req(),
+                hostname=host,
+                signal_status="active",
+                after=None,
+                last_event_id=None,
+            )
+            it = resp.body_iterator
+            ready_frame = await anext(it)
+            ready_cursor = json.loads(ready_frame.split("data: ", 1)[1])["cursor"]
+            _transition_alert(alert_a, state_version=2, signal_status="recovered")
+            data_frame = await anext(it)
+            await it.aclose()
+            return ready_cursor, data_frame
+
+        active_cursor_before, live_active_frame = asyncio.run(run_live_active_stream())
+        live_active_payload = json.loads(live_active_frame.split("data: ", 1)[1])
+
+        fe_live_active = {alert_a: {"id": alert_a, "state_version": 1}, alert_b: {"id": alert_b, "state_version": 1}}
+        fe_live_active_v = {alert_a: 1, alert_b: 1}
+        _apply_fe_alert_delta(
+            fe_live_active, fe_live_active_v, live_active_payload["items"], live_active_payload["removed"]
+        )
+        expected_active_ids = _query_rest_ids(signal_status="active")
+        assert expected_active_ids == {alert_b}
+        assert set(fe_live_active.keys()) == expected_active_ids
+
+        catchup_active = client.get(
+            "/api/v1/alerts/changes",
+            params={"after": active_cursor_before, "hostname": host, "signal_status": "active"},
+        )
+        assert catchup_active.status_code == 200
+        fe_catchup_active = {
+            alert_a: {"id": alert_a, "state_version": 1},
+            alert_b: {"id": alert_b, "state_version": 1},
+        }
+        fe_catchup_active_v = {alert_a: 1, alert_b: 1}
+        _apply_fe_alert_delta(
+            fe_catchup_active,
+            fe_catchup_active_v,
+            catchup_active.json()["items"],
+            catchup_active.json()["removed"],
+        )
+        assert set(fe_catchup_active.keys()) == expected_active_ids
+
+        async def run_reconnect_sse(
+            *,
+            cursor_token: str,
+            signal_status: str | None = None,
+            workflow_status: str | None = None,
+        ) -> dict[str, object]:
+            resp = await alert_stream.alert_stream(
+                _Req(),
+                hostname=host,
+                signal_status=signal_status,
+                workflow_status=workflow_status,
+                after=None,
+                last_event_id=cursor_token,
+            )
+            it = resp.body_iterator
+            await anext(it)  # ready
+            frame = await anext(it)
+            await it.aclose()
+            return json.loads(frame.split("data: ", 1)[1])
+
+        reconnect_active_payload = asyncio.run(
+            run_reconnect_sse(cursor_token=active_cursor_before, signal_status="active")
+        )
+        fe_reconnect_active = {
+            alert_a: {"id": alert_a, "state_version": 1},
+            alert_b: {"id": alert_b, "state_version": 1},
+        }
+        fe_reconnect_active_v = {alert_a: 1, alert_b: 1}
+        _apply_fe_alert_delta(
+            fe_reconnect_active,
+            fe_reconnect_active_v,
+            reconnect_active_payload["items"],
+            reconnect_active_payload["removed"],
+        )
+        assert set(fe_reconnect_active.keys()) == expected_active_ids
+
+        # Case 2: new -> acknowledged (connected SSE + disconnected reconnect SSE & REST catch-up)
+        async def run_live_new_stream() -> tuple[str, str]:
+            resp = await alert_stream.alert_stream(
+                _Req(),
+                hostname=host,
+                workflow_status="new",
+                after=None,
+                last_event_id=None,
+            )
+            it = resp.body_iterator
+            ready_frame = await anext(it)
+            ready_cursor = json.loads(ready_frame.split("data: ", 1)[1])["cursor"]
+            _transition_alert(alert_b, state_version=2, workflow_status="acknowledged")
+            data_frame = await anext(it)
+            await it.aclose()
+            return ready_cursor, data_frame
+
+        new_cursor_before, live_new_frame = asyncio.run(run_live_new_stream())
+        live_new_payload = json.loads(live_new_frame.split("data: ", 1)[1])
+
+        expected_new_ids = _query_rest_ids(workflow_status="new")
+        assert expected_new_ids == {alert_a}
+
+        fe_live_new = {alert_a: {"id": alert_a, "state_version": 2}, alert_b: {"id": alert_b, "state_version": 1}}
+        fe_live_new_v = {alert_a: 2, alert_b: 1}
+        _apply_fe_alert_delta(fe_live_new, fe_live_new_v, live_new_payload["items"], live_new_payload["removed"])
+        assert set(fe_live_new.keys()) == expected_new_ids
+
+        catchup_new = client.get(
+            "/api/v1/alerts/changes",
+            params={"after": new_cursor_before, "hostname": host, "workflow_status": "new"},
+        )
+        assert catchup_new.status_code == 200
+        fe_catchup_new = {alert_a: {"id": alert_a, "state_version": 2}, alert_b: {"id": alert_b, "state_version": 1}}
+        fe_catchup_new_v = {alert_a: 2, alert_b: 1}
+        _apply_fe_alert_delta(
+            fe_catchup_new,
+            fe_catchup_new_v,
+            catchup_new.json()["items"],
+            catchup_new.json()["removed"],
+        )
+        assert set(fe_catchup_new.keys()) == expected_new_ids
+
+        reconnect_new_payload = asyncio.run(run_reconnect_sse(cursor_token=new_cursor_before, workflow_status="new"))
+        fe_reconnect_new = {
+            alert_a: {"id": alert_a, "state_version": 2},
+            alert_b: {"id": alert_b, "state_version": 1},
+        }
+        fe_reconnect_new_v = {alert_a: 2, alert_b: 1}
+        _apply_fe_alert_delta(
+            fe_reconnect_new,
+            fe_reconnect_new_v,
+            reconnect_new_payload["items"],
+            reconnect_new_payload["removed"],
+        )
+        assert set(fe_reconnect_new.keys()) == expected_new_ids
+        assert alert_stream._limiter.active_count == 0
