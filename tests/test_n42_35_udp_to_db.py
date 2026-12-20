@@ -311,7 +311,10 @@ async def _exercise(app, reader, scope, samples, wire, *, invalid=False, empty_d
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         for index, (sample_id, payload) in enumerate(wire):
             if late and index == len(wire) - 1:
-                await asyncio.sleep(max(0, send_window_end - 0.15 - loop.time()))
+                # The event loop may wake slightly early (notably on Windows), so
+                # recheck the monotonic clock before sending the final datagram.
+                while (remaining := send_window_end - loop.time()) > 0.15:
+                    await asyncio.sleep(remaining - 0.15)
                 late_offset = send_window_end - loop.time()
             sent_at[sample_id] = datetime.now(timezone.utc)
             assert sender.sendto(payload, (LOOPBACK, receiver.bound_port)) == len(payload)
