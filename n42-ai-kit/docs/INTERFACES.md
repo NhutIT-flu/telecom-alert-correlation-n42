@@ -4,6 +4,8 @@
 
 ## 1. `Event` (Pydantic v2, trước đây là `AlertEvent`)
 
+> **Cập nhật 21/12/2026 (PR #65):** Nguồn định nghĩa chính thức là `Event` tại `app/models/event.py` (export từ `app/models/__init__.py`). Module shim deprecated `app/models/alert_event.py` và alias `AlertEvent` đã chính thức bị loại bỏ sau giai đoạn chuyển tiếp; hai lớp con `CiscoAlertEvent(Event)` và `JuniperAlertEvent(Event)` giữ nguyên tên.
+
 ```python
 from datetime import datetime
 from uuid import UUID
