@@ -220,8 +220,8 @@ class ResultCommitter:
             source=source,
         )
 
-    def acknowledge(self, alert_id, *, actor, authorize):
-        return self._operator_change(alert_id, "ACK", actor, authorize)
+    def acknowledge(self, alert_id, *, actor, authorize, expected_version=None):
+        return self._operator_change(alert_id, "ACK", actor, authorize, expected_version)
 
     def revoke_recovery(self, cursor, alert_id, snapshot, *, boundary, evidence):
         """Correct a proven invalid quiet boundary without losing operator state."""
@@ -283,6 +283,8 @@ class ResultCommitter:
             else:
                 if alert.workflow == "closed":
                     raise ValueError("closed alerts are immutable")
+                if expected_version is not None and alert.version != expected_version:
+                    raise ValueError("alert version changed since the operator read it")
                 if alert.workflow == "acknowledged":
                     return alert.version
                 workflow, reason = "acknowledged", "OPERATOR_ACKNOWLEDGED"

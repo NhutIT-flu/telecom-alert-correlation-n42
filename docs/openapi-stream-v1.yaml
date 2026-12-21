@@ -1,0 +1,508 @@
+openapi: 3.1.0
+info:
+  title: N4.2 Telecom Alert Correlation — Realtime Update Stream API Contract (N42-51)
+  version: "1.0.0-draft"
+  description: |
+    Hợp đồng dự thảo kênh cập nhật trực tiếp cho Dashboard (Ticket N42-51), bổ sung cho
+    `docs/openapi-v1.yaml` (N42-62 v1.0.0) và tham khảo phương án SSE tại PR #51 (chưa merge vào
+    `main`). Trạng thái hiện tại: chờ TL (Phạm Minh Nhựt), BE3 (Nguyễn Duy Minh) và FE (Lê Khắc Huy)
+    xác nhận trước khi tích hợp chính thức.
+
+    Nguyên tắc ranh giới:
+    - Giao thức: Server-Sent Events (SSE, `text/event-stream`) kết hợp REST catch-up.
+    - WebSocket không thuộc phạm vi. Không triển khai đăng nhập/RBAC cho demo.
+    - REST API truy vấn (`GET /api/v1/events`, `GET /api/v1/alerts`) vẫn là nguồn chuẩn cho
+      tải ban đầu, lịch sử, lọc và phân trang; SSE chỉ đẩy cập nhật mới sau snapshot đầu.
+    - Tách biệt schema Event chuẩn hóa (`EventView`) và Alert tương quan (`AlertView`).
+    - Quota `N42_SSE_MAX_STREAMS` được kiểm tra trước khi truy vấn DB khởi tạo để tránh quá tải DB.
+
+servers:
+  - url: http://localhost:8080
+    description: Local Lab / FastAPI Server
+
+paths:
+  /api/v1/events/stream:
+    get:
+      summary: Luồng SSE phát Event đã chuẩn hóa và commit trong phạm vi live
+      operationId: streamEvents
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: Mốc thời gian hiệu dụng bắt đầu (UTC ISO-8601)
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Mốc thời gian hiệu dụng kết thúc (UTC ISO-8601, bỏ qua để theo dõi live liên tục; from <= to)
+        - name: hostname
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: vendor
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Hãng thiết bị (trim và lowercase trước khi so khớp)
+        - name: severity
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 7
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Con trỏ sequence độc quyền (exclusive) để nối lại từ vị trí trước đó
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Tiêu đề chuẩn SSE khi EventSource reconnect (ưu tiên hơn query `after`)
+      responses:
+        "200":
+          description: |
+            Luồng SSE `text/event-stream`. Các frame phát ra gồm:
+            - `event: ready` -> `{"cursor":"<opaque>"}`
+            - `id: <opaque>` + `event: events` -> `{"items":[EventView...],"count":N}` (tối đa 65536 bytes/frame)
+            - `: keep-alive` -> heartbeat comment mỗi ~1s khi rỗi
+            - `event: reset` -> `{"code":"CURSOR_EXPIRED"|"OVERSIZED_EVENT"}` rồi đóng kết nối
+            - Nếu client đọc chậm vượt `N42_SSE_SLOW_CLIENT_TIMEOUT_SECONDS`, server đóng kết nối ngay để tránh nghẽn/đệm bộ nhớ; client nối lại bằng `Last-Event-ID`/`after` đã nhận gần nhất.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "410":
+          description: Cursor đã vượt quá thời gian lưu trữ outbox (CURSOR_EXPIRED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "422":
+          description: Khoảng thời gian sai hoặc cursor không hợp lệ / lệch bộ lọc
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "429":
+          description: Vượt quá giới hạn kết nối SSE đồng thời của tiến trình (TOO_MANY_STREAMS)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "503":
+          description: Event store tạm ngắt kết nối (EVENT_STORE_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+
+  /api/v1/events:
+    get:
+      summary: REST Catch-up Event đã commit theo stream cursor (khi truyền `after`)
+      operationId: catchUpEvents
+      description: |
+        Khi truyền query `after`, route `GET /api/v1/events` chuyển sang chế độ catch-up tăng dần theo
+        `publish_sequence` (không gửi đồng thời với legacy `cursor`). Khi không truyền `after`,
+        route giữ nguyên hợp đồng N42-62 trong `docs/openapi-v1.yaml`.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: hostname
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: vendor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: severity
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 7
+        - name: after
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Stream cursor lấy từ frame `ready` hoặc `id` của SSE
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        "200":
+          description: Danh sách event mới theo thứ tự commit tăng dần. Khi tải snapshot ban đầu không truyền `after`/`cursor` và `N42_ENABLE_EVENT_STREAM=true`, endpoint cũng trả kèm header `X-Stream-Cursor` lấy cùng snapshot `REPEATABLE READ` để mở `/api/v1/events/stream` nối tiếp không mất dữ liệu.
+          headers:
+            X-Stream-Cursor:
+              description: Stream cursor tương ứng watermark commit tại đúng snapshot `REPEATABLE READ` của lần tải snapshot ban đầu (dùng truyền vào `after` của `/api/v1/events/stream` không kèm `to`)
+              required: false
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventCatchUpResponse"
+        "410":
+          description: CURSOR_EXPIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "422":
+          description: INVALID_TIME_RANGE, INVALID_CURSOR hoặc CURSOR_CONFLICT
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "503":
+          description: EVENT_STORE_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+
+  /api/v1/alerts/stream:
+    get:
+      summary: Luồng SSE phát snapshot Alert tương quan khi có thay đổi trạng thái đã commit
+      operationId: streamAlerts
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Lọc alert có `last_seen >= from` (UTC ISO-8601)
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Lọc alert có `last_seen < to` (UTC ISO-8601, from < to)
+        - name: hostname
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: rule_key
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: signal_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["active", "recovered"]
+        - name: workflow_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["new", "acknowledged", "closed"]
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: |
+            Luồng SSE `text/event-stream` phát `event: ready`, `event: alerts` (`{"items":[AlertView...],"count":N,"removed":[{"id":"<uuid>","state_version":V},...]}`), `: keep-alive`, `event: reset`.
+            Khi alert rời bộ lọc động (`signal_status`, `workflow_status`, `from`/`to`), bản ghi được đưa vào `removed` để FE gỡ khỏi bảng khi `state_version` mới lớn hơn phiên bản đang hiển thị.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "410":
+          description: CURSOR_EXPIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "422":
+          description: INVALID_TIME_RANGE, INVALID_ALERT_STATUS hoặc INVALID_CURSOR
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "429":
+          description: TOO_MANY_STREAMS
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "503":
+          description: ALERT_STORE_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+
+  /api/v1/alerts/changes:
+    get:
+      summary: REST Catch-up các thay đổi trạng thái Alert đã commit theo stream cursor
+      operationId: catchUpAlerts
+      parameters:
+        - name: after
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: hostname
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: rule_key
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: signal_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["active", "recovered"]
+        - name: workflow_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["new", "acknowledged", "closed"]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        "200":
+          description: Danh sách snapshot Alert mới theo thứ tự commit tăng dần
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertCatchUpResponse"
+        "410":
+          description: CURSOR_EXPIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "422":
+          description: INVALID_TIME_RANGE, INVALID_ALERT_STATUS hoặc INVALID_CURSOR
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+        "503":
+          description: ALERT_STORE_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamErrorResponse"
+
+components:
+  schemas:
+    EventCatchUpResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_after, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "./openapi-v1.yaml#/components/schemas/EventView"
+        next_after:
+          type: string
+        has_more:
+          type: boolean
+
+    AlertView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - incident_name
+        - rule_key
+        - rule_version
+        - group_values
+        - hostname
+        - severity
+        - signal_status
+        - workflow_status
+        - state_version
+        - first_seen
+        - last_seen
+        - event_count
+        - summary
+        - evidence_review_required
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        incident_name:
+          type: string
+        rule_key:
+          type: string
+        rule_version:
+          type: string
+        group_values:
+          type: object
+          additionalProperties: true
+        hostname:
+          type: string
+        severity:
+          type: integer
+          minimum: 0
+          maximum: 7
+        signal_status:
+          type: string
+          enum: ["active", "recovered"]
+        workflow_status:
+          type: string
+          enum: ["new", "acknowledged", "closed"]
+        state_version:
+          type: integer
+          minimum: 1
+        first_seen:
+          type: string
+          format: date-time
+        last_seen:
+          type: string
+          format: date-time
+        event_count:
+          type: integer
+          minimum: 0
+        summary:
+          type: [string, "null"]
+        evidence_review_required:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AlertRemoval:
+      type: object
+      additionalProperties: false
+      required: [id, state_version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state_version:
+          type: integer
+          minimum: 1
+
+    AlertCatchUpResponse:
+      type: object
+      additionalProperties: false
+      required: [items, removed, next_after, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AlertView"
+        removed:
+          type: array
+          items:
+            $ref: "#/components/schemas/AlertRemoval"
+        next_after:
+          type: string
+        has_more:
+          type: boolean
+
+    StreamReadyPayload:
+      type: object
+      additionalProperties: false
+      required: [cursor]
+      properties:
+        cursor:
+          type: string
+
+    StreamResetPayload:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          enum: ["CURSOR_EXPIRED", "OVERSIZED_EVENT", "OVERSIZED_ALERT"]
+        after:
+          type: [string, "null"]
+
+    StreamErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+        message:
+          type: [string, "null"]
+
+    StreamErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail:
+          $ref: "#/components/schemas/StreamErrorDetail"

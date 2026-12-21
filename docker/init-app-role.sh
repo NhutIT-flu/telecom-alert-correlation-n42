@@ -23,7 +23,13 @@ SELECT format('REVOKE CREATE ON SCHEMA public FROM %I', :'app_user') \gexec
 
 SELECT format('GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO %I', :'app_user') \gexec
 SELECT format('REVOKE TRUNCATE, DELETE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM %I', :'app_user') \gexec
+SELECT format('GRANT DELETE ON public.event_stream_outbox TO %I', :'app_user')
+WHERE to_regclass('public.event_stream_outbox') IS NOT NULL \gexec
+SELECT format('GRANT DELETE ON public.alert_stream_outbox TO %I', :'app_user')
+WHERE to_regclass('public.alert_stream_outbox') IS NOT NULL \gexec
 SELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'app_user') \gexec
+SELECT format('REVOKE UPDATE ON public.n42_security_audit FROM %I', :'app_user')
+WHERE to_regclass('public.n42_security_audit') IS NOT NULL \gexec
 
 SELECT format(
   'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO %I',

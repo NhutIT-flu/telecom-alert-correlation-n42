@@ -907,9 +907,17 @@ class PostgresCorrelationStore:
                    WHERE e.correlation_scope=%s AND g->>'kind'='BLOCKED_FOR_QUIET'
                      AND g->>'released_at' IS NULL
                      AND (g->>'rule_id' IS NULL OR g->>'rule_id'=%s)
-                     AND (g->>'scope_kind'='scope' OR (g->>'device_id'=%s AND
+                     AND (g->>'scope_kind'='scope' AND
+                          (g->>'interface_name' IS NULL OR g->>'interface_name'=%s)
+                          OR (g->>'device_id'=%s AND
                           (g->>'scope_kind'='device' OR g->>'interface_name'=%s))) LIMIT 1""",
-                (self.scope, str(rule_id), group_values["device_id"], group_values["interface_name"]),
+                (
+                    self.scope,
+                    str(rule_id),
+                    group_values["interface_name"],
+                    group_values["device_id"],
+                    group_values["interface_name"],
+                ),
             )
             if cursor.fetchone() is not None:
                 continue

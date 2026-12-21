@@ -1,0 +1,31 @@
+........................................................................ [  6%]
+........................................................................ [ 12%]
+............................................................... [ 17%]
+........................................................................ [ 23%]
+................................................................................................................... [ 32%]
+........................................................................ [ 38%]
+........................................................................ [ 45%]
+.................................................................................................................... [ 54%]
+.........sssss........................................... [ 59%]
+........................................................................ [ 65%]
+........................................................................ [ 71%]
+........................................................................ [ 77%]
+........................................................................ [ 83%]
+........................................................................ [ 89%]
+............................................................... [ 94%]
+.............................................................            [100%]
+============================== warnings summary ===============================
+.venv-test\Lib\site-packages\fastapi\telemetry\_api.py:10
+  C:\Projects\n42_vnpt\telecom-alert-correlation-n42\.venv-test\Lib\site-packages\fastapi\telemetry\_api.py:10: DeprecationWarning: The opentelemetry._logs module is deprecated since version 1.46.0 and will be removed in a future release. Use opentelemetry.logs instead.
+    from opentelemetry._logs import Logger, LoggerProvider, SeverityNumber
+
+.venv-test\Lib\site-packages\starlette\testclient.py:45
+  C:\Projects\n42_vnpt\telecom-alert-correlation-n42\.venv-test\Lib\site-packages\starlette\testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+tools\qa_generator\control.py:18
+  C:\Projects\n42_vnpt\telecom-alert-correlation-n42\tools\qa_generator\control.py:18: DeprecationWarning: 'telnetlib' is deprecated and slated for removal in Python 3.13
+    import telnetlib
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1190 passed, 5 skipped, 3 warnings, 3186 subtests passed in 452.52s (0:07:32)

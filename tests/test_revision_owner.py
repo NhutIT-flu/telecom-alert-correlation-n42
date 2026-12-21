@@ -27,7 +27,7 @@ def switch_revision(db, *, activated_at, threshold=2):
 def read_alerts(db):
     with db, db.cursor() as cursor:
         cursor.execute(
-            "SELECT id,rule_version,signal_status,workflow_status,state_version FROM alerts ORDER BY created_at"
+            "SELECT id,rule_version,signal_status,workflow_status,state_version FROM alerts ORDER BY first_seen, id"
         )
         return cursor.fetchall()
 
