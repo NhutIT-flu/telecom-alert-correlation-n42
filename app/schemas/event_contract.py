@@ -275,6 +275,8 @@ class EventListQuery(BaseModel):
 
     @model_validator(mode="after")
     def validate_time_range(self) -> EventListQuery:
+        if self.vendor is not None:
+            self.vendor = self.vendor.strip().lower() or None
         if self.from_time > self.to_time:
             raise ValueError("'from' must be less than or equal to 'to'")
         return self
@@ -307,6 +309,7 @@ class EventListResponse(BaseModel):
         default=None,
         description="Con trỏ để tải trang tiếp theo (null nếu đã là trang cuối)",
     )
+    next_after: Optional[str] = None
     has_more: bool = Field(default=False, description="True nếu còn dữ liệu ở các trang tiếp theo")
     total_matched: Optional[int] = Field(default=None, description="Tổng số bản tin khớp bộ lọc (nếu có tính)")
 

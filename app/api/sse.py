@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Callable, Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from app.security import local_auth
 from app.store.event_read import EventStoreUnavailable
 from app.store.event_stream import StreamCursorExpired
 
@@ -248,8 +249,24 @@ async def build_sse_response(
 
     async def frames() -> AsyncIterator[str]:
         current = initial_position
+        auth_state = getattr(getattr(request, "app", None), "state", None)
+        auth_token = (
+            request.cookies.get(local_auth.cookie_settings()[0])
+            if getattr(auth_state, "user_auth_mode", None) == "local"
+            else None
+        )
+        next_auth_check = 0.0
         yield f"event: ready\ndata: {json.dumps({'cursor': encode_cursor(current)})}\n\n"
         while not await request.is_disconnected():
+            if auth_token and time.monotonic() >= next_auth_check:
+                try:
+                    actor = await asyncio.to_thread(local_auth.resolve, auth_token, touch=False)
+                except Exception:
+                    return
+                if actor is None or not local_auth.has_permission(actor, "stream.read"):
+                    yield _format_reset_frame("AUTH_EXPIRED")
+                    return
+                next_auth_check = time.monotonic() + 10
             try:
                 items, more, watermark = await asyncio.to_thread(read_page, current)
             except StreamCursorExpired:

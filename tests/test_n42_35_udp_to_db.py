@@ -205,7 +205,7 @@ async def _lab(monkeypatch, tmp_path, case):
         pytest.skip("N42-35 requires N42_35_WRITER_DSN and N42_35_READER_DSN for the QA Storage v2 database")
 
     scope = f"replay:n42-35-{uuid4().hex}"
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=FIXTURE.parents[3], text=True).strip()
+    sha = repository_sha()
     _report(
         "run",
         {
@@ -311,7 +311,10 @@ async def _exercise(app, reader, scope, samples, wire, *, invalid=False, empty_d
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         for index, (sample_id, payload) in enumerate(wire):
             if late and index == len(wire) - 1:
-                await asyncio.sleep(max(0, send_window_end - 0.15 - loop.time()))
+                # The event loop may wake slightly early (notably on Windows), so
+                # recheck the monotonic clock before sending the final datagram.
+                while (remaining := send_window_end - loop.time()) > 0.15:
+                    await asyncio.sleep(remaining - 0.15)
                 late_offset = send_window_end - loop.time()
             sent_at[sample_id] = datetime.now(timezone.utc)
             assert sender.sendto(payload, (LOOPBACK, receiver.bound_port)) == len(payload)
@@ -435,3 +438,22 @@ async def test_n42_35_restart_preserves_committed_events(monkeypatch, tmp_path):
             _report("restart_read", {"scope": scope, "expected": expected, "actual": actual})
             assert actual == expected
             assert sorted(row["raw_id"] for row in raw_after) == sorted(row["raw_id"] for row in raw_before)
+
+
+def repository_sha():
+    # Windows patch.dict can remove empty values from the native environment.
+    # Pass Python's complete mapping so Git receives all indexed config values.
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=FIXTURE.parents[3], text=True, env=dict(os.environ)
+    ).strip()
+
+
+def test_repository_sha_preserves_empty_git_config():
+    from unittest.mock import patch
+
+    with patch.dict(
+        os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": ""}
+    ):
+        sha = repository_sha()
+    assert len(sha) == 40
+    assert all(character in "0123456789abcdef" for character in sha)

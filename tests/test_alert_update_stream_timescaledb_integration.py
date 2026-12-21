@@ -538,6 +538,7 @@ def test_alert_stream_filter_leave_reconciles_with_rest_timescaledb(
     """Verify active->recovered and new->acknowledged across live SSE & reconnect/catch-up on real TimescaleDB."""
     monkeypatch.setenv("N42_DATABASE_DSN", timescaledb_dsn)
     monkeypatch.setenv("N42_ENABLE_ALERT_STREAM", "true")
+    monkeypatch.setenv("N42_ENABLE_ALERT_API", "true")
     monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
     monkeypatch.setattr(alert_stream, "_limiter", StreamSlotLimiter())
 
@@ -549,18 +550,14 @@ def test_alert_stream_filter_leave_reconciles_with_rest_timescaledb(
     batch_store = TimescaleBatchEventStore()
 
     def _query_rest_ids(signal_status: str | None = None, workflow_status: str | None = None) -> set[str]:
-        clauses = ["correlation_scope = 'live'", "hostname = %s"]
-        params: list[object] = [host]
+        params = {"hostname": host}
         if signal_status is not None:
-            clauses.append("signal_status = %s")
-            params.append(signal_status)
+            params["signal_status"] = signal_status
         if workflow_status is not None:
-            clauses.append("workflow_status = %s")
-            params.append(workflow_status)
-        with psycopg2.connect(timescaledb_dsn) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT id::text FROM public.alerts WHERE " + " AND ".join(clauses), params)
-                return {row[0] for row in cur.fetchall()}
+            params["workflow_status"] = workflow_status
+        response = client.get("/api/v1/alerts", params=params)
+        assert response.status_code == 200
+        return {row["id"] for row in response.json()["items"]}
 
     def _insert_alert(alert_id: str, iface: str, sample_idx: int) -> None:
         parsed = parse_cisco_syslog(

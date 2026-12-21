@@ -68,6 +68,7 @@ Store = Annotated[EventReader, Depends(event_store)]
 @router.get(
     "",
     response_model=Union[EventListResponse, EventCatchUpResponse],
+    response_model_exclude_unset=True,
     summary="Truy vấn danh sách sự kiện phân trang theo Cursor hoặc catch-up stream",
 )
 def list_events(

@@ -56,3 +56,7 @@ logs/
 scratch/
 scratch_tools/
 *.tmp
+
+# Local validation environments
+.venv-test/
+.venv312/
