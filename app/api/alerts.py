@@ -161,7 +161,11 @@ def alert_events(alert_id: UUID, limit: int = Query(50, ge=1, le=100), cursor: s
                   e.event_time,COALESCE(e.event_time,e.received_at) AS effective_ts,e.time_status,
                   e.source_ip,e.hostname,e.vendor,e.facility,e.severity,e.program,e.mnemonic,
                   e.category,e.message,e.attributes,e.normalization_status
-           FROM alert_events ae JOIN events e ON e.id=ae.event_id AND e.received_at=ae.event_received_at
+           FROM alert_events ae
+           JOIN events e
+             ON e.id=ae.event_id
+            AND e.received_at=ae.event_received_at
+            AND e.correlation_scope=ae.correlation_scope
            WHERE ae.alert_id=%s AND ae.correlation_scope='live' """
         + boundary
         + " ORDER BY ae.event_received_at DESC,ae.event_id DESC LIMIT %s",
