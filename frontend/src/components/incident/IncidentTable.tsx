@@ -76,7 +76,17 @@ export const IncidentTable: React.FC<IncidentTableProps> = ({
               <td className="px-4 py-3 font-mono">{incident.alertCount}</td>
               <td className="px-4 py-3 font-mono text-slate-400">{incident.lastSeen}</td>
               <td className="px-4 py-3 text-right">
-                <ChevronRight className="w-4 h-4 text-slate-400 inline" />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectIncident(incident.id);
+                  }}
+                  aria-label={`Xem chi tiết sự cố ${incident.id}`}
+                  className="p-1 rounded hover:bg-white/10 focus:outline-none focus:ring-1 focus:ring-cyan-400 text-slate-400 hover:text-white inline-flex items-center"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </td>
             </tr>
           ))}

@@ -13,19 +13,51 @@ import { IncidentEvidenceModal } from '../components/incident/IncidentEvidenceMo
 
 const FILTER_STORAGE_KEY = 'n42_47_incident_filters';
 
+const DEFAULT_FILTERS: IncidentFilterParams = {
+  search: '',
+  severity: 'ALL',
+  status: 'ALL',
+  page: 1,
+  pageSize: 10,
+};
+
+const VALID_SEVERITIES = new Set(['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
+const VALID_STATUSES = new Set(['ALL', 'OPEN', 'ACKNOWLEDGED', 'RESOLVED']);
+
 const loadSavedFilters = (): IncidentFilterParams => {
   try {
     const raw = sessionStorage.getItem(FILTER_STORAGE_KEY);
-    if (!raw) return { search: '', severity: 'ALL', status: 'ALL', page: 1, pageSize: 10 };
-    return JSON.parse(raw) as IncidentFilterParams;
+    if (!raw) return DEFAULT_FILTERS;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return DEFAULT_FILTERS;
+    }
+    const obj = parsed as Record<string, unknown>;
+    return {
+      search: typeof obj.search === 'string' ? obj.search : '',
+      severity:
+        typeof obj.severity === 'string' && VALID_SEVERITIES.has(obj.severity)
+          ? (obj.severity as IncidentSeverity | 'ALL')
+          : 'ALL',
+      status:
+        typeof obj.status === 'string' && VALID_STATUSES.has(obj.status)
+          ? (obj.status as IncidentStatus | 'ALL')
+          : 'ALL',
+      page: typeof obj.page === 'number' && Number.isInteger(obj.page) && obj.page > 0 ? obj.page : 1,
+      pageSize:
+        typeof obj.pageSize === 'number' && Number.isInteger(obj.pageSize) && obj.pageSize > 0
+          ? obj.pageSize
+          : 10,
+    };
   } catch {
-    return { search: '', severity: 'ALL', status: 'ALL', page: 1, pageSize: 10 };
+    return DEFAULT_FILTERS;
   }
 };
 
 export const CorrelationAlertsPage: React.FC = () => {
   const [filters, setFilters] = useState<IncidentFilterParams>(loadSavedFilters);
   const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [totalIncidents, setTotalIncidents] = useState<number>(0);
   const [loadingList, setLoadingList] = useState<boolean>(false);
   const [listError, setListError] = useState<string | null>(null);
 
@@ -54,12 +86,19 @@ export const CorrelationAlertsPage: React.FC = () => {
     const reqId = ++listRequestIdRef.current;
 
     setIncidents([]);
+    setTotalIncidents(0);
     setLoadingList(true);
     setListError(null);
     try {
       const res = await incidentService.getIncidents(currentFilters, controller.signal);
       if (reqId !== listRequestIdRef.current) return;
+      const maxPage = Math.max(1, Math.ceil(res.total / (currentFilters.pageSize ?? 10)));
+      if ((currentFilters.page ?? 1) > maxPage) {
+        setFilters((prev) => ({ ...prev, page: maxPage }));
+        return;
+      }
       setIncidents(res.items);
+      setTotalIncidents(res.total);
     } catch (err) {
       if ((err as Error).name === 'AbortError' || reqId !== listRequestIdRef.current) return;
       setListError((err as Error).message || 'Không thể tải danh sách sự cố.');
@@ -116,6 +155,10 @@ export const CorrelationAlertsPage: React.FC = () => {
   const handleResetFilters = () => {
     setFilters({ search: '', severity: 'ALL', status: 'ALL', page: 1, pageSize: 10 });
   };
+
+  const pageSize = filters.pageSize ?? 10;
+  const totalPages = Math.max(1, Math.ceil(totalIncidents / pageSize));
+  const currentPage = Math.min(filters.page ?? 1, totalPages);
 
   return (
     <div className="space-y-6">
@@ -206,6 +249,35 @@ export const CorrelationAlertsPage: React.FC = () => {
         error={listError}
         onSelectIncident={handleSelectIncident}
       />
+
+      {totalIncidents > 0 && (
+        <div className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#141619] border border-white/10 text-xs text-slate-300">
+          <span>
+            Tổng <strong className="text-white">{totalIncidents}</strong> sự cố · Trang{' '}
+            <strong className="text-white">{currentPage}</strong> / {totalPages}
+          </span>
+          <div className="flex items-center space-x-2">
+            <button
+              type="button"
+              disabled={loadingList || currentPage <= 1}
+              onClick={() => setFilters((prev) => ({ ...prev, page: Math.max(1, currentPage - 1) }))}
+              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed border border-white/10"
+            >
+              Trang trước
+            </button>
+            <button
+              type="button"
+              disabled={loadingList || currentPage >= totalPages}
+              onClick={() =>
+                setFilters((prev) => ({ ...prev, page: Math.min(totalPages, currentPage + 1) }))
+              }
+              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed border border-white/10"
+            >
+              Trang sau
+            </button>
+          </div>
+        </div>
+      )}
 
       <IncidentEvidenceModal
         isOpen={selectedIncidentId !== null}
