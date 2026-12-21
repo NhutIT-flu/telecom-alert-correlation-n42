@@ -47,6 +47,7 @@ export const DashboardOverviewPage: React.FC = () => {
       hasPrevPage,
       totalMatched,
       ssePaused,
+      sseStatus,
     },
     {
       setFilterCriteria,
@@ -137,8 +138,33 @@ export const DashboardOverviewPage: React.FC = () => {
                 <Server className="w-3 h-3 mr-1" /> API Lab (Lỗi kết nối)
               </span>
             ) : activeSource === 'api' && !error ? (
-              <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                <Server className="w-3 h-3 mr-1" /> API Lab
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  <Server className="w-3 h-3 mr-1" /> API Lab
+                </span>
+                {sseStatus !== 'idle' && (
+                  <span
+                    className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
+                      sseStatus === 'connected'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : sseStatus === 'connecting' || sseStatus === 'reconnecting'
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                          : sseStatus === 'paused'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    }`}
+                  >
+                    {sseStatus === 'connected'
+                      ? 'SSE: Đã kết nối'
+                      : sseStatus === 'connecting'
+                        ? 'SSE: Đang kết nối...'
+                        : sseStatus === 'reconnecting'
+                          ? 'SSE: Đang kết nối lại...'
+                          : sseStatus === 'paused'
+                            ? 'SSE: Tạm dừng'
+                            : 'SSE: Mất kết nối'}
+                  </span>
+                )}
               </span>
             ) : (
               <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-slate-700/50 text-slate-400 border border-slate-600/40">

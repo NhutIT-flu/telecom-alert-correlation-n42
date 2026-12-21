@@ -6,6 +6,14 @@ import type { AlertEvent, EventView, FilterCriteria } from '../types';
 
 export type DataSourceMode = 'api' | 'mock' | 'empty' | 'error';
 
+export type SseConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'paused';
+
 export interface UseAlertEventsState {
   events: AlertEvent[];
   loading: boolean;
@@ -23,6 +31,7 @@ export interface UseAlertEventsState {
   hasPrevPage: boolean;
   totalMatched: number | null;
   ssePaused: boolean;
+  sseStatus: SseConnectionStatus;
 }
 
 export interface UseAlertEventsActions {
@@ -38,6 +47,18 @@ export interface UseAlertEventsActions {
 }
 
 const DEFAULT_PAGE_SIZE = 5;
+
+function compareEventsByN4267(a: AlertEvent, b: AlertEvent): number {
+  const aEff = Date.parse(a.event_timestamp || a.received_at) || 0;
+  const bEff = Date.parse(b.event_timestamp || b.received_at) || 0;
+  if (bEff !== aEff) return bEff - aEff;
+
+  const aRec = Date.parse(a.received_at) || 0;
+  const bRec = Date.parse(b.received_at) || 0;
+  if (bRec !== aRec) return bRec - aRec;
+
+  return b.id.localeCompare(a.id);
+}
 
 function isAbortError(err: unknown): boolean {
   if (err instanceof DOMException && err.name === 'AbortError') return true;
@@ -95,12 +116,22 @@ export function useAlertEvents(
   const [totalMatched, setTotalMatched] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [ssePaused, setSsePaused] = useState<boolean>(false);
+  const [sseStatus, setSseStatus] = useState<SseConnectionStatus>('idle');
   const ssePausedRef = useRef<boolean>(false);
 
   const requestIdRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const seenKeysRef = useRef<Set<string>>(new Set());
+  const streamCursorRef = useRef<string | null>(null);
+  const pendingPageSyncRef = useRef<boolean>(false);
+  const pageSyncTimerRef = useRef<number | null>(null);
+  const pageSyncAbortRef = useRef<AbortController | null>(null);
+  const pageSyncPromiseRef = useRef<Promise<{ ok: boolean; nextCursor: string | null }> | null>(null);
+  const isSyncingPage1Ref = useRef<boolean>(false);
+  const sseBufferDuringSyncRef = useRef<AlertEvent[]>([]);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
 
   const lockTimeWindow = useCallback((criteria: FilterCriteria, mode: DataSourceMode): FilterCriteria => {
     if (mode !== 'api') {
@@ -125,10 +156,116 @@ export function useAlertEvents(
     lockTimeWindow(DEFAULT_FILTER_CRITERIA, initialMode)
   );
 
+  const syncPage1Snapshot = useCallback(async (): Promise<{
+    ok: boolean;
+    nextCursor: string | null;
+  }> => {
+    pageSyncAbortRef.current?.abort();
+    const syncController = new AbortController();
+    pageSyncAbortRef.current = syncController;
+
+    const baseCriteria = appliedCriteria;
+    const syncedCriteria: FilterCriteria = baseCriteria.endTime?.trim()
+      ? lockedCriteriaRef.current
+      : {
+          ...lockedCriteriaRef.current,
+          endTime: new Date().toISOString(),
+        };
+
+    const run = (async (): Promise<{ ok: boolean; nextCursor: string | null }> => {
+      try {
+        for (let pass = 0; pass < 3; pass++) {
+          const passCriteria: FilterCriteria = baseCriteria.endTime?.trim()
+            ? syncedCriteria
+            : {
+                ...syncedCriteria,
+                endTime: new Date().toISOString(),
+              };
+
+          isSyncingPage1Ref.current = true;
+          sseBufferDuringSyncRef.current = [];
+
+          const result = await alertService.queryEvents({
+            criteria: passCriteria,
+            limit: pageSize,
+            cursor: null,
+            signal: syncController.signal,
+            forceMock: false,
+          });
+          if (syncController.signal.aborted) {
+            return { ok: false, nextCursor: null };
+          }
+
+          const buffered = sseBufferDuringSyncRef.current;
+          const mergedMap = new Map<string, AlertEvent>();
+          for (const item of result.items) {
+            mergedMap.set(`${item.id}::${item.received_at}`, item);
+          }
+          let hasNewerBuffered = false;
+          for (const item of buffered) {
+            const key = `${item.id}::${item.received_at}`;
+            if (!mergedMap.has(key)) {
+              mergedMap.set(key, item);
+              hasNewerBuffered = true;
+            }
+          }
+          const mergedItems = Array.from(mergedMap.values())
+            .sort(compareEventsByN4267)
+            .slice(0, pageSize);
+
+          const finalItems =
+            hasNewerBuffered && pass === 2 ? result.items : mergedItems;
+
+          lockedCriteriaRef.current = passCriteria;
+          pendingPageSyncRef.current = hasNewerBuffered && pass < 2;
+          seenKeysRef.current = new Set(finalItems.map((e) => `${e.id}::${e.received_at}`));
+          setEvents(finalItems);
+          setNextCursor(result.nextCursor);
+          setHasNextPage(result.hasMore);
+          setTotalMatched(
+            result.totalMatched !== null
+              ? result.totalMatched + (hasNewerBuffered && pass < 2 ? buffered.length : 0)
+              : null
+          );
+          if (result.streamCursor) {
+            streamCursorRef.current = result.streamCursor;
+          }
+
+          if (!hasNewerBuffered || pass === 2) {
+            return { ok: true, nextCursor: result.nextCursor };
+          }
+        }
+        return { ok: false, nextCursor: null };
+      } catch {
+        return { ok: false, nextCursor: null };
+      } finally {
+        if (pageSyncAbortRef.current === syncController) {
+          isSyncingPage1Ref.current = false;
+          sseBufferDuringSyncRef.current = [];
+          pageSyncPromiseRef.current = null;
+        }
+      }
+    })();
+
+    pageSyncPromiseRef.current = run;
+    return run;
+  }, [appliedCriteria, pageSize]);
+
   useEffect(() => {
     abortControllerRef.current?.abort();
+    pageSyncAbortRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
+
+    if (pageSyncTimerRef.current !== null) {
+      window.clearTimeout(pageSyncTimerRef.current);
+      pageSyncTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    pendingPageSyncRef.current = false;
 
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
@@ -136,6 +273,33 @@ export function useAlertEvents(
     }
 
     const currentId = ++requestIdRef.current;
+
+    const scheduleReconnect = () => {
+      if (
+        controller.signal.aborted ||
+        currentId !== requestIdRef.current ||
+        ssePausedRef.current ||
+        sourceMode !== 'api' ||
+        currentCursor !== null ||
+        Boolean(appliedCriteria.endTime?.trim())
+      ) {
+        return;
+      }
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      const attempt = reconnectAttemptRef.current;
+      const delay = Math.min(15000, 2000 * Math.pow(2, attempt));
+      reconnectAttemptRef.current = Math.min(attempt + 1, 4);
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (controller.signal.aborted || currentId !== requestIdRef.current || ssePausedRef.current) {
+          return;
+        }
+        setSseStatus('reconnecting');
+        setReloadNonce((n) => n + 1);
+      }, delay);
+    };
 
     const openLiveStream = (streamCursor: string | null | undefined) => {
       if (
@@ -150,20 +314,43 @@ export function useAlertEvents(
         return;
       }
 
+      const effectiveCursor = streamCursor ?? streamCursorRef.current;
+      setSseStatus(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
+
       const streamCriteria: FilterCriteria = {
         ...lockedCriteriaRef.current,
         endTime: '',
       };
-      const streamUrl = buildEventStreamUrl(streamCriteria, streamCursor);
+      const streamUrl = buildEventStreamUrl(streamCriteria, effectiveCursor);
       const es = new EventSource(streamUrl);
       eventSourceRef.current = es;
+
+      es.addEventListener('ready', (msg) => {
+        if (controller.signal.aborted || currentId !== requestIdRef.current) {
+          return;
+        }
+        reconnectAttemptRef.current = 0;
+        setSseStatus('connected');
+        try {
+          const payload = JSON.parse((msg as MessageEvent).data) as { cursor?: string };
+          if (payload.cursor) streamCursorRef.current = payload.cursor;
+        } catch {
+          // Bỏ qua frame ready không phải JSON
+        }
+      });
 
       es.addEventListener('events', (msg) => {
         if (controller.signal.aborted || currentId !== requestIdRef.current) {
           return;
         }
+        reconnectAttemptRef.current = 0;
+        setSseStatus('connected');
+        const messageEvent = msg as MessageEvent;
+        if (messageEvent.lastEventId) {
+          streamCursorRef.current = messageEvent.lastEventId;
+        }
         try {
-          const payload = JSON.parse((msg as MessageEvent).data) as { items?: EventView[] };
+          const payload = JSON.parse(messageEvent.data) as { items?: EventView[] };
           const incoming = (payload.items ?? []).map(mapEventViewToAlertEvent);
           if (incoming.length === 0) return;
 
@@ -177,10 +364,25 @@ export function useAlertEvents(
           }
           if (fresh.length === 0) return;
 
-          // Đảo ngược thứ tự để event mới nhất nằm trên đầu Trang 1
-          const newestFirst = [...fresh].reverse();
-          setEvents((prev) => [...newestFirst, ...prev].slice(0, pageSize));
+          if (isSyncingPage1Ref.current) {
+            sseBufferDuringSyncRef.current.push(...fresh);
+          }
+
+          // Sắp xếp lại đúng thứ tự chuẩn REST N42-67 (effective_ts DESC, received_at DESC, id DESC)
+          setEvents((prev) => [...fresh, ...prev].sort(compareEventsByN4267).slice(0, pageSize));
           setTotalMatched((prev) => (prev !== null ? prev + fresh.length : prev));
+
+          // Đồng bộ lại cursor và ranh giới phân trang với REST N42-67 (tránh mất bản ghi khi sang Trang 2)
+          pendingPageSyncRef.current = true;
+          if (pageSyncTimerRef.current !== null) {
+            window.clearTimeout(pageSyncTimerRef.current);
+          }
+          pageSyncTimerRef.current = window.setTimeout(() => {
+            pageSyncTimerRef.current = null;
+            if (!controller.signal.aborted && currentId === requestIdRef.current) {
+              void syncPage1Snapshot();
+            }
+          }, 350);
         } catch {
           // Bỏ qua frame JSON lỗi định dạng để không làm gián đoạn luồng SSE
         }
@@ -194,13 +396,27 @@ export function useAlertEvents(
         if (eventSourceRef.current === es) {
           eventSourceRef.current = null;
         }
+        streamCursorRef.current = null;
+        setSseStatus('reconnecting');
         // Cursor hết hạn hoặc frame quá kích thước: tải lại snapshot Trang 1 từ REST
         setReloadNonce((n) => n + 1);
       });
 
       es.onerror = () => {
-        if (es.readyState === EventSource.CLOSED && eventSourceRef.current === es) {
-          eventSourceRef.current = null;
+        if (controller.signal.aborted || currentId !== requestIdRef.current || ssePausedRef.current) {
+          return;
+        }
+        if (es.readyState === EventSource.CONNECTING) {
+          setSseStatus('reconnecting');
+          return;
+        }
+        if (es.readyState === EventSource.CLOSED) {
+          es.close();
+          if (eventSourceRef.current === es) {
+            eventSourceRef.current = null;
+          }
+          setSseStatus('disconnected');
+          scheduleReconnect();
         }
       };
     };
@@ -244,6 +460,9 @@ export function useAlertEvents(
         setLoading(false);
 
         if (result.source === 'api') {
+          if (result.streamCursor) {
+            streamCursorRef.current = result.streamCursor;
+          }
           openLiveStream(result.streamCursor);
         }
       } catch (err: unknown) {
@@ -272,16 +491,27 @@ export function useAlertEvents(
 
     return () => {
       controller.abort();
+      pageSyncAbortRef.current?.abort();
+      if (pageSyncTimerRef.current !== null) {
+        window.clearTimeout(pageSyncTimerRef.current);
+        pageSyncTimerRef.current = null;
+      }
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
       }
     };
-  }, [appliedCriteria, currentCursor, pageSize, sourceMode, reloadNonce]);
+  }, [appliedCriteria, currentCursor, pageSize, sourceMode, reloadNonce, syncPage1Snapshot]);
 
   const applyFilters = useCallback(() => {
     setLoading(true);
     setError(null);
+    streamCursorRef.current = null;
+    reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(filterCriteria, sourceMode);
     setAppliedCriteria(filterCriteria);
     setCurrentCursor(null);
@@ -292,6 +522,8 @@ export function useAlertEvents(
   const resetFilters = useCallback(() => {
     setLoading(true);
     setError(null);
+    streamCursorRef.current = null;
+    reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(DEFAULT_FILTER_CRITERIA, sourceMode);
     setFilterCriteria(DEFAULT_FILTER_CRITERIA);
     setAppliedCriteria(DEFAULT_FILTER_CRITERIA);
@@ -304,6 +536,8 @@ export function useAlertEvents(
     if (loading) return;
     setLoading(true);
     setError(null);
+    streamCursorRef.current = null;
+    reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, sourceMode);
     setPageSizeState(size);
     setCurrentCursor(null);
@@ -313,11 +547,34 @@ export function useAlertEvents(
 
   const goToNextPage = useCallback(() => {
     if (loading || !hasNextPage || !nextCursor) return;
+    if (currentCursor === null && (pendingPageSyncRef.current || pageSyncPromiseRef.current !== null)) {
+      if (pageSyncTimerRef.current !== null) {
+        window.clearTimeout(pageSyncTimerRef.current);
+        pageSyncTimerRef.current = null;
+      }
+      setLoading(true);
+      setError(null);
+      const activeSync = pageSyncPromiseRef.current ?? syncPage1Snapshot();
+      void activeSync.then((syncResult) => {
+        if (!syncResult.ok) {
+          setError('Không thể đồng bộ con trỏ phân trang mới nhất từ API. Vui lòng thử lại.');
+          setLoading(false);
+          return;
+        }
+        if (!syncResult.nextCursor) {
+          setLoading(false);
+          return;
+        }
+        setCursorStack((prev) => [...prev, null]);
+        setCurrentCursor(syncResult.nextCursor);
+      });
+      return;
+    }
     setLoading(true);
     setError(null);
     setCursorStack((prev) => [...prev, currentCursor]);
     setCurrentCursor(nextCursor);
-  }, [currentCursor, hasNextPage, loading, nextCursor]);
+  }, [currentCursor, hasNextPage, loading, nextCursor, syncPage1Snapshot]);
 
   const goToPrevPage = useCallback(() => {
     if (loading || cursorStack.length === 0) return;
@@ -331,6 +588,8 @@ export function useAlertEvents(
   const setSourceMode = useCallback((mode: DataSourceMode) => {
     setLoading(true);
     setError(null);
+    streamCursorRef.current = null;
+    reconnectAttemptRef.current = 0;
 
     let nextApplied = appliedCriteria;
     if (mode === 'api') {
@@ -361,15 +620,31 @@ export function useAlertEvents(
     setSsePaused((prev) => {
       const next = !prev;
       ssePausedRef.current = next;
-      if (next && eventSourceRef.current) {
-        eventSourceRef.current.close();
-        eventSourceRef.current = null;
-      } else if (!next) {
+      if (next) {
+        if (reconnectTimerRef.current !== null) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        if (eventSourceRef.current) {
+          eventSourceRef.current.close();
+          eventSourceRef.current = null;
+        }
+        setSseStatus('paused');
+      } else {
+        reconnectAttemptRef.current = 0;
+        setSseStatus('connecting');
         setReloadNonce((n) => n + 1);
       }
       return next;
     });
   }, []);
+
+  const effectiveSseStatus: SseConnectionStatus =
+    sourceMode !== 'api' || currentCursor !== null || Boolean(appliedCriteria.endTime?.trim())
+      ? 'idle'
+      : ssePaused
+        ? 'paused'
+        : sseStatus;
 
   return [
     {
@@ -386,6 +661,7 @@ export function useAlertEvents(
       hasPrevPage: cursorStack.length > 0,
       totalMatched,
       ssePaused,
+      sseStatus: effectiveSseStatus,
     },
     {
       setFilterCriteria,

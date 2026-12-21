@@ -150,10 +150,19 @@ export const correlationAlertService = {
     return response.data;
   },
 
-  buildAlertStreamUrl(after?: string | null): string {
+  buildAlertStreamUrl(
+    after?: string | null,
+    filters?: Omit<AlertQueryParams, 'limit' | 'cursor'>
+  ): string {
     const baseUrl = (apiClient.defaults.baseURL || '/api').replace(/\/$/, '');
     const params = new URLSearchParams();
     if (after) params.set('after', after);
+    if (filters?.from) params.set('from', filters.from);
+    if (filters?.to) params.set('to', filters.to);
+    if (filters?.hostname) params.set('hostname', filters.hostname);
+    if (filters?.rule_key) params.set('rule_key', filters.rule_key);
+    if (filters?.signal_status) params.set('signal_status', filters.signal_status);
+    if (filters?.workflow_status) params.set('workflow_status', filters.workflow_status);
     const qs = params.toString();
     return `${baseUrl}/v1/alerts/stream${qs ? `?${qs}` : ''}`;
   },

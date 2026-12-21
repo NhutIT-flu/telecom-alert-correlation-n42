@@ -6,14 +6,30 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Search,
   Server,
 } from 'lucide-react';
-import type { AlertSignalStatus, CorrelationAlert } from '../types/correlation';
+import type {
+  AlertSignalStatus,
+  AlertWorkflowStatus,
+  CorrelationAlert,
+} from '../types/correlation';
+import type { AlertQueryParams } from '../services/correlationAlertService';
 import { correlationAlertService, exportAlertsToCsv } from '../services';
 import { AlertCorrelationDetail } from '../components/incident/AlertCorrelationDetail';
 
 type SignalFilter = 'all' | AlertSignalStatus;
+type WorkflowFilter = 'all' | AlertWorkflowStatus;
+type SseStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'paused';
+
+interface RemovedAlertEntry {
+  id: string;
+  state_version: number;
+}
+
+interface AlertVersionState {
+  version: number;
+  removed: boolean;
+}
 
 const SIGNAL_BADGE: Record<string, string> = {
   active: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
@@ -60,46 +76,128 @@ export const CorrelationAlertsPage: React.FC = () => {
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [exportingCsv, setExportingCsv] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('all');
-  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [workflowFilter, setWorkflowFilter] = useState<WorkflowFilter>('all');
+  const [hostnameInput, setHostnameInput] = useState<string>('');
+  const [ruleKeyInput, setRuleKeyInput] = useState<string>('');
+  const [appliedHostname, setAppliedHostname] = useState<string>('');
+  const [appliedRuleKey, setAppliedRuleKey] = useState<string>('');
   const [ssePaused, setSsePaused] = useState<boolean>(false);
+  const [sseStatus, setSseStatus] = useState<SseStatus>('connecting');
   const [selectedAlert, setSelectedAlert] = useState<CorrelationAlert | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const streamCursorRef = useRef<string | null>(null);
   const loadSeqRef = useRef<number>(0);
   const activeLoadAbortRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const cursorSyncAbortRef = useRef<AbortController | null>(null);
+  const cursorSyncTimerRef = useRef<number | null>(null);
+  const cursorSyncPromiseRef = useRef<Promise<{
+    ok: boolean;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> | null>(null);
+  const pendingCursorSyncRef = useRef<boolean>(false);
+  const hasMoreRef = useRef<boolean>(false);
+  const loadedPageCountRef = useRef<number>(1);
   const isFetchingAlertsRef = useRef<boolean>(false);
+  const isCursorSyncingRef = useRef<boolean>(false);
+  const sseUpsertsDuringCursorSyncRef = useRef<Map<string, CorrelationAlert>>(new Map());
+  const sseRemovedDuringCursorSyncRef = useRef<Map<string, number>>(new Map());
   const sseUpsertsDuringFetchRef = useRef<Map<string, CorrelationAlert>>(new Map());
-  const sseRemovedDuringFetchRef = useRef<Set<string>>(new Set());
+  const sseRemovedDuringFetchRef = useRef<Map<string, number>>(new Map());
+  const alertVersionStateRef = useRef<Map<string, AlertVersionState>>(new Map());
+
+  const apiFilters = useMemo<Omit<AlertQueryParams, 'limit' | 'cursor'>>(() => {
+    const filters: Omit<AlertQueryParams, 'limit' | 'cursor'> = {};
+    if (signalFilter !== 'all') filters.signal_status = signalFilter;
+    if (workflowFilter !== 'all') filters.workflow_status = workflowFilter;
+    if (appliedHostname.trim()) filters.hostname = appliedHostname.trim();
+    if (appliedRuleKey.trim()) filters.rule_key = appliedRuleKey.trim();
+    return filters;
+  }, [appliedHostname, appliedRuleKey, signalFilter, workflowFilter]);
 
   const applyAlertStreamDelta = useCallback(
-    (incoming: CorrelationAlert[], removedIds: string[] = []) => {
-      if (!incoming.length && !removedIds.length) return;
-      const removedSet = new Set(removedIds.filter(Boolean));
-      const incomingById = new Map<string, CorrelationAlert>();
-      for (const item of incoming) {
-        if (!removedSet.has(item.id)) {
-          incomingById.set(item.id, item);
+    (incoming: CorrelationAlert[], removedEntries: RemovedAlertEntry[] = []) => {
+      if (!incoming.length && !removedEntries.length) return;
+
+      const effectiveRemovedIds = new Set<string>();
+      for (const entry of removedEntries) {
+        if (!entry.id || typeof entry.state_version !== 'number') continue;
+        const prevState = alertVersionStateRef.current.get(entry.id);
+        if (prevState !== undefined && entry.state_version < prevState.version) {
+          // Bỏ qua tín hiệu removed cũ hơn phiên bản đã biết
+          continue;
+        }
+        const nextVersion = Math.max(entry.state_version, prevState?.version ?? 0);
+        alertVersionStateRef.current.set(entry.id, {
+          version: nextVersion,
+          removed: true,
+        });
+        effectiveRemovedIds.add(entry.id);
+
+        if (isFetchingAlertsRef.current) {
+          const prevRemovedVer = sseRemovedDuringFetchRef.current.get(entry.id);
+          if (prevRemovedVer === undefined || entry.state_version >= prevRemovedVer) {
+            sseRemovedDuringFetchRef.current.set(entry.id, entry.state_version);
+          }
+          sseUpsertsDuringFetchRef.current.delete(entry.id);
+        }
+        if (isCursorSyncingRef.current) {
+          const prevSyncRemovedVer = sseRemovedDuringCursorSyncRef.current.get(entry.id);
+          if (prevSyncRemovedVer === undefined || entry.state_version >= prevSyncRemovedVer) {
+            sseRemovedDuringCursorSyncRef.current.set(entry.id, entry.state_version);
+          }
+          sseUpsertsDuringCursorSyncRef.current.delete(entry.id);
         }
       }
 
-      if (isFetchingAlertsRef.current) {
-        for (const id of removedSet) {
-          sseRemovedDuringFetchRef.current.add(id);
-          sseUpsertsDuringFetchRef.current.delete(id);
+      const incomingById = new Map<string, CorrelationAlert>();
+      for (const item of incoming) {
+        if (effectiveRemovedIds.has(item.id)) continue;
+        const prevState = alertVersionStateRef.current.get(item.id);
+        if (prevState) {
+          if (item.state_version < prevState.version) {
+            // Bỏ qua bản tin cũ hơn phiên bản hiện tại
+            continue;
+          }
+          if (prevState.removed && item.state_version <= prevState.version) {
+            // Tránh làm cảnh báo đã loại bỏ xuất hiện trở lại
+            continue;
+          }
         }
-        for (const [id, item] of incomingById.entries()) {
-          sseRemovedDuringFetchRef.current.delete(id);
-          sseUpsertsDuringFetchRef.current.set(id, item);
+        alertVersionStateRef.current.set(item.id, {
+          version: item.state_version,
+          removed: false,
+        });
+        incomingById.set(item.id, item);
+
+        if (isFetchingAlertsRef.current) {
+          sseRemovedDuringFetchRef.current.delete(item.id);
+          const queued = sseUpsertsDuringFetchRef.current.get(item.id);
+          if (!queued || item.state_version >= queued.state_version) {
+            sseUpsertsDuringFetchRef.current.set(item.id, item);
+          }
+        }
+        if (isCursorSyncingRef.current) {
+          sseRemovedDuringCursorSyncRef.current.delete(item.id);
+          const syncQueued = sseUpsertsDuringCursorSyncRef.current.get(item.id);
+          if (!syncQueued || item.state_version >= syncQueued.state_version) {
+            sseUpsertsDuringCursorSyncRef.current.set(item.id, item);
+          }
         }
       }
+
+      if (!effectiveRemovedIds.size && !incomingById.size) return;
 
       setAlerts((prev) => {
         const map = new Map(prev.map((item) => [item.id, item]));
-        for (const id of removedSet) {
+        for (const id of effectiveRemovedIds) {
           map.delete(id);
         }
         for (const [id, item] of incomingById.entries()) {
@@ -115,84 +213,262 @@ export const CorrelationAlertsPage: React.FC = () => {
 
       setSelectedAlert((prev) => {
         if (!prev) return prev;
-        if (removedSet.has(prev.id)) return null;
-        const incoming = incomingById.get(prev.id);
-        return incoming && incoming.state_version >= prev.state_version ? incoming : prev;
+        if (effectiveRemovedIds.has(prev.id)) return null;
+        const nextItem = incomingById.get(prev.id);
+        return nextItem && nextItem.state_version >= prev.state_version ? nextItem : prev;
       });
     },
     []
   );
 
-  const loadAlerts = useCallback(async (signal?: AbortSignal) => {
-    activeLoadAbortRef.current?.abort();
-    const controller = new AbortController();
-    activeLoadAbortRef.current = controller;
-    if (signal) {
-      if (signal.aborted) {
-        controller.abort();
-      } else {
-        signal.addEventListener('abort', () => controller.abort(), { once: true });
+  const loadAlerts = useCallback(
+    async (
+      signal?: AbortSignal,
+      options: { resetVersionState?: boolean } = {}
+    ): Promise<boolean> => {
+      activeLoadAbortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
+      loadMoreAbortRef.current = null;
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+      cursorSyncAbortRef.current?.abort();
+      cursorSyncAbortRef.current = null;
+      if (cursorSyncTimerRef.current !== null) {
+        window.clearTimeout(cursorSyncTimerRef.current);
+        cursorSyncTimerRef.current = null;
       }
-    }
+      pendingCursorSyncRef.current = false;
+      setLoadingMore(false);
+      const controller = new AbortController();
+      activeLoadAbortRef.current = controller;
+      if (signal) {
+        if (signal.aborted) {
+          controller.abort();
+        } else {
+          signal.addEventListener('abort', () => controller.abort(), { once: true });
+        }
+      }
 
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setError(null);
-    isFetchingAlertsRef.current = true;
-    sseUpsertsDuringFetchRef.current.clear();
-    sseRemovedDuringFetchRef.current.clear();
-    try {
-      const res = await correlationAlertService.listAlerts({ limit: 50 }, controller.signal);
-      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
-      const fetched = res.items ?? [];
-      const upsertsSnapshot = new Map(sseUpsertsDuringFetchRef.current);
-      const removedSnapshot = new Set(sseRemovedDuringFetchRef.current);
-      const map = new Map<string, CorrelationAlert>();
-      for (const item of fetched) {
-        if (!removedSnapshot.has(item.id)) {
+      if (options.resetVersionState) {
+        alertVersionStateRef.current.clear();
+      }
+
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      setError(null);
+      isFetchingAlertsRef.current = true;
+      sseUpsertsDuringFetchRef.current.clear();
+      sseRemovedDuringFetchRef.current.clear();
+      try {
+        const res = await correlationAlertService.listAlerts(
+          { ...apiFilters, limit: 50 },
+          controller.signal
+        );
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return false;
+        const fetched = res.items ?? [];
+        const upsertsSnapshot = new Map(sseUpsertsDuringFetchRef.current);
+        const removedSnapshot = new Map(sseRemovedDuringFetchRef.current);
+        const map = new Map<string, CorrelationAlert>();
+
+        for (const item of fetched) {
+          const removedVer = removedSnapshot.get(item.id);
+          if (removedSnapshot.has(item.id)) {
+            if (removedVer === undefined || item.state_version <= removedVer) {
+              continue;
+            }
+          }
+          const knownState = alertVersionStateRef.current.get(item.id);
+          if (knownState) {
+            if (item.state_version < knownState.version) continue;
+            if (knownState.removed && item.state_version <= knownState.version) continue;
+          }
+          alertVersionStateRef.current.set(item.id, {
+            version: item.state_version,
+            removed: false,
+          });
           map.set(item.id, item);
         }
-      }
-      for (const [id, sseItem] of upsertsSnapshot.entries()) {
-        const existing = map.get(id);
-        if (!existing || sseItem.state_version >= existing.state_version) {
-          map.set(id, sseItem);
+
+        for (const [id, sseItem] of upsertsSnapshot.entries()) {
+          const knownState = alertVersionStateRef.current.get(id);
+          if (knownState?.removed && sseItem.state_version <= knownState.version) {
+            continue;
+          }
+          const existing = map.get(id);
+          if (!existing || sseItem.state_version >= existing.state_version) {
+            alertVersionStateRef.current.set(id, {
+              version: sseItem.state_version,
+              removed: false,
+            });
+            map.set(id, sseItem);
+          }
+        }
+
+        const merged = Array.from(map.values()).sort(
+          (a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+        );
+        setAlerts(merged);
+        setSelectedAlert((prev) => {
+          if (!prev) return prev;
+          const knownState = alertVersionStateRef.current.get(prev.id);
+          if (knownState?.removed) return null;
+          const fresh = map.get(prev.id);
+          return fresh && fresh.state_version >= prev.state_version ? fresh : prev;
+        });
+        setNextCursor(res.next_cursor ?? null);
+        setHasMore(Boolean(res.has_more));
+        hasMoreRef.current = Boolean(res.has_more);
+        loadedPageCountRef.current = 1;
+        return true;
+      } catch (err) {
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return false;
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Không thể tải danh sách cảnh báo tương quan từ API.'
+        );
+        return false;
+      } finally {
+        if (seq === loadSeqRef.current) {
+          isFetchingAlertsRef.current = false;
+          sseUpsertsDuringFetchRef.current.clear();
+          sseRemovedDuringFetchRef.current.clear();
+          if (!controller.signal.aborted) setLoading(false);
         }
       }
-      const merged = Array.from(map.values()).sort(
-        (a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
-      );
-      setAlerts(merged);
-      setSelectedAlert((prev) => {
-        if (!prev) return prev;
-        if (removedSnapshot.has(prev.id)) return null;
-        const fresh = map.get(prev.id);
-        return fresh && fresh.state_version >= prev.state_version ? fresh : prev;
-      });
-      setNextCursor(res.next_cursor ?? null);
-      setHasMore(Boolean(res.has_more));
-    } catch (err) {
-      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể tải danh sách cảnh báo tương quan từ API.'
-      );
-    } finally {
-      if (seq === loadSeqRef.current) {
-        isFetchingAlertsRef.current = false;
-        sseUpsertsDuringFetchRef.current.clear();
-        sseRemovedDuringFetchRef.current.clear();
-        if (!controller.signal.aborted) setLoading(false);
+    },
+    [apiFilters]
+  );
+
+  const syncAlertsCursorFromRest = useCallback(async (): Promise<{
+    ok: boolean;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> => {
+    cursorSyncAbortRef.current?.abort();
+    const syncController = new AbortController();
+    cursorSyncAbortRef.current = syncController;
+    const reqSeq = loadSeqRef.current;
+
+    const run = (async (): Promise<{
+      ok: boolean;
+      nextCursor: string | null;
+      hasMore: boolean;
+    }> => {
+      isCursorSyncingRef.current = true;
+      sseUpsertsDuringCursorSyncRef.current.clear();
+      sseRemovedDuringCursorSyncRef.current.clear();
+      try {
+        const targetCount = Math.max(50, loadedPageCountRef.current * 50);
+        let cursor: string | null = null;
+        let more = true;
+        let collected = 0;
+        const fetchedItems: CorrelationAlert[] = [];
+
+        while (more && collected < targetCount) {
+          const batchLimit = Math.min(100, targetCount - collected);
+          const res = await correlationAlertService.listAlerts(
+            {
+              ...apiFilters,
+              limit: batchLimit,
+              ...(cursor ? { cursor } : {}),
+            },
+            syncController.signal
+          );
+          if (syncController.signal.aborted || reqSeq !== loadSeqRef.current) {
+            return { ok: false, nextCursor: null, hasMore: hasMoreRef.current };
+          }
+          const pageItems = res.items ?? [];
+          fetchedItems.push(...pageItems);
+          collected += pageItems.length;
+          cursor = res.next_cursor ?? null;
+          more = Boolean(res.has_more);
+          if (pageItems.length === 0) break;
+        }
+
+        if (syncController.signal.aborted || reqSeq !== loadSeqRef.current) {
+          return { ok: false, nextCursor: null, hasMore: hasMoreRef.current };
+        }
+
+        const upsertsSnapshot = new Map(sseUpsertsDuringCursorSyncRef.current);
+        const removedSnapshot = new Map(sseRemovedDuringCursorSyncRef.current);
+        const map = new Map<string, CorrelationAlert>();
+
+        for (const item of fetchedItems) {
+          const removedVer = removedSnapshot.get(item.id);
+          if (removedVer !== undefined && item.state_version <= removedVer) {
+            continue;
+          }
+          const knownState = alertVersionStateRef.current.get(item.id);
+          if (knownState) {
+            if (item.state_version < knownState.version) continue;
+            if (knownState.removed && item.state_version <= knownState.version) continue;
+          }
+          alertVersionStateRef.current.set(item.id, {
+            version: item.state_version,
+            removed: false,
+          });
+          map.set(item.id, item);
+        }
+
+        for (const [id, sseItem] of upsertsSnapshot.entries()) {
+          const knownState = alertVersionStateRef.current.get(id);
+          if (knownState?.removed && sseItem.state_version <= knownState.version) {
+            continue;
+          }
+          const existing = map.get(id);
+          if (!existing || sseItem.state_version >= existing.state_version) {
+            alertVersionStateRef.current.set(id, {
+              version: sseItem.state_version,
+              removed: false,
+            });
+            map.set(id, sseItem);
+          }
+        }
+
+        const merged = Array.from(map.values()).sort(
+          (a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+        );
+        setAlerts(merged);
+        setSelectedAlert((prev) => {
+          if (!prev) return prev;
+          const knownState = alertVersionStateRef.current.get(prev.id);
+          if (knownState?.removed) return null;
+          const fresh = map.get(prev.id);
+          return fresh && fresh.state_version >= prev.state_version ? fresh : prev;
+        });
+
+        pendingCursorSyncRef.current = upsertsSnapshot.size > 0 || removedSnapshot.size > 0;
+        setNextCursor(cursor);
+        setHasMore(more);
+        hasMoreRef.current = more;
+        return { ok: true, nextCursor: cursor, hasMore: more };
+      } catch {
+        return { ok: false, nextCursor: null, hasMore: hasMoreRef.current };
+      } finally {
+        if (cursorSyncAbortRef.current === syncController) {
+          isCursorSyncingRef.current = false;
+          sseUpsertsDuringCursorSyncRef.current.clear();
+          sseRemovedDuringCursorSyncRef.current.clear();
+          cursorSyncAbortRef.current = null;
+          cursorSyncPromiseRef.current = null;
+        }
       }
-    }
-  }, []);
+    })();
+
+    cursorSyncPromiseRef.current = run;
+    return run;
+  }, [apiFilters]);
 
   useEffect(() => {
+    streamCursorRef.current = null;
     const controller = new AbortController();
     queueMicrotask(() => {
       if (!controller.signal.aborted) {
-        void loadAlerts(controller.signal);
+        setNextCursor(null);
+        setHasMore(false);
+        hasMoreRef.current = false;
+        void loadAlerts(controller.signal, { resetVersionState: true });
       }
     });
     return () => controller.abort();
@@ -207,65 +483,143 @@ export const CorrelationAlertsPage: React.FC = () => {
 
     let disposed = false;
     let retryTimer: number | undefined;
+    let resyncTimer: number | undefined;
+    let reconnectAttempt = 0;
+    let resyncAttempt = 0;
+    let hadDisconnect = false;
     let current: EventSource | null = null;
 
     const connect = () => {
       if (disposed) return;
       const resumeCursor = streamCursorRef.current;
-      let needsSnapshot = !resumeCursor;
-      const es = new EventSource(correlationAlertService.buildAlertStreamUrl(resumeCursor));
+      let needsResyncOnReady = !resumeCursor || hadDisconnect;
+      let isResyncing = false;
+      setSseStatus(reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
+
+      const es = new EventSource(
+        correlationAlertService.buildAlertStreamUrl(resumeCursor, apiFilters)
+      );
       current = es;
       eventSourceRef.current = es;
 
-      const reconnectFromSnapshot = (delay: number) => {
+      const reconnectFromSnapshot = (delay: number, resetCursor: boolean) => {
         if (disposed || current !== es) return;
+        window.clearTimeout(resyncTimer);
         es.close();
         current = null;
         if (eventSourceRef.current === es) eventSourceRef.current = null;
-        streamCursorRef.current = null;
-        retryTimer = window.setTimeout(connect, delay);
+        if (resetCursor) {
+          streamCursorRef.current = null;
+        }
+        hadDisconnect = true;
+        setSseStatus('disconnected');
+        const effectiveDelay =
+          delay > 0 ? delay : Math.min(15000, 2000 * Math.pow(2, reconnectAttempt));
+        reconnectAttempt = Math.min(reconnectAttempt + 1, 4);
+        retryTimer = window.setTimeout(() => {
+          if (disposed) return;
+          setSseStatus('reconnecting');
+          connect();
+        }, effectiveDelay);
+      };
+
+      const runSnapshotResync = () => {
+        if (disposed || current !== es) return;
+        window.clearTimeout(resyncTimer);
+        isResyncing = true;
+        needsResyncOnReady = false;
+        void loadAlerts().then((synced) => {
+          if (disposed || current !== es) return;
+          isResyncing = false;
+          if (synced) {
+            hadDisconnect = false;
+            resyncAttempt = 0;
+            setSseStatus('connected');
+            return;
+          }
+          needsResyncOnReady = true;
+          setSseStatus('disconnected');
+          const delay = Math.min(15000, 2000 * Math.pow(2, resyncAttempt));
+          resyncAttempt = Math.min(resyncAttempt + 1, 4);
+          resyncTimer = window.setTimeout(() => {
+            if (disposed || current !== es) return;
+            setSseStatus('reconnecting');
+            runSnapshotResync();
+          }, delay);
+        });
       };
 
       es.addEventListener('ready', (msg) => {
         if (disposed || current !== es) return;
+        reconnectAttempt = 0;
         try {
           const payload = JSON.parse((msg as MessageEvent).data) as { cursor?: string };
           if (payload.cursor) streamCursorRef.current = payload.cursor;
-          // Fetch after the stream starts so changes during the snapshot are merged.
-          if (needsSnapshot) {
-            needsSnapshot = false;
-            void loadAlerts();
-          }
         } catch {
           // Ignore malformed frames.
+        }
+
+        if (needsResyncOnReady) {
+          runSnapshotResync();
+        } else if (!isResyncing) {
+          setSseStatus('connected');
         }
       });
 
       const handleIncoming = (msg: MessageEvent) => {
         if (disposed || current !== es) return;
+        reconnectAttempt = 0;
+        if (!isResyncing && !needsResyncOnReady) {
+          setSseStatus('connected');
+        }
         try {
           const payload = JSON.parse(msg.data) as {
             items?: CorrelationAlert[];
             alert?: CorrelationAlert;
-            removed?: Array<string | { id?: string; alert_id?: string }>;
+            removed?: Array<string | { id?: string; alert_id?: string; state_version?: number }>;
           };
           const list = payload.items ?? (payload.alert ? [payload.alert] : []);
-          const removedIds = (payload.removed ?? [])
-            .map((entry) =>
-              typeof entry === 'string' ? entry : (entry?.id ?? entry?.alert_id ?? '')
-            )
-            .filter(Boolean);
-          applyAlertStreamDelta(list, removedIds);
+          const removedEntries: RemovedAlertEntry[] = (payload.removed ?? [])
+            .map((entry): RemovedAlertEntry | null => {
+              if (!entry || typeof entry !== 'object') return null;
+              const id = entry.id ?? entry.alert_id ?? '';
+              if (!id || typeof entry.state_version !== 'number') return null;
+              return { id, state_version: entry.state_version };
+            })
+            .filter((entry): entry is RemovedAlertEntry => entry !== null);
+          applyAlertStreamDelta(list, removedEntries);
           if (msg.lastEventId) streamCursorRef.current = msg.lastEventId;
+
+          if ((list.length > 0 || removedEntries.length > 0) && hasMoreRef.current) {
+            pendingCursorSyncRef.current = true;
+            if (cursorSyncTimerRef.current !== null) {
+              window.clearTimeout(cursorSyncTimerRef.current);
+            }
+            cursorSyncTimerRef.current = window.setTimeout(() => {
+              cursorSyncTimerRef.current = null;
+              if (!disposed && current === es) {
+                void syncAlertsCursorFromRest();
+              }
+            }, 400);
+          }
         } catch {
-          reconnectFromSnapshot(0);
+          reconnectFromSnapshot(200, true);
         }
       };
 
       es.addEventListener('alerts', handleIncoming);
       es.addEventListener('alert', handleIncoming);
-      es.addEventListener('reset', () => reconnectFromSnapshot(0));
-      es.onerror = () => reconnectFromSnapshot(5000);
+      es.addEventListener('reset', () => reconnectFromSnapshot(200, true));
+      es.onerror = () => {
+        if (disposed || current !== es) return;
+        hadDisconnect = true;
+        needsResyncOnReady = true;
+        if (es.readyState === EventSource.CONNECTING) {
+          setSseStatus('reconnecting');
+          return;
+        }
+        reconnectFromSnapshot(0, !streamCursorRef.current);
+      };
     };
 
     connect();
@@ -273,45 +627,153 @@ export const CorrelationAlertsPage: React.FC = () => {
     return () => {
       disposed = true;
       window.clearTimeout(retryTimer);
+      window.clearTimeout(resyncTimer);
+      if (cursorSyncTimerRef.current !== null) {
+        window.clearTimeout(cursorSyncTimerRef.current);
+        cursorSyncTimerRef.current = null;
+      }
+      cursorSyncAbortRef.current?.abort();
       current?.close();
       if (eventSourceRef.current === current) {
         eventSourceRef.current = null;
       }
     };
-  }, [applyAlertStreamDelta, loadAlerts, ssePaused]);
+  }, [apiFilters, applyAlertStreamDelta, loadAlerts, ssePaused, syncAlertsCursorFromRest]);
+
+  const filteredAlerts = useMemo(() => {
+    return alerts.filter((a) => {
+      if (signalFilter !== 'all' && a.signal_status !== signalFilter) return false;
+      if (workflowFilter !== 'all' && a.workflow_status !== workflowFilter) return false;
+      if (appliedHostname && a.hostname !== appliedHostname) return false;
+      if (appliedRuleKey && a.rule_key !== appliedRuleKey) return false;
+      return true;
+    });
+  }, [alerts, appliedHostname, appliedRuleKey, signalFilter, workflowFilter]);
 
   const handleLoadMore = async () => {
     if (!hasMore || !nextCursor || loadingMore) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+    const reqSeq = loadSeqRef.current;
+
     setLoadingMore(true);
     try {
-      const res = await correlationAlertService.listAlerts({
-        limit: 50,
-        cursor: nextCursor,
-      });
+      let targetCursor: string | null = nextCursor;
+      if (pendingCursorSyncRef.current || cursorSyncPromiseRef.current !== null) {
+        if (cursorSyncTimerRef.current !== null) {
+          window.clearTimeout(cursorSyncTimerRef.current);
+          cursorSyncTimerRef.current = null;
+        }
+        const syncResult = await (cursorSyncPromiseRef.current ?? syncAlertsCursorFromRest());
+        if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+        if (!syncResult.ok) {
+          setError('Không thể đồng bộ con trỏ phân trang mới nhất từ API. Vui lòng thử lại.');
+          return;
+        }
+        if (!syncResult.hasMore || !syncResult.nextCursor) {
+          return;
+        }
+        targetCursor = syncResult.nextCursor;
+      }
+
+      const res = await correlationAlertService.listAlerts(
+        {
+          ...apiFilters,
+          limit: 50,
+          cursor: targetCursor,
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
       applyAlertStreamDelta(res.items ?? []);
       setNextCursor(res.next_cursor ?? null);
       setHasMore(Boolean(res.has_more));
+      hasMoreRef.current = Boolean(res.has_more);
+      loadedPageCountRef.current += 1;
     } catch (err) {
+      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Không tải thêm được cảnh báo.');
     } finally {
-      setLoadingMore(false);
+      if (loadMoreAbortRef.current === controller) {
+        loadMoreAbortRef.current = null;
+        if (!controller.signal.aborted) {
+          setLoadingMore(false);
+        }
+      }
     }
   };
 
-  const filteredAlerts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return alerts.filter((a) => {
-      if (signalFilter !== 'all' && a.signal_status !== signalFilter) return false;
-      if (!q) return true;
-      const groupStr = a.group_values ? JSON.stringify(a.group_values).toLowerCase() : '';
-      return (
-        a.hostname.toLowerCase().includes(q) ||
-        a.rule_key.toLowerCase().includes(q) ||
-        (a.incident_name || '').toLowerCase().includes(q) ||
-        groupStr.includes(q)
+  const handleExportCsv = async () => {
+    if (exportingCsv || filteredAlerts.length === 0) return;
+    if (!hasMore) {
+      exportAlertsToCsv(filteredAlerts);
+      return;
+    }
+
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    const reqSeq = loadSeqRef.current;
+
+    setExportingCsv(true);
+    try {
+      const allMap = new Map<string, CorrelationAlert>(
+        filteredAlerts.map((item) => [item.id, item])
       );
-    });
-  }, [alerts, searchTerm, signalFilter]);
+      let cursor: string | null = nextCursor;
+      let more: boolean = hasMore;
+
+      while (more && cursor) {
+        const res = await correlationAlertService.listAlerts(
+          {
+            ...apiFilters,
+            limit: 100,
+            cursor,
+          },
+          controller.signal
+        );
+        if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+        for (const item of res.items ?? []) {
+          const knownState = alertVersionStateRef.current.get(item.id);
+          if (knownState?.removed && item.state_version <= knownState.version) continue;
+          const existing = allMap.get(item.id);
+          if (!existing || item.state_version >= existing.state_version) {
+            allMap.set(item.id, item);
+          }
+        }
+        cursor = res.next_cursor ?? null;
+        more = Boolean(res.has_more);
+      }
+
+      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+      const sorted = Array.from(allMap.values()).sort(
+        (a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+      );
+      exportAlertsToCsv(sorted);
+    } catch (err) {
+      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+      setError(err instanceof Error ? err.message : 'Không thể xuất đầy đủ CSV từ API.');
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+        setExportingCsv(false);
+      }
+    }
+  };
+
+  const applyTextFilters = useCallback(() => {
+    setAppliedHostname(hostnameInput.trim());
+    setAppliedRuleKey(ruleKeyInput.trim());
+  }, [hostnameInput, ruleKeyInput]);
+
+  const hasAnyFilter =
+    signalFilter !== 'all' ||
+    workflowFilter !== 'all' ||
+    Boolean(appliedHostname) ||
+    Boolean(appliedRuleKey) ||
+    Boolean(hostnameInput.trim()) ||
+    Boolean(ruleKeyInput.trim());
 
   const handleAlertUpdated = useCallback(
     (updated: CorrelationAlert) => {
@@ -320,6 +782,8 @@ export const CorrelationAlertsPage: React.FC = () => {
     },
     [applyAlertStreamDelta]
   );
+
+  const effectiveSseStatus: SseStatus = ssePaused ? 'paused' : sseStatus;
 
   if (selectedAlert) {
     return (
@@ -339,8 +803,29 @@ export const CorrelationAlertsPage: React.FC = () => {
           <h2 className="text-xl font-bold text-white flex items-center space-x-2">
             <Layers className="w-5 h-5 text-cyan-400" />
             <span>Cảnh báo tương quan (Correlation Engine)</span>
-            <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              <Server className="w-3 h-3 mr-1" /> API Lab + SSE
+            <span
+              className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
+                effectiveSseStatus === 'connected'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : effectiveSseStatus === 'connecting'
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                    : effectiveSseStatus === 'reconnecting'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : effectiveSseStatus === 'paused'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+              }`}
+            >
+              <Server className="w-3 h-3 mr-1" />
+              {effectiveSseStatus === 'connected'
+                ? 'API Lab + SSE'
+                : effectiveSseStatus === 'connecting'
+                  ? 'API Lab · Đang kết nối SSE...'
+                  : effectiveSseStatus === 'reconnecting'
+                    ? 'API Lab · Đang kết nối lại SSE...'
+                    : effectiveSseStatus === 'paused'
+                      ? 'API Lab · SSE tạm dừng'
+                      : 'API Lab · Mất kết nối SSE'}
             </span>
           </h2>
           <p className="text-sm text-slate-400">
@@ -375,59 +860,102 @@ export const CorrelationAlertsPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => exportAlertsToCsv(filteredAlerts)}
-            disabled={filteredAlerts.length === 0}
+            onClick={handleExportCsv}
+            disabled={exportingCsv || filteredAlerts.length === 0}
             className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 disabled:opacity-45 text-cyan-300 border border-cyan-500/30 text-xs font-medium transition"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Xuất CSV ({filteredAlerts.length})</span>
+            <span>
+              {exportingCsv
+                ? 'Đang xuất CSV...'
+                : hasMore
+                  ? `Xuất CSV (${filteredAlerts.length}+)`
+                  : `Xuất CSV (${filteredAlerts.length})`}
+            </span>
           </button>
         </div>
       </div>
 
       {/* Filter Bar */}
-      <div className="p-4 rounded-xl bg-[#141619] border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 bg-zinc-900 p-1 rounded-lg border border-white/10 text-xs self-start">
-          {(['all', 'active', 'recovered'] as const).map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setSignalFilter(status)}
-              className={`px-3 py-1.5 rounded-md font-medium transition ${
-                signalFilter === status
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {status === 'all' ? 'Tất cả' : status === 'active' ? 'Active' : 'Recovered'}
-            </button>
-          ))}
-        </div>
+      <div className="p-4 rounded-xl bg-[#141619] border border-white/10 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-zinc-900 p-1 rounded-lg border border-white/10 text-xs">
+              {(['all', 'active', 'recovered'] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setSignalFilter(status)}
+                  className={`px-3 py-1.5 rounded-md font-medium transition ${
+                    signalFilter === status
+                      ? 'bg-cyan-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {status === 'all' ? 'Tất cả' : status === 'active' ? 'Active' : 'Recovered'}
+                </button>
+              ))}
+            </div>
 
-        <div className="flex items-center gap-2 flex-1 md:max-w-md">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Tìm hostname, rule_key, cổng..."
-              className="w-full bg-zinc-900 border border-white/15 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-cyan-500"
-            />
+            <select
+              aria-label="Lọc trạng thái workflow"
+              value={workflowFilter}
+              onChange={(e) => setWorkflowFilter(e.target.value as WorkflowFilter)}
+              className="bg-zinc-900 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="all">Workflow: Tất cả</option>
+              <option value="new">Workflow: New</option>
+              <option value="acknowledged">Workflow: Acknowledged</option>
+              <option value="closed">Workflow: Closed</option>
+            </select>
           </div>
-          {(signalFilter !== 'all' || searchTerm) && (
+
+          <div className="flex flex-wrap items-center gap-2 flex-1 md:justify-end">
+            <input
+              type="text"
+              value={hostnameInput}
+              onChange={(e) => setHostnameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') applyTextFilters();
+              }}
+              placeholder="Hostname (chính xác)..."
+              className="w-40 bg-zinc-900 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            />
+            <input
+              type="text"
+              value={ruleKeyInput}
+              onChange={(e) => setRuleKeyInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') applyTextFilters();
+              }}
+              placeholder="Rule key (chính xác)..."
+              className="w-40 bg-zinc-900 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            />
             <button
               type="button"
-              onClick={() => {
-                setSignalFilter('all');
-                setSearchTerm('');
-              }}
-              className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 text-slate-300 border border-white/10 text-xs"
+              onClick={applyTextFilters}
+              className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-xs font-medium transition"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Xóa lọc</span>
+              Lọc API
             </button>
-          )}
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSignalFilter('all');
+                  setWorkflowFilter('all');
+                  setHostnameInput('');
+                  setRuleKeyInput('');
+                  setAppliedHostname('');
+                  setAppliedRuleKey('');
+                }}
+                className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 text-slate-300 border border-white/10 text-xs"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Xóa lọc</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
