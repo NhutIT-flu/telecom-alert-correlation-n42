@@ -1,0 +1,83 @@
+[
+  {
+    "scenario": "required-cisco-filter",
+    "status": "PASS",
+    "request": {
+      "url": "http://127.0.0.1:18173/api/v1/events?from=2026-11-13T02:06:45.000Z&to=2026-11-13T02:06:46.000Z&limit=5&hostname=127.0.0.1&vendor=CISCO",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "e34a8c01-030e-4574-a977-efe984eae166",
+            "event_timestamp": "2026-11-13T02:06:45.832000Z",
+            "received_at": "2026-12-17T16:37:20.356451Z",
+            "source_ip": "127.0.0.1",
+            "hostname": "127.0.0.1",
+            "facility": null,
+            "severity": null,
+            "vendor_severity": 3,
+            "timestamp_origin": "INFERRED",
+            "interface": "TenGigE0/1/0/4",
+            "state": "UP",
+            "severity_label": "UNKNOWN",
+            "vendor": "cisco",
+            "program": "ifmgr",
+            "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+            "category": "link_status",
+            "message": "Interface TenGigE0/1/0/4, changed state to Up",
+            "parse_status": "parsed"
+          },
+          {
+            "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+            "event_timestamp": "2026-11-13T02:06:45.781000Z",
+            "received_at": "2026-12-17T16:37:20.356451Z",
+            "source_ip": "127.0.0.1",
+            "hostname": "127.0.0.1",
+            "facility": null,
+            "severity": null,
+            "vendor_severity": 3,
+            "timestamp_origin": "INFERRED",
+            "interface": "TenGigE0/1/0/4",
+            "state": "DOWN",
+            "severity_label": "UNKNOWN",
+            "vendor": "cisco",
+            "program": "ifmgr",
+            "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+            "category": "link_status",
+            "message": "Interface TenGigE0/1/0/4, changed state to Down",
+            "parse_status": "parsed"
+          }
+        ],
+        "next_cursor": null,
+        "has_more": false,
+        "total_matched": null
+      }
+    },
+    "expected": [
+      "e34a8c01-030e-4574-a977-efe984eae166",
+      "8a52dc80-99f1-49d4-b218-bcf055bfe49b"
+    ],
+    "actual": [
+      "e34a8c01-030e-4574-a977-efe984eae166",
+      "8a52dc80-99f1-49d4-b218-bcf055bfe49b"
+    ]
+  },
+  {
+    "scenario": "modal-up",
+    "status": "PASS",
+    "filter": "Cisco",
+    "id": "e34a8c01-030e-4574-a977-efe984eae166",
+    "interface": "TenGigE0/1/0/4",
+    "state": "UP",
+    "actual": "N4.2 — NOC VNPT NET × UTH\nBaseline 03/11/2026\n\nHệ thống Thu thập & Phân tích Cảnh báo Viễn thông\n\nSáng\nBackend Liveness:\nONLINE (GET /api/health)\nICT (UTC+7):\n10:51:32\nUTC:\n03:51:32\nMục điều hành\nDòng thời gian\nChi tiết thiết bị\nBộ lọc & Tra cứu\nThống kê viễn thông\nGom nhóm tương quan\nXuất báo cáo\nThống kê cảnh báo theo thời gian\n\nCập nhật lúc 10:51\n\n15 phút\n1 giờ\n6 giờ\n24 giờ\nGộp:\n5 phút\n15 phút\n30 phút\nLàm mới\nKhông có cảnh báo nào trong khoảng thời gian đã chọn.\nDòng thời gian cảnh báo mạng viễn thông\nAPI Lab\n\nTra cứu sự kiện chuẩn hóa theo hợp đồng OpenAPI v1.0.0 và phân trang con trỏ\n\nNguồn:\nAPI Lab\nDữ liệu mẫu\nDữ liệu rỗng\nGiả lập lỗi\nTải lại\nTỔNG SỰ KIỆN\n2\nSố bản tin trên trang hiện tại\nSỰ CỐ ĐANG MỞ\n—\nChờ kết nối API tương quan\nTỐC ĐỘ BẢN TIN\n—\nChờ luồng dữ liệu thời gian thực\nTRẠNG THÁI HỆ THỐNG\nHEALTHY\nĐang kết nối Query API\nPHÂN BỐ MỨC ĐỘ TRÊN TRANG:\nCritical (0–2): 0\nMajor / Error (3): 0\nWarning (4): 0\nInfo (5–6): 0\nBộ lọc cảnh báo đa chiều\n\nLọc theo thời gian UTC, thiết bị, hãng và mức độ RFC 5424\n\nKhoảng thời gian (UTC)\nTất cả\n15 phút\n1 giờ\n6 giờ\n24 giờ\n7 ngày\nTừ thời điểm (Start UTC)\nĐến thời điểm (End UTC)\nThiết bị (Hostname)\nNhà sản xuất (Vendor)\nTất cả hãng (All)\nCisco IOS-XE\nHuawei VRP\nLinux OS\nRFC 5424 Generic\nRFC 3164 Legacy\nMức độ nghiêm trọng (RFC 5424 Severity)\nTất cả mức độ\nEmergency\n(0)\nAlert\n(1)\nCritical\n(2)\nError\n(3)\nWarning\n(4)\nNotice\n(5)\nInfo\n(6)\nDebug\n(7)\nĐặt lại bộ lọc\nÁp dụng bộ lọc\nBảng sự kiện tiếp nhận (Event Explorer)\nHỗ trợ phím Tab + Enter/Space\nTrang 1\n|\nHiển thị 2 bản ghi\n\tTHỜI GIAN (ICT / UTC+7)\tMỨC ĐỘ\tTHIẾT BỊ (HOSTNAME)\tVENDOR\tIP NGUỒN (LAB 10.10.X)\tTIẾN TRÌNH\tTHÔNG ĐIỆP CHUẨN HÓA\n\n\t09:06:45\t\nUNKNOWN\n\t127.0.0.1\tcisco\t127.0.0.1\tifmgr\tInterface TenGigE0/1/0/4, changed state to Up\n\n\t09:06:45\t\nUNKNOWN\n\t127.0.0.1\tcisco\t127.0.0.1\tifmgr\tInterface TenGigE0/1/0/4, changed state to Down\nHiển thị 2 bản ghi trên trang 1\nSố bản ghi mỗi trang\n5 dòng / trang\n10 dòng / trang\n25 dòng / trang\n50 dòng / trang\nTrang trước\nTrang 1\nTrang sau\nUNKNOWN\ncisco\n127.0.0.1\nTHÔNG ĐIỆP CHUẨN HÓA\nInterface TenGigE0/1/0/4, changed state to Up\nTHUỘC TÍNH ĐỊNH DANH & MẠNG\nEvent UUID\ne34a8c01-030e-4574-a977-efe984eae166\nIP Nguồn (Lab 10.10.x)\n127.0.0.1\nTiến trình (Program)\nifmgr\nThời gian sự kiện (UTC)\n2026-11-13T02:06:45.832Z\nThời gian tiếp nhận (UTC)\n2026-12-17T16:37:20.356Z\nPhân loại (Category)\nlink_status\nCơ sở ghi (Facility)\n—\nCổng / Trạng thái\nTenGigE0/1/0/4 (UP)\nMã Mnemonic / Nguồn TS\nPKT_INFRA-LINK-3-UPDOWN · INFERRED\nBẢN TIN THÔ GỐC (RAW SYSLOG)\nSao chép\n—\nNhấn Esc hoặc click bên ngoài để đóng\nĐóng"
+  },
+  {
+    "scenario": "modal-down",
+    "status": "PASS",
+    "filter": "Cisco",
+    "id": "8a52dc80-99f1-49d4-b218-bcf055bfe49b",
+    "interface": "TenGigE0/1/0/4",
+    "state": "DOWN",
+    "actual": "N4.2 — NOC VNPT NET × UTH\nBaseline 03/11/2026\n\nHệ thống Thu thập & Phân tích Cảnh báo Viễn thông\n\nSáng\nBackend Liveness:\nONLINE (GET /api/health)\nICT (UTC+7):\n10:51:32\nUTC:\n03:51:32\nMục điều hành\nDòng thời gian\nChi tiết thiết bị\nBộ lọc & Tra cứu\nThống kê viễn thông\nGom nhóm tương quan\nXuất báo cáo\nThống kê cảnh báo theo thời gian\n\nCập nhật lúc 10:51\n\n15 phút\n1 giờ\n6 giờ\n24 giờ\nGộp:\n5 phút\n15 phút\n30 phút\nLàm mới\nKhông có cảnh báo nào trong khoảng thời gian đã chọn.\nDòng thời gian cảnh báo mạng viễn thông\nAPI Lab\n\nTra cứu sự kiện chuẩn hóa theo hợp đồng OpenAPI v1.0.0 và phân trang con trỏ\n\nNguồn:\nAPI Lab\nDữ liệu mẫu\nDữ liệu rỗng\nGiả lập lỗi\nTải lại\nTỔNG SỰ KIỆN\n2\nSố bản tin trên trang hiện tại\nSỰ CỐ ĐANG MỞ\n—\nChờ kết nối API tương quan\nTỐC ĐỘ BẢN TIN\n—\nChờ luồng dữ liệu thời gian thực\nTRẠNG THÁI HỆ THỐNG\nHEALTHY\nĐang kết nối Query API\nPHÂN BỐ MỨC ĐỘ TRÊN TRANG:\nCritical (0–2): 0\nMajor / Error (3): 0\nWarning (4): 0\nInfo (5–6): 0\nBộ lọc cảnh báo đa chiều\n\nLọc theo thời gian UTC, thiết bị, hãng và mức độ RFC 5424\n\nKhoảng thời gian (UTC)\nTất cả\n15 phút\n1 giờ\n6 giờ\n24 giờ\n7 ngày\nTừ thời điểm (Start UTC)\nĐến thời điểm (End UTC)\nThiết bị (Hostname)\nNhà sản xuất (Vendor)\nTất cả hãng (All)\nCisco IOS-XE\nHuawei VRP\nLinux OS\nRFC 5424 Generic\nRFC 3164 Legacy\nMức độ nghiêm trọng (RFC 5424 Severity)\nTất cả mức độ\nEmergency\n(0)\nAlert\n(1)\nCritical\n(2)\nError\n(3)\nWarning\n(4)\nNotice\n(5)\nInfo\n(6)\nDebug\n(7)\nĐặt lại bộ lọc\nÁp dụng bộ lọc\nBảng sự kiện tiếp nhận (Event Explorer)\nHỗ trợ phím Tab + Enter/Space\nTrang 1\n|\nHiển thị 2 bản ghi\n\tTHỜI GIAN (ICT / UTC+7)\tMỨC ĐỘ\tTHIẾT BỊ (HOSTNAME)\tVENDOR\tIP NGUỒN (LAB 10.10.X)\tTIẾN TRÌNH\tTHÔNG ĐIỆP CHUẨN HÓA\n\n\t09:06:45\t\nUNKNOWN\n\t127.0.0.1\tcisco\t127.0.0.1\tifmgr\tInterface TenGigE0/1/0/4, changed state to Up\n\n\t09:06:45\t\nUNKNOWN\n\t127.0.0.1\tcisco\t127.0.0.1\tifmgr\tInterface TenGigE0/1/0/4, changed state to Down\nHiển thị 2 bản ghi trên trang 1\nSố bản ghi mỗi trang\n5 dòng / trang\n10 dòng / trang\n25 dòng / trang\n50 dòng / trang\nTrang trước\nTrang 1\nTrang sau\nUNKNOWN\ncisco\n127.0.0.1\nTHÔNG ĐIỆP CHUẨN HÓA\nInterface TenGigE0/1/0/4, changed state to Down\nTHUỘC TÍNH ĐỊNH DANH & MẠNG\nEvent UUID\n8a52dc80-99f1-49d4-b218-bcf055bfe49b\nIP Nguồn (Lab 10.10.x)\n127.0.0.1\nTiến trình (Program)\nifmgr\nThời gian sự kiện (UTC)\n2026-11-13T02:06:45.781Z\nThời gian tiếp nhận (UTC)\n2026-12-17T16:37:20.356Z\nPhân loại (Category)\nlink_status\nCơ sở ghi (Facility)\n—\nCổng / Trạng thái\nTenGigE0/1/0/4 (DOWN)\nMã Mnemonic / Nguồn TS\nPKT_INFRA-LINK-3-UPDOWN · INFERRED\nBẢN TIN THÔ GỐC (RAW SYSLOG)\nSao chép\n—\nNhấn Esc hoặc click bên ngoài để đóng\nĐóng"
+  }
+]
