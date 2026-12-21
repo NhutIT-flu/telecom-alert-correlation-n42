@@ -7,6 +7,7 @@ import type {
   ApiHealthResponse,
   EventListResponse,
   EventQueryParams,
+  EventRawListResponse,
   EventView,
   FilterCriteria,
 } from '../types';
@@ -31,6 +32,7 @@ export interface QueryEventsResult {
   hasMore: boolean;
   totalMatched: number | null;
   source: 'api' | 'mock';
+  streamCursor?: string | null;
 }
 
 export interface QueryEventsOptions {
@@ -124,6 +126,43 @@ export function buildEventQueryParams(
   }
 
   return params;
+}
+
+/**
+ * Tạo URL kết nối SSE `GET /api/v1/events/stream` khớp với bộ lọc hiện tại.
+ * Bỏ qua `to` khi không chỉ định endTime để nhận sự kiện live liên tục.
+ */
+export function buildEventStreamUrl(
+  criteria: FilterCriteria,
+  after?: string | null
+): string {
+  const rawStart = criteria.startTime?.trim();
+  const fromDate = rawStart
+    ? new Date(rawStart)
+    : new Date(Date.now() - DEFAULT_LOOKBACK_MS);
+
+  const searchParams = new URLSearchParams();
+  searchParams.set('from', fromDate.toISOString());
+
+  const rawEnd = criteria.endTime?.trim();
+  if (rawEnd) {
+    searchParams.set('to', new Date(rawEnd).toISOString());
+  }
+  if (criteria.hostname && criteria.hostname.trim() !== '') {
+    searchParams.set('hostname', criteria.hostname.trim());
+  }
+  if (criteria.vendor && criteria.vendor.trim() !== '' && criteria.vendor !== 'ALL') {
+    searchParams.set('vendor', criteria.vendor.trim().toLowerCase());
+  }
+  if (criteria.severity && criteria.severity.length === 1) {
+    searchParams.set('severity', String(criteria.severity[0]));
+  }
+  if (after && after.trim() !== '') {
+    searchParams.set('after', after.trim());
+  }
+
+  const baseUrl = (apiClient.defaults.baseURL || '/api').replace(/\/$/, '');
+  return `${baseUrl}/v1/events/stream?${searchParams.toString()}`;
 }
 
 /**
@@ -229,6 +268,11 @@ export const alertService = {
 
       const data = response.data;
       const mappedItems = (data.items ?? []).map(mapEventViewToAlertEvent);
+      const rawStreamCursor = response.headers?.['x-stream-cursor'];
+      const streamCursor =
+        typeof rawStreamCursor === 'string' && rawStreamCursor.trim() !== ''
+          ? rawStreamCursor.trim()
+          : null;
 
       return {
         items: mappedItems,
@@ -236,6 +280,7 @@ export const alertService = {
         hasMore: Boolean(data.has_more),
         totalMatched: data.total_matched ?? null,
         source: 'api',
+        streamCursor,
       };
     } catch (err) {
       throw new Error(formatApiErrorMessage(err), { cause: err });
@@ -276,6 +321,55 @@ export const alertService = {
         }
       );
       return mapEventViewToAlertEvent(response.data);
+    } catch (err) {
+      throw new Error(formatApiErrorMessage(err), { cause: err });
+    }
+  },
+
+  /**
+   * Lấy danh sách bản tin raw syslog gắn với một sự kiện theo locator (id, received_at)
+   * GET /api/v1/events/{event_id}/raws?received_at=...&limit=50&cursor=...
+   */
+  async getEventRaws(
+    eventId: string,
+    receivedAt: string,
+    options: {
+      limit?: number;
+      cursor?: string | null;
+      signal?: AbortSignal;
+      forceMock?: boolean;
+    } = {}
+  ): Promise<EventRawListResponse> {
+    const { limit = 50, cursor = null, signal, forceMock } = options;
+
+    if (forceMock ?? USE_MOCK) {
+      return {
+        event_id: eventId,
+        event_received_at: receivedAt,
+        total: 0,
+        items: [],
+        has_more: false,
+        next_cursor: null,
+      };
+    }
+
+    const params: Record<string, string | number> = {
+      received_at: receivedAt,
+      limit,
+    };
+    if (cursor) {
+      params.cursor = cursor;
+    }
+
+    try {
+      const response = await apiClient.get<EventRawListResponse>(
+        `/v1/events/${encodeURIComponent(eventId)}/raws`,
+        {
+          params,
+          signal,
+        }
+      );
+      return response.data;
     } catch (err) {
       throw new Error(formatApiErrorMessage(err), { cause: err });
     }

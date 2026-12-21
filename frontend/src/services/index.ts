@@ -3,3 +3,7 @@ export * from './alertService';
 export * from './mockData';
 export * from './fixtureAdapter';
 export * from './filterService';
+export * from './pipelineService';
+export * from './correlationAlertService';
+export * from './deviceService';
+export * from './exportService';

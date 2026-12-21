@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AxiosError } from 'axios';
-import { alertService, fixtureAdapter } from '../services';
+import { alertService, buildEventStreamUrl, fixtureAdapter, mapEventViewToAlertEvent } from '../services';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
-import type { AlertEvent, FilterCriteria } from '../types';
+import type { AlertEvent, EventView, FilterCriteria } from '../types';
 
 export type DataSourceMode = 'api' | 'mock' | 'empty' | 'error';
 
@@ -22,6 +22,7 @@ export interface UseAlertEventsState {
   hasNextPage: boolean;
   hasPrevPage: boolean;
   totalMatched: number | null;
+  ssePaused: boolean;
 }
 
 export interface UseAlertEventsActions {
@@ -33,6 +34,7 @@ export interface UseAlertEventsActions {
   goToPrevPage: () => void;
   setSourceMode: (mode: DataSourceMode) => void;
   retry: () => void;
+  toggleSsePaused: () => void;
 }
 
 const DEFAULT_PAGE_SIZE = 5;
@@ -92,9 +94,13 @@ export function useAlertEvents(
   const [hasNextPage, setHasNextPage] = useState<boolean>(false);
   const [totalMatched, setTotalMatched] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [ssePaused, setSsePaused] = useState<boolean>(false);
+  const ssePausedRef = useRef<boolean>(false);
 
   const requestIdRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const seenKeysRef = useRef<Set<string>>(new Set());
 
   const lockTimeWindow = useCallback((criteria: FilterCriteria, mode: DataSourceMode): FilterCriteria => {
     if (mode !== 'api') {
@@ -124,7 +130,80 @@ export function useAlertEvents(
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+
     const currentId = ++requestIdRef.current;
+
+    const openLiveStream = (streamCursor: string | null | undefined) => {
+      if (
+        ssePausedRef.current ||
+        typeof EventSource === 'undefined' ||
+        controller.signal.aborted ||
+        currentId !== requestIdRef.current ||
+        sourceMode !== 'api' ||
+        currentCursor !== null ||
+        Boolean(appliedCriteria.endTime?.trim())
+      ) {
+        return;
+      }
+
+      const streamCriteria: FilterCriteria = {
+        ...lockedCriteriaRef.current,
+        endTime: '',
+      };
+      const streamUrl = buildEventStreamUrl(streamCriteria, streamCursor);
+      const es = new EventSource(streamUrl);
+      eventSourceRef.current = es;
+
+      es.addEventListener('events', (msg) => {
+        if (controller.signal.aborted || currentId !== requestIdRef.current) {
+          return;
+        }
+        try {
+          const payload = JSON.parse((msg as MessageEvent).data) as { items?: EventView[] };
+          const incoming = (payload.items ?? []).map(mapEventViewToAlertEvent);
+          if (incoming.length === 0) return;
+
+          const fresh: AlertEvent[] = [];
+          for (const item of incoming) {
+            const key = `${item.id}::${item.received_at}`;
+            if (!seenKeysRef.current.has(key)) {
+              seenKeysRef.current.add(key);
+              fresh.push(item);
+            }
+          }
+          if (fresh.length === 0) return;
+
+          // Đảo ngược thứ tự để event mới nhất nằm trên đầu Trang 1
+          const newestFirst = [...fresh].reverse();
+          setEvents((prev) => [...newestFirst, ...prev].slice(0, pageSize));
+          setTotalMatched((prev) => (prev !== null ? prev + fresh.length : prev));
+        } catch {
+          // Bỏ qua frame JSON lỗi định dạng để không làm gián đoạn luồng SSE
+        }
+      });
+
+      es.addEventListener('reset', () => {
+        if (controller.signal.aborted || currentId !== requestIdRef.current) {
+          return;
+        }
+        es.close();
+        if (eventSourceRef.current === es) {
+          eventSourceRef.current = null;
+        }
+        // Cursor hết hạn hoặc frame quá kích thước: tải lại snapshot Trang 1 từ REST
+        setReloadNonce((n) => n + 1);
+      });
+
+      es.onerror = () => {
+        if (es.readyState === EventSource.CLOSED && eventSourceRef.current === es) {
+          eventSourceRef.current = null;
+        }
+      };
+    };
 
     const runQuery = async () => {
       try {
@@ -155,6 +234,7 @@ export function useAlertEvents(
         if (controller.signal.aborted || currentId !== requestIdRef.current) return;
 
         // Thay thế hoàn toàn snapshot mới (không merge dữ liệu cũ)
+        seenKeysRef.current = new Set(result.items.map((e) => `${e.id}::${e.received_at}`));
         setEvents(result.items);
         setNextCursor(result.nextCursor);
         setHasNextPage(result.hasMore);
@@ -162,6 +242,10 @@ export function useAlertEvents(
         setActiveSource(result.source);
         setError(null);
         setLoading(false);
+
+        if (result.source === 'api') {
+          openLiveStream(result.streamCursor);
+        }
       } catch (err: unknown) {
         if (controller.signal.aborted || isAbortError(err) || currentId !== requestIdRef.current) {
           return;
@@ -188,6 +272,10 @@ export function useAlertEvents(
 
     return () => {
       controller.abort();
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
     };
   }, [appliedCriteria, currentCursor, pageSize, sourceMode, reloadNonce]);
 
@@ -269,6 +357,20 @@ export function useAlertEvents(
     setReloadNonce((n) => n + 1);
   }, []);
 
+  const toggleSsePaused = useCallback(() => {
+    setSsePaused((prev) => {
+      const next = !prev;
+      ssePausedRef.current = next;
+      if (next && eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      } else if (!next) {
+        setReloadNonce((n) => n + 1);
+      }
+      return next;
+    });
+  }, []);
+
   return [
     {
       events,
@@ -283,6 +385,7 @@ export function useAlertEvents(
       hasNextPage,
       hasPrevPage: cursorStack.length > 0,
       totalMatched,
+      ssePaused,
     },
     {
       setFilterCriteria,
@@ -293,6 +396,7 @@ export function useAlertEvents(
       goToPrevPage,
       setSourceMode,
       retry,
+      toggleSsePaused,
     },
   ];
 }

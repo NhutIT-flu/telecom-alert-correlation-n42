@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Activity, ShieldCheck, Wifi, Globe } from 'lucide-react';
 import { alertService } from '../../services';
 

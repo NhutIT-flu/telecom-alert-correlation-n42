@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   Layers,
@@ -14,16 +14,22 @@ import {
   RotateCcw,
   SearchX,
   Server,
+  Pause,
+  Play,
 } from 'lucide-react';
 import type { AlertEvent } from '../types';
+import type { StatisticsQuery } from '../types/statistics';
 import { SEVERITY_COLOR_GROUP } from '../types';
 import { useAlertEvents } from '../hooks';
+import { useAlertStatistics } from '../hooks/useAlertStatistics';
 import type { DataSourceMode } from '../hooks';
 import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
+import { PipelineOverviewPanel } from '../components/PipelineOverviewPanel';
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
+const ALL_TIME_STATS_DAYS = 998; // Giới hạn MAX_STATISTICS_BUCKETS = 1000 với bucket '1d'
 
 export const DashboardOverviewPage: React.FC = () => {
   const [
@@ -40,6 +46,7 @@ export const DashboardOverviewPage: React.FC = () => {
       hasNextPage,
       hasPrevPage,
       totalMatched,
+      ssePaused,
     },
     {
       setFilterCriteria,
@@ -50,10 +57,27 @@ export const DashboardOverviewPage: React.FC = () => {
       goToPrevPage,
       setSourceMode,
       retry,
+      toggleSsePaused,
     },
   ] = useAlertEvents();
 
   const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
+
+  const buildAllTimeStatsQuery = useCallback((): StatisticsQuery => {
+    const now = Date.now();
+    return {
+      from: new Date(now - ALL_TIME_STATS_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+      to: new Date(now + 60_000).toISOString(),
+      bucket: '1d',
+    };
+  }, []);
+
+  const { data: allTimeStats, refetch: refetchAllTimeStats } = useAlertStatistics({
+    filterKey: 'all-time-total',
+    buildQuery: buildAllTimeStatsQuery,
+    sourceMode,
+    refreshIntervalMs: 30_000,
+  });
 
   const hasActiveFilters = useMemo(() => {
     return Boolean(
@@ -78,8 +102,10 @@ export const DashboardOverviewPage: React.FC = () => {
     }
   };
 
-  // Chỉ tính các KPI có nguồn dữ liệu thực tế; các chỉ số chưa có API giữ null ("—")
-  const totalEventsDisplay = totalMatched !== null ? totalMatched : events.length;
+  // Tổng số sự kiện đã nhận từ trước đến nay (không phụ thuộc pageSize của trang 1)
+  const totalReceivedEvents =
+    sourceMode === 'api' ? (allTimeStats?.summary.total ?? null) : totalMatched;
+  const totalEventsDisplay = totalReceivedEvents !== null ? totalReceivedEvents : '—';
   const systemStatus = error ? 'DEGRADED' : 'HEALTHY';
 
   // Thống kê phân bố mức độ RFC 5424 trên trang dữ liệu hiện hành
@@ -99,6 +125,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <PipelineOverviewPanel sourceMode={sourceMode} totalEventsDisplay={error ? '—' : totalEventsDisplay} />
       <AlertStatisticsChart sourceMode={sourceMode} />
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -175,9 +202,37 @@ export const DashboardOverviewPage: React.FC = () => {
           >
             Giả lập lỗi
           </button>
+          {sourceMode === 'api' && (
+            <button
+              type="button"
+              onClick={toggleSsePaused}
+              aria-pressed={ssePaused}
+              className={`flex items-center space-x-1 px-2.5 py-1 rounded border ml-1 transition ${
+                ssePaused
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 hover:bg-amber-500/30'
+                  : 'bg-zinc-900 hover:bg-slate-700 text-slate-200 border-white/15'
+              }`}
+              title="Tạm dừng hoặc tiếp tục luồng SSE realtime"
+            >
+              {ssePaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Tiếp tục SSE</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>Tạm dừng SSE</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
-            onClick={retry}
+            onClick={() => {
+              retry();
+              refetchAllTimeStats();
+            }}
             disabled={loading}
             className="flex items-center space-x-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 ml-1 transition"
             title="Tải lại / Thử lại (Giữ bộ lọc và thay toàn bộ snapshot mới)"
@@ -202,9 +257,11 @@ export const DashboardOverviewPage: React.FC = () => {
           <div className="text-xs text-slate-400 mt-1">
             {error
               ? 'Lỗi kết nối API'
-              : totalMatched !== null
-                ? 'Tổng bản ghi khớp bộ lọc'
-                : 'Số bản tin trên trang hiện tại'}
+              : sourceMode === 'api'
+                ? 'Tổng số sự kiện đã nhận'
+                : totalMatched !== null
+                  ? 'Tổng bản ghi khớp bộ lọc'
+                  : 'Chưa có số liệu tổng'}
           </div>
         </div>
 
@@ -592,6 +649,7 @@ export const DashboardOverviewPage: React.FC = () => {
         <AlertDetailDrawer
           event={selectedEventForDrawer}
           isOpen={Boolean(selectedEventForDrawer)}
+          source={activeSource}
           onClose={() => setSelectedEventForDrawer(null)}
         />
       </div>

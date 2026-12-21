@@ -1,291 +1,540 @@
-﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Layers, Search, RotateCcw, Download } from 'lucide-react';
-import type {
-  Incident,
-  IncidentDetailResponse,
-  IncidentFilterParams,
-  IncidentSeverity,
-  IncidentStatus,
-} from '../types/incident';
-import { incidentService } from '../services/incidentService';
-import { IncidentTable } from '../components/incident/IncidentTable';
-import { IncidentEvidenceModal } from '../components/incident/IncidentEvidenceModal';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  Layers,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Server,
+} from 'lucide-react';
+import type { AlertSignalStatus, CorrelationAlert } from '../types/correlation';
+import { correlationAlertService, exportAlertsToCsv } from '../services';
+import { AlertCorrelationDetail } from '../components/incident/AlertCorrelationDetail';
 
-const FILTER_STORAGE_KEY = 'n42_47_incident_filters';
+type SignalFilter = 'all' | AlertSignalStatus;
 
-const DEFAULT_FILTERS: IncidentFilterParams = {
-  search: '',
-  severity: 'ALL',
-  status: 'ALL',
-  page: 1,
-  pageSize: 10,
+const SIGNAL_BADGE: Record<string, string> = {
+  active: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
+  recovered: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
 };
 
-const VALID_SEVERITIES = new Set(['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
-const VALID_STATUSES = new Set(['ALL', 'OPEN', 'ACKNOWLEDGED', 'RESOLVED']);
+const WORKFLOW_BADGE: Record<string, string> = {
+  new: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
+  acknowledged: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
+  closed: 'bg-slate-700/60 text-slate-300 border-slate-600',
+};
 
-const loadSavedFilters = (): IncidentFilterParams => {
-  try {
-    const raw = sessionStorage.getItem(FILTER_STORAGE_KEY);
-    if (!raw) return DEFAULT_FILTERS;
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return DEFAULT_FILTERS;
-    }
-    const obj = parsed as Record<string, unknown>;
-    return {
-      search: typeof obj.search === 'string' ? obj.search : '',
-      severity:
-        typeof obj.severity === 'string' && VALID_SEVERITIES.has(obj.severity)
-          ? (obj.severity as IncidentSeverity | 'ALL')
-          : 'ALL',
-      status:
-        typeof obj.status === 'string' && VALID_STATUSES.has(obj.status)
-          ? (obj.status as IncidentStatus | 'ALL')
-          : 'ALL',
-      page: typeof obj.page === 'number' && Number.isInteger(obj.page) && obj.page > 0 ? obj.page : 1,
-      pageSize:
-        typeof obj.pageSize === 'number' && Number.isInteger(obj.pageSize) && obj.pageSize > 0
-          ? obj.pageSize
-          : 10,
-    };
-  } catch {
-    return DEFAULT_FILTERS;
+function fmtTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('vi-VN', { hour12: false });
+}
+
+function fmtTargetShort(groupValues: Record<string, unknown> | null): string {
+  if (!groupValues) return '—';
+  const priorityKeys = [
+    'interface_name',
+    'interface',
+    'neighbor_ip',
+    'bgp_peer',
+    'peer_ip',
+    'port',
+    'vrf',
+    'service',
+  ];
+  for (const key of priorityKeys) {
+    if (groupValues[key]) return String(groupValues[key]);
   }
-};
+  const entries = Object.entries(groupValues).filter(
+    ([k]) => !/^(device_id|probe_id|tenant_id|id)$/i.test(k)
+  );
+  return entries.length ? entries.map(([, v]) => String(v)).join(' · ') : '—';
+}
 
 export const CorrelationAlertsPage: React.FC = () => {
-  const [filters, setFilters] = useState<IncidentFilterParams>(loadSavedFilters);
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [totalIncidents, setTotalIncidents] = useState<number>(0);
-  const [loadingList, setLoadingList] = useState<boolean>(false);
-  const [listError, setListError] = useState<string | null>(null);
+  const [alerts, setAlerts] = useState<CorrelationAlert[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<IncidentDetailResponse | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const [signalFilter, setSignalFilter] = useState<SignalFilter>('all');
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [ssePaused, setSsePaused] = useState<boolean>(false);
+  const [selectedAlert, setSelectedAlert] = useState<CorrelationAlert | null>(null);
 
-  const listAbortRef = useRef<AbortController | null>(null);
-  const detailAbortRef = useRef<AbortController | null>(null);
-  const listRequestIdRef = useRef<number>(0);
-  const detailRequestIdRef = useRef<number>(0);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const streamCursorRef = useRef<string | null>(null);
+  const loadSeqRef = useRef<number>(0);
+  const activeLoadAbortRef = useRef<AbortController | null>(null);
+  const isFetchingAlertsRef = useRef<boolean>(false);
+  const sseUpsertsDuringFetchRef = useRef<Map<string, CorrelationAlert>>(new Map());
+  const sseRemovedDuringFetchRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    try {
-      sessionStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(filters));
-    } catch {
-      // Bỏ qua lỗi storage nếu trình duyệt chặn
-    }
-  }, [filters]);
-
-  const fetchIncidents = useCallback(async (currentFilters: IncidentFilterParams) => {
-    listAbortRef.current?.abort();
-    const controller = new AbortController();
-    listAbortRef.current = controller;
-    const reqId = ++listRequestIdRef.current;
-
-    setIncidents([]);
-    setTotalIncidents(0);
-    setLoadingList(true);
-    setListError(null);
-    try {
-      const res = await incidentService.getIncidents(currentFilters, controller.signal);
-      if (reqId !== listRequestIdRef.current) return;
-      const maxPage = Math.max(1, Math.ceil(res.total / (currentFilters.pageSize ?? 10)));
-      if ((currentFilters.page ?? 1) > maxPage) {
-        setFilters((prev) => ({ ...prev, page: maxPage }));
-        return;
+  const applyAlertStreamDelta = useCallback(
+    (incoming: CorrelationAlert[], removedIds: string[] = []) => {
+      if (!incoming.length && !removedIds.length) return;
+      const removedSet = new Set(removedIds.filter(Boolean));
+      const incomingById = new Map<string, CorrelationAlert>();
+      for (const item of incoming) {
+        if (!removedSet.has(item.id)) {
+          incomingById.set(item.id, item);
+        }
       }
-      setIncidents(res.items);
-      setTotalIncidents(res.total);
+
+      if (isFetchingAlertsRef.current) {
+        for (const id of removedSet) {
+          sseRemovedDuringFetchRef.current.add(id);
+          sseUpsertsDuringFetchRef.current.delete(id);
+        }
+        for (const [id, item] of incomingById.entries()) {
+          sseRemovedDuringFetchRef.current.delete(id);
+          sseUpsertsDuringFetchRef.current.set(id, item);
+        }
+      }
+
+      setAlerts((prev) => {
+        const map = new Map(prev.map((item) => [item.id, item]));
+        for (const id of removedSet) {
+          map.delete(id);
+        }
+        for (const [id, item] of incomingById.entries()) {
+          const existing = map.get(id);
+          if (!existing || item.state_version >= existing.state_version) {
+            map.set(id, item);
+          }
+        }
+        return Array.from(map.values()).sort(
+          (a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+        );
+      });
+
+      setSelectedAlert((prev) => {
+        if (!prev) return prev;
+        if (removedSet.has(prev.id)) return null;
+        const incoming = incomingById.get(prev.id);
+        return incoming && incoming.state_version >= prev.state_version ? incoming : prev;
+      });
+    },
+    []
+  );
+
+  const loadAlerts = useCallback(async (signal?: AbortSignal) => {
+    activeLoadAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeLoadAbortRef.current = controller;
+    if (signal) {
+      if (signal.aborted) {
+        controller.abort();
+      } else {
+        signal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+    }
+
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setError(null);
+    isFetchingAlertsRef.current = true;
+    sseUpsertsDuringFetchRef.current.clear();
+    sseRemovedDuringFetchRef.current.clear();
+    try {
+      const res = await correlationAlertService.listAlerts({ limit: 50 }, controller.signal);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+      const fetched = res.items ?? [];
+      const upsertsSnapshot = new Map(sseUpsertsDuringFetchRef.current);
+      const removedSnapshot = new Set(sseRemovedDuringFetchRef.current);
+      const map = new Map<string, CorrelationAlert>();
+      for (const item of fetched) {
+        if (!removedSnapshot.has(item.id)) {
+          map.set(item.id, item);
+        }
+      }
+      for (const [id, sseItem] of upsertsSnapshot.entries()) {
+        const existing = map.get(id);
+        if (!existing || sseItem.state_version >= existing.state_version) {
+          map.set(id, sseItem);
+        }
+      }
+      const merged = Array.from(map.values()).sort(
+        (a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime()
+      );
+      setAlerts(merged);
+      setSelectedAlert((prev) => {
+        if (!prev) return prev;
+        if (removedSnapshot.has(prev.id)) return null;
+        const fresh = map.get(prev.id);
+        return fresh && fresh.state_version >= prev.state_version ? fresh : prev;
+      });
+      setNextCursor(res.next_cursor ?? null);
+      setHasMore(Boolean(res.has_more));
     } catch (err) {
-      if ((err as Error).name === 'AbortError' || reqId !== listRequestIdRef.current) return;
-      setListError((err as Error).message || 'Không thể tải danh sách sự cố.');
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải danh sách cảnh báo tương quan từ API.'
+      );
     } finally {
-      if (!controller.signal.aborted && reqId === listRequestIdRef.current) {
-        setLoadingList(false);
+      if (seq === loadSeqRef.current) {
+        isFetchingAlertsRef.current = false;
+        sseUpsertsDuringFetchRef.current.clear();
+        sseRemovedDuringFetchRef.current.clear();
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
   }, []);
 
   useEffect(() => {
-    const timer = queueMicrotask(() => {
-      fetchIncidents(filters);
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) {
+        void loadAlerts(controller.signal);
+      }
     });
-    void timer;
+    return () => controller.abort();
+  }, [loadAlerts]);
+
+  useEffect(() => {
+    if (ssePaused || typeof EventSource === 'undefined') {
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+      return;
+    }
+
+    let disposed = false;
+    let retryTimer: number | undefined;
+    let current: EventSource | null = null;
+
+    const connect = () => {
+      if (disposed) return;
+      const resumeCursor = streamCursorRef.current;
+      let needsSnapshot = !resumeCursor;
+      const es = new EventSource(correlationAlertService.buildAlertStreamUrl(resumeCursor));
+      current = es;
+      eventSourceRef.current = es;
+
+      const reconnectFromSnapshot = (delay: number) => {
+        if (disposed || current !== es) return;
+        es.close();
+        current = null;
+        if (eventSourceRef.current === es) eventSourceRef.current = null;
+        streamCursorRef.current = null;
+        retryTimer = window.setTimeout(connect, delay);
+      };
+
+      es.addEventListener('ready', (msg) => {
+        if (disposed || current !== es) return;
+        try {
+          const payload = JSON.parse((msg as MessageEvent).data) as { cursor?: string };
+          if (payload.cursor) streamCursorRef.current = payload.cursor;
+          // Fetch after the stream starts so changes during the snapshot are merged.
+          if (needsSnapshot) {
+            needsSnapshot = false;
+            void loadAlerts();
+          }
+        } catch {
+          // Ignore malformed frames.
+        }
+      });
+
+      const handleIncoming = (msg: MessageEvent) => {
+        if (disposed || current !== es) return;
+        try {
+          const payload = JSON.parse(msg.data) as {
+            items?: CorrelationAlert[];
+            alert?: CorrelationAlert;
+            removed?: Array<string | { id?: string; alert_id?: string }>;
+          };
+          const list = payload.items ?? (payload.alert ? [payload.alert] : []);
+          const removedIds = (payload.removed ?? [])
+            .map((entry) =>
+              typeof entry === 'string' ? entry : (entry?.id ?? entry?.alert_id ?? '')
+            )
+            .filter(Boolean);
+          applyAlertStreamDelta(list, removedIds);
+          if (msg.lastEventId) streamCursorRef.current = msg.lastEventId;
+        } catch {
+          reconnectFromSnapshot(0);
+        }
+      };
+
+      es.addEventListener('alerts', handleIncoming);
+      es.addEventListener('alert', handleIncoming);
+      es.addEventListener('reset', () => reconnectFromSnapshot(0));
+      es.onerror = () => reconnectFromSnapshot(5000);
+    };
+
+    connect();
 
     return () => {
-      listAbortRef.current?.abort();
-    };
-  }, [filters, fetchIncidents]);
-
-  const handleSelectIncident = async (incidentId: string) => {
-    detailAbortRef.current?.abort();
-    const controller = new AbortController();
-    detailAbortRef.current = controller;
-    const reqId = ++detailRequestIdRef.current;
-
-    setSelectedIncidentId(incidentId);
-    setDetail(null);
-    setDetailError(null);
-    setLoadingDetail(true);
-
-    try {
-      const res = await incidentService.getIncidentDetail(incidentId, controller.signal);
-      if (reqId !== detailRequestIdRef.current) return;
-      setDetail(res);
-    } catch (err) {
-      if ((err as Error).name === 'AbortError' || reqId !== detailRequestIdRef.current) return;
-      setDetailError((err as Error).message || 'Lỗi khi tải chi tiết sự cố.');
-    } finally {
-      if (!controller.signal.aborted && reqId === detailRequestIdRef.current) {
-        setLoadingDetail(false);
+      disposed = true;
+      window.clearTimeout(retryTimer);
+      current?.close();
+      if (eventSourceRef.current === current) {
+        eventSourceRef.current = null;
       }
+    };
+  }, [applyAlertStreamDelta, loadAlerts, ssePaused]);
+
+  const handleLoadMore = async () => {
+    if (!hasMore || !nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await correlationAlertService.listAlerts({
+        limit: 50,
+        cursor: nextCursor,
+      });
+      applyAlertStreamDelta(res.items ?? []);
+      setNextCursor(res.next_cursor ?? null);
+      setHasMore(Boolean(res.has_more));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không tải thêm được cảnh báo.');
+    } finally {
+      setLoadingMore(false);
     }
   };
 
-  const handleCloseModal = () => {
-    detailAbortRef.current?.abort();
-    setSelectedIncidentId(null);
-    setDetail(null);
-    setDetailError(null);
-  };
+  const filteredAlerts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return alerts.filter((a) => {
+      if (signalFilter !== 'all' && a.signal_status !== signalFilter) return false;
+      if (!q) return true;
+      const groupStr = a.group_values ? JSON.stringify(a.group_values).toLowerCase() : '';
+      return (
+        a.hostname.toLowerCase().includes(q) ||
+        a.rule_key.toLowerCase().includes(q) ||
+        (a.incident_name || '').toLowerCase().includes(q) ||
+        groupStr.includes(q)
+      );
+    });
+  }, [alerts, searchTerm, signalFilter]);
 
-  const handleResetFilters = () => {
-    setFilters({ search: '', severity: 'ALL', status: 'ALL', page: 1, pageSize: 10 });
-  };
+  const handleAlertUpdated = useCallback(
+    (updated: CorrelationAlert) => {
+      setSelectedAlert(updated);
+      applyAlertStreamDelta([updated]);
+    },
+    [applyAlertStreamDelta]
+  );
 
-  const pageSize = filters.pageSize ?? 10;
-  const totalPages = Math.max(1, Math.ceil(totalIncidents / pageSize));
-  const currentPage = Math.min(filters.page ?? 1, totalPages);
+  if (selectedAlert) {
+    return (
+      <AlertCorrelationDetail
+        alert={selectedAlert}
+        onBack={() => setSelectedAlert(null)}
+        onAlertUpdated={handleAlertUpdated}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-white flex items-center space-x-2">
             <Layers className="w-5 h-5 text-cyan-400" />
-            <span>Sự kiện gom nhóm & Cảnh báo từ luật tương quan (Incident Explorer)</span>
+            <span>Cảnh báo tương quan (Correlation Engine)</span>
+            <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              <Server className="w-3 h-3 mr-1" /> API Lab + SSE
+            </span>
           </h2>
           <p className="text-sm text-slate-400">
-            Danh sách sự cố và cảnh báo bằng chứng liên quan (N42-47 · Dữ liệu mô phỏng theo đặc tả N42-46)
+            Bấm vào bất kỳ cảnh báo nào để xem Timeline, sự kiện cấu thành, lịch sử trạng thái và
+            thao tác ACK / CLOSE.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled
-          title="Xuất dữ liệu theo N42-63 (đang chờ tích hợp)"
-          className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/5 text-slate-400 border border-white/10 cursor-not-allowed"
-        >
-          <Download className="w-4 h-4" />
-          <span>Xuất dữ liệu (N42-63)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSsePaused((p) => !p)}
+            className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+              ssePaused
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                : 'bg-zinc-900 hover:bg-slate-800 text-slate-200 border-white/10'
+            }`}
+          >
+            {ssePaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            <span>{ssePaused ? 'Tiếp tục SSE' : 'Tạm dừng SSE'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => loadAlerts()}
+            disabled={loading}
+            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 text-slate-200 border border-white/10 text-xs font-medium transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Tải lại</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportAlertsToCsv(filteredAlerts)}
+            disabled={filteredAlerts.length === 0}
+            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 disabled:opacity-45 text-cyan-300 border border-cyan-500/30 text-xs font-medium transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Xuất CSV ({filteredAlerts.length})</span>
+          </button>
+        </div>
       </div>
 
-      {/* Bộ lọc sự cố (giữ trạng thái qua sessionStorage) */}
-      <div className="p-4 rounded-xl bg-[#141619] border border-white/10 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={filters.search ?? ''}
-            onChange={(e) => setFilters((prev) => ({ ...prev, search: e.target.value, page: 1 }))}
-            placeholder="Tìm theo mã sự cố, tiêu đề hoặc thiết bị..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#0a0b0d] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-          />
+      {/* Filter Bar */}
+      <div className="p-4 rounded-xl bg-[#141619] border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 bg-zinc-900 p-1 rounded-lg border border-white/10 text-xs self-start">
+          {(['all', 'active', 'recovered'] as const).map((status) => (
+            <button
+              key={status}
+              type="button"
+              onClick={() => setSignalFilter(status)}
+              className={`px-3 py-1.5 rounded-md font-medium transition ${
+                signalFilter === status
+                  ? 'bg-cyan-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {status === 'all' ? 'Tất cả' : status === 'active' ? 'Active' : 'Recovered'}
+            </button>
+          ))}
         </div>
 
-        <select
-          value={filters.severity ?? 'ALL'}
-          onChange={(e) =>
-            setFilters((prev) => ({
-              ...prev,
-              severity: e.target.value as IncidentSeverity | 'ALL',
-              page: 1,
-            }))
-          }
-          className="px-3 py-2 rounded-lg bg-[#0a0b0d] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-        >
-          <option value="ALL">Tất cả mức độ</option>
-          <option value="CRITICAL">CRITICAL</option>
-          <option value="HIGH">HIGH</option>
-          <option value="MEDIUM">MEDIUM</option>
-          <option value="LOW">LOW</option>
-          <option value="INFO">INFO</option>
-        </select>
-
-        <select
-          value={filters.status ?? 'ALL'}
-          onChange={(e) =>
-            setFilters((prev) => ({
-              ...prev,
-              status: e.target.value as IncidentStatus | 'ALL',
-              page: 1,
-            }))
-          }
-          className="px-3 py-2 rounded-lg bg-[#0a0b0d] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-        >
-          <option value="ALL">Tất cả trạng thái</option>
-          <option value="OPEN">OPEN</option>
-          <option value="ACKNOWLEDGED">ACKNOWLEDGED</option>
-          <option value="RESOLVED">RESOLVED</option>
-        </select>
-
-        <button
-          type="button"
-          onClick={handleResetFilters}
-          className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Đặt lại</span>
-        </button>
+        <div className="flex items-center gap-2 flex-1 md:max-w-md">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm hostname, rule_key, cổng..."
+              className="w-full bg-zinc-900 border border-white/15 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+          {(signalFilter !== 'all' || searchTerm) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSignalFilter('all');
+                setSearchTerm('');
+              }}
+              className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 text-slate-300 border border-white/10 text-xs"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Xóa lọc</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      <IncidentTable
-        incidents={incidents}
-        loading={loadingList}
-        error={listError}
-        onSelectIncident={handleSelectIncident}
-      />
-
-      {totalIncidents > 0 && (
-        <div className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#141619] border border-white/10 text-xs text-slate-300">
-          <span>
-            Tổng <strong className="text-white">{totalIncidents}</strong> sự cố · Trang{' '}
-            <strong className="text-white">{currentPage}</strong> / {totalPages}
-          </span>
-          <div className="flex items-center space-x-2">
-            <button
-              type="button"
-              disabled={loadingList || currentPage <= 1}
-              onClick={() => setFilters((prev) => ({ ...prev, page: Math.max(1, currentPage - 1) }))}
-              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed border border-white/10"
-            >
-              Trang trước
-            </button>
-            <button
-              type="button"
-              disabled={loadingList || currentPage >= totalPages}
-              onClick={() =>
-                setFilters((prev) => ({ ...prev, page: Math.min(totalPages, currentPage + 1) }))
-              }
-              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed border border-white/10"
-            >
-              Trang sau
-            </button>
-          </div>
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300 flex items-center justify-between">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => loadAlerts()}
+            className="px-3 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium"
+          >
+            Thử lại
+          </button>
         </div>
       )}
 
-      <IncidentEvidenceModal
-        isOpen={selectedIncidentId !== null}
-        loading={loadingDetail}
-        error={detailError}
-        detail={detail}
-        onClose={handleCloseModal}
-      />
+      {/* Alerts Table */}
+      <div className="rounded-xl bg-[#141619] border border-white/10 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-zinc-900/90 text-slate-400 uppercase text-[11px] border-b border-white/10">
+              <tr>
+                <th className="px-4 py-3">Cập nhật cuối</th>
+                <th className="px-4 py-3">Thiết bị</th>
+                <th className="px-4 py-3">Đối tượng / Cổng</th>
+                <th className="px-4 py-3">Loại cảnh báo</th>
+                <th className="px-4 py-3">Signal</th>
+                <th className="px-4 py-3">Workflow</th>
+                <th className="px-4 py-3 text-right">Sự kiện</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {loading && filteredAlerts.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                    Đang tải danh sách cảnh báo tương quan...
+                  </td>
+                </tr>
+              ) : filteredAlerts.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                    Không có cảnh báo tương quan nào khớp bộ lọc.
+                  </td>
+                </tr>
+              ) : (
+                filteredAlerts.map((alert) => (
+                  <tr
+                    key={alert.id}
+                    onClick={() => setSelectedAlert(alert)}
+                    className="hover:bg-white/[0.04] cursor-pointer transition"
+                  >
+                    <td className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap">
+                      {fmtTime(alert.last_seen)}
+                    </td>
+                    <td className="px-4 py-3 font-mono font-semibold text-white">
+                      {alert.hostname}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-cyan-300">
+                      {fmtTargetShort(alert.group_values)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-100">
+                        {alert.incident_name || alert.rule_key}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">{alert.rule_key}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                          SIGNAL_BADGE[alert.signal_status] ?? 'bg-zinc-800 text-slate-300'
+                        }`}
+                      >
+                        {alert.signal_status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                          WORKFLOW_BADGE[alert.workflow_status] ?? 'bg-zinc-800 text-slate-300'
+                        }`}
+                      >
+                        {alert.workflow_status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono font-bold text-amber-300">
+                      {alert.event_count}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {hasMore && (
+          <div className="p-3 border-t border-white/10 flex justify-center">
+            <button
+              type="button"
+              onClick={handleLoadMore}
+              disabled={loadingMore}
+              className="px-4 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 border border-white/10 text-xs text-cyan-300 transition"
+            >
+              {loadingMore ? 'Đang tải thêm...' : 'Tải thêm cảnh báo'}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
