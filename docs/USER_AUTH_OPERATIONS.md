@@ -12,9 +12,11 @@ Backend có chế độ `N42_USER_AUTH_MODE=local`. Chế độ mặc định `p
 
 ## Luồng tài khoản
 
+- Ứng dụng chỉ cho phép một tài khoản giữ role `admin` chưa bị thu hồi. Bootstrap, tạo user và đổi role đều dùng chung khóa giao dịch để chặn admin thứ hai, kể cả khi chạy đồng thời. API trả `409 ADMIN_ALREADY_EXISTS`; bootstrap báo lỗi rõ ràng. Admin hiện tại có thể giữ lại role của chính mình; không thể gỡ role hoặc khóa admin cuối cùng. Quy tắc này nằm ở tầng ứng dụng, không phải ràng buộc SQL chống sửa trực tiếp DB. Dữ liệu cũ có nhiều admin cần được người vận hành rà soát; bản cập nhật không tự xóa hoặc thu hồi tài khoản cũ.
+
 - Admin tạo user qua `POST /api/v1/users` với `username`, `display_name`, `roles`; backend trả `temporary_password` một lần. Chuyển bí mật này cho người nhận bằng kênh riêng, không ghi log. User gọi `POST /api/auth/activate` với mật khẩu tạm và mật khẩu mới, rồi `POST /api/auth/login`.
 - Login trả cookie `__Host-n42_session` (HttpOnly, Secure) và `n42_csrf` (JS đọc được); riêng chế độ HTTP loopback test dùng `n42_lab_session` không Secure. Với các request ghi, gửi `Origin` đúng `N42_USER_AUTH_ORIGIN` và `X-CSRF-Token` bằng giá trị cookie CSRF. `GET /api/auth/me` trả user/roles. `POST /api/auth/logout` thu hồi phiên.
-- User đổi mật khẩu qua `POST /api/auth/change-password` với mật khẩu cũ/mới; mọi phiên cũ của user bị thu hồi. Admin thay role qua `PUT /api/v1/users/{id}/roles` hoặc khóa qua `POST /api/v1/users/{id}/disable`; phiên đang mở mất hiệu lực. Cấp quyền và xoay device token cần phiên đăng nhập chưa quá 5 phút; hệ thống không cho gỡ/khóa admin cuối cùng.
+- User đổi mật khẩu qua `POST /api/auth/change-password` với mật khẩu cũ/mới; mọi phiên cũ của user bị thu hồi. Admin thay role qua `PUT /api/v1/users/{id}/roles` hoặc khóa qua `POST /api/v1/users/{id}/disable`; phiên đang mở mất hiệu lực. Tài khoản admin có thể ACK/CLOSE cảnh báo và đọc metadata thiết bị, nhưng không có quyền tạo/sửa thiết bị hoặc xoay device token. Hệ thống không cho gỡ/khóa admin cuối cùng.
 - Đăng nhập sai 5 lần khóa tài khoản 15 phút. Reverse proxy cần giới hạn request đăng nhập theo nguồn để bảo vệ cả username không tồn tại. Theo dõi `n42_security_audit` mà không trích xuất mật khẩu/cookie.
 
 ## Giới hạn triển khai hiện tại

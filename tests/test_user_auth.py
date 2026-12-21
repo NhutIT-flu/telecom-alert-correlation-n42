@@ -1,6 +1,8 @@
 """Local human authentication; PostgreSQL tests need N42_TEST_DB_DSN."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -108,12 +110,70 @@ def test_login_lockout_and_password_change_revokes_all_sessions(auth_db):
 
 def test_last_admin_cannot_be_removed(auth_db):
     admin_id = local_auth.create_user("sole-admin", "Sole Admin", "long-test-password-123", ("admin",))
-    other_id = local_auth.create_user("second-admin", "Second Admin", "long-test-password-123", ("admin",))
-    local_auth.set_user_roles(other_id, ("viewer",), admin_id)
+    other_id = local_auth.create_user("viewer-user", "Viewer", "long-test-password-123", ("viewer",))
     with pytest.raises(ValueError, match="last admin"):
         local_auth.set_user_roles(admin_id, ("viewer",), other_id)
     with pytest.raises(ValueError, match="last admin"):
         local_auth.disable_user(admin_id, other_id)
+
+
+def test_second_admin_rejected_in_all_provisioning_paths(auth_db):
+    admin_id = local_auth.create_user("sole-admin", "Admin", "long-test-password-123", ("admin",))
+    viewer_id = local_auth.create_user("viewer-user", "Viewer", "long-test-password-123", ("viewer",))
+    with pytest.raises(local_auth.AdminAlreadyExistsError):
+        local_auth.create_user("second-admin", "Admin", "long-test-password-123", ("admin",))
+    with pytest.raises(local_auth.AdminAlreadyExistsError):
+        local_auth.provision_user("provisioned-admin", "Admin", ("admin",), admin_id)
+    with pytest.raises(local_auth.AdminAlreadyExistsError):
+        local_auth.set_user_roles(viewer_id, ("admin",), admin_id)
+    local_auth.set_user_roles(admin_id, ("admin",), admin_id)
+    users = local_auth.list_users()
+    assert len(users) == 2
+    assert [user["id"] for user in users if "admin" in user["roles"]] == [admin_id]
+    assert next(user for user in users if user["id"] == viewer_id)["roles"] == ["viewer"]
+
+
+def test_concurrent_bootstrap_creates_only_one_admin(auth_db):
+    barrier = Barrier(2)
+
+    def bootstrap(index):
+        barrier.wait(timeout=10)
+        try:
+            return local_auth.create_user(f"admin-{index}", "Admin", "long-test-password-123", ("admin",))
+        except local_auth.AdminAlreadyExistsError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(bootstrap, range(2)))
+    assert sum(result is not None for result in results) == 1
+    assert len(local_auth.list_users()) == 1
+
+
+def test_admin_api_rejects_second_admin(auth_db, monkeypatch):
+    monkeypatch.setenv("N42_USER_AUTH_MODE", "local")
+    monkeypatch.setenv("N42_USER_AUTH_ORIGIN", "https://n42.internal")
+    local_auth.create_user("sole-admin", "Admin", "long-test-password-123", ("admin",))
+    viewer_id = local_auth.create_user("viewer-user", "Viewer", "long-test-password-123", ("viewer",))
+    client = TestClient(create_app(), base_url="https://n42.internal")
+    origin = {"Origin": "https://n42.internal"}
+    assert (
+        client.post(
+            "/api/auth/login", json={"username": "sole-admin", "password": "long-test-password-123"}, headers=origin
+        ).status_code
+        == 200
+    )
+    headers = {**origin, "X-CSRF-Token": client.cookies["n42_csrf"]}
+    responses = [
+        client.post(
+            "/api/v1/users",
+            json={"username": "second-admin", "display_name": "Admin", "roles": ["admin"]},
+            headers=headers,
+        ),
+        client.put(f"/api/v1/users/{viewer_id}/roles", json={"roles": ["admin"]}, headers=headers),
+    ]
+    for response in responses:
+        assert response.status_code == 409
+        assert response.json() == {"detail": {"code": "ADMIN_ALREADY_EXISTS"}}
 
 
 def test_app_role_cannot_rewrite_security_audit(auth_db):
@@ -154,6 +214,47 @@ def test_route_policy_rejects_missing_session_and_wrong_role(monkeypatch):
     }
     monkeypatch.setattr(local_auth, "resolve", lambda token: stale_admin)
     assert client.post("/api/v1/users", json={}, headers={"Origin": "https://n42.internal"}).status_code == 403
+
+
+def test_admin_can_ack_close_and_read_devices_but_cannot_manage_devices(monkeypatch):
+    monkeypatch.setenv("N42_USER_AUTH_MODE", "local")
+    monkeypatch.setenv("N42_USER_AUTH_ORIGIN", "https://n42.internal")
+    app = create_app()
+
+    class EmptyRegistry:
+        @staticmethod
+        def load_all():
+            return []
+
+    app.state.device_registry_store = EmptyRegistry()
+    app.state.device_registry_cache = object()
+    admin = {
+        "id": "1",
+        "username": "admin",
+        "roles": ["admin"],
+        "permissions": local_auth.ROLES["admin"],
+        "csrf_hash": local_auth._digest("csrf-token"),
+        "authenticated_at": datetime.now(timezone.utc),
+    }
+    monkeypatch.setattr(local_auth, "resolve", lambda token: admin)
+    client = TestClient(app, base_url="https://n42.internal")
+    client.cookies.set(local_auth.COOKIE_NAME, "test", domain="n42.internal")
+
+    assert local_auth.has_permission(admin, "alert.ack")
+    assert local_auth.has_permission(admin, "alert.close")
+    assert local_auth.has_permission(admin, "device.read")
+    assert not local_auth.has_permission(admin, "device.manage")
+    assert client.get("/api/v1/devices").status_code == 200
+
+    headers = {"Origin": "https://n42.internal", "X-CSRF-Token": "csrf-token"}
+    assert client.post("/api/v1/devices", json={}, headers=headers).json() == {"detail": {"code": "FORBIDDEN"}}
+    device_id = "00000000-0000-4000-8000-000000000001"
+    assert client.patch(f"/api/v1/devices/{device_id}", json={}, headers=headers).json() == {
+        "detail": {"code": "FORBIDDEN"}
+    }
+    assert client.post(f"/api/v1/devices/{device_id}/rotate-token", headers=headers).json() == {
+        "detail": {"code": "FORBIDDEN"}
+    }
 
 
 def test_login_cookie_and_csrf(auth_db, monkeypatch):

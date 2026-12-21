@@ -37,13 +37,14 @@ ROLES = {
         {
             "event.read",
             "alert.read",
+            "alert.ack",
+            "alert.close",
             "rule.read",
             "statistics.read",
             "stream.read",
             "raw.read",
             "system.health.read",
             "device.read",
-            "device.manage",
             "ingest.import",
             "user.manage",
             "audit.read",
@@ -205,6 +206,22 @@ def logout(token: str, actor: dict) -> None:
             _audit(cursor, actor["id"], "logout", "allowed", "user", actor["id"])
 
 
+class AdminAlreadyExistsError(ValueError):
+    """An administrator is already assigned to another account."""
+
+
+def _require_single_admin(cursor, roles, user_id=None):
+    # Share the lock with role changes and disabling the last administrator.
+    # Take the lock even for non-admin roles to serialize all provisioning paths.
+    cursor.execute("SELECT pg_advisory_xact_lock(424242)")
+    if "admin" not in roles:
+        return
+    cursor.execute("""SELECT user_id FROM n42_user_roles
+           WHERE role='admin' AND revoked_at IS NULL""")
+    if any(str(row[0]) != user_id for row in cursor.fetchall()):
+        raise AdminAlreadyExistsError("an admin account already exists")
+
+
 def create_user(
     username: str, display_name: str, password: str, roles: tuple[str, ...], *, dsn: str | None = None
 ) -> str:
@@ -217,6 +234,7 @@ def create_user(
         raise ValueError("invalid roles")
     with closing(psycopg2.connect(dsn or _dsn(), connect_timeout=3)) as connection:
         with connection, connection.cursor() as cursor:
+            _require_single_admin(cursor, roles)
             cursor.execute(
                 "INSERT INTO n42_users(username,display_name,password_hash) VALUES (%s,%s,%s) RETURNING id",
                 (username, display_name, HASHER.hash(password)),
@@ -237,6 +255,7 @@ def provision_user(username: str, display_name: str, roles: tuple[str, ...], act
     temporary = secrets.token_urlsafe(32)
     with closing(psycopg2.connect(_dsn(), connect_timeout=3)) as connection:
         with connection, connection.cursor() as cursor:
+            _require_single_admin(cursor, roles)
             cursor.execute(
                 """INSERT INTO n42_users(username,display_name,password_hash,must_change_password)
                    VALUES (%s,%s,%s,true) RETURNING id""",
@@ -320,7 +339,7 @@ def set_user_roles(user_id: str, roles: tuple[str, ...], actor_id: str) -> None:
         raise ValueError("invalid roles")
     with closing(psycopg2.connect(_dsn(), connect_timeout=3)) as connection:
         with connection, connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(424242)")
+            _require_single_admin(cursor, roles, user_id)
             cursor.execute("SELECT id FROM n42_users WHERE id=%s FOR UPDATE", (user_id,))
             if cursor.fetchone() is None:
                 raise ValueError("user not found")

@@ -1,10 +1,10 @@
 # Đề xuất thiết kế xác thực và phân quyền người dùng N4.2
 
-Trạng thái: **backend triển khai opt-in, chưa bật trên lab đang chạy**, ngày 15/12/2026. Hệ thống chỉ dùng trong mạng nội bộ và hiện chưa có IdP/SSO; tài khoản người dùng do ứng dụng quản lý. UI test độc lập đã được nối đăng nhập, FE chính trong repo không đổi. Token của thiết bị gửi syslog REST, allowlist UDP và tài khoản DB của worker là các danh tính máy riêng. Các phần phân vùng thiết bị, MFA, quyền guard và vận hành LAN vẫn là đề xuất.
+Trạng thái: **backend triển khai opt-in, chưa bật trên lab đang chạy**. Cập nhật role `admin` trong repo ngày 21/12/2026: admin có thể ACK/CLOSE cảnh báo và đọc metadata thiết bị, nhưng không có `device.manage`. Hệ thống chỉ dùng trong mạng nội bộ và hiện chưa có IdP/SSO; tài khoản người dùng do ứng dụng quản lý. UI test độc lập đã được nối đăng nhập, FE chính trong repo không đổi. Token của thiết bị gửi syslog REST, allowlist UDP và tài khoản DB của worker là các danh tính máy riêng. Phân vùng thiết bị, MFA, quyền guard chuyên biệt và vận hành LAN vẫn là đề xuất.
 
 ## Bối cảnh và mục tiêu
 
-Backend hiện có `app/api/admin_auth.py` trả cố định `prototype-admin`, nên các route quản trị thiết bị và import file thực chất chưa xác thực người dùng. ACK/CLOSE trong `app/api/alerts.py` dùng một `N42_LAB_OPERATOR_TOKEN` chung và ghi actor cố định `lab-operator`; không thể quy trách nhiệm cho từng người. Các API đọc event, alert, rule, raw syslog và SSE chưa có quyền người dùng thống nhất. Đặc biệt, raw syslog và thao tác gỡ guard cần quyền hẹp hơn đọc dashboard.
+Trong chế độ `prototype`, `app/api/admin_auth.py` có thể trả actor cố định `prototype-admin`; vì vậy các route quản trị thiết bị và import file chưa xác thực người dùng riêng. ACK/CLOSE theo luồng prototype trong `app/api/alerts.py` dùng một `N42_LAB_OPERATOR_TOKEN` chung và actor `lab-operator`; không thể quy trách nhiệm cho từng người. Chế độ `local` dùng phiên người dùng và RBAC. Raw syslog và thao tác gỡ guard vẫn cần quyền hẹp hơn đọc dashboard.
 
 Thiết kế cần: xác định đúng **ai** đang thao tác; quyết định họ được làm **gì trên tài nguyên nào** ở từng request; ghi lịch sử truy vết; thu hồi quyền/phiên nhanh; giữ luồng SSE hoạt động qua trình duyệt; và không biến token thiết bị thành quyền người dùng. Mọi route mới mặc định từ chối cho tới khi có policy cụ thể. Đây là nguyên tắc được [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) khuyến nghị.
 
@@ -29,7 +29,7 @@ RBAC cấp vai trò cho user; mỗi vai trò chứa permission rõ ràng. Quyế
 | `viewer` | `event.read`, `alert.read`, `rule.read`, `statistics.read`, `stream.read` trong scope được cấp |
 | `operator` | Quyền viewer, `alert.ack`, `alert.close` |
 | `auditor` | `audit.read`, `raw.read`, đọc lịch sử guard trong scope được cấp; không sửa trạng thái |
-| `admin` | `device.manage`, `ingest.import`, `user.grant`, `user.revoke`, cấu hình quyền; quyền đọc phù hợp scope |
+| `admin` | `event.read`, `alert.read`, `alert.ack`, `alert.close`, `rule.read`, `statistics.read`, `stream.read`, `raw.read`, `system.health.read`, `device.read`, `ingest.import`, `user.manage`, `audit.read`, `guard.read`; **không có `device.manage` hoặc `guard.release`** |
 | `guard_resolver` | `guard.read`, `guard.release` theo scope, chỉ khi có lý do và bằng chứng; quyền này cấp riêng, không mặc định cho mọi operator |
 
 Ma trận route đầu tiên:
@@ -43,12 +43,13 @@ Ma trận route đầu tiên:
 | `GET /api/v1/alerts`, detail, evidence/history, statistics, alert SSE/catch-up | `alert.read`/`statistics.read`/`stream.read`, lọc scope/device ở DB |
 | `POST /api/v1/alerts/{id}/ack`, `/close` | `alert.ack`/`alert.close`, CSRF, `expected_version`, actor thật |
 | `GET /api/v1/rules...` | `rule.read` trong scope được phép |
-| `GET/POST/PATCH /api/v1/devices`, rotate-token | `device.read`/`device.manage`; rotate yêu cầu xác thực lại gần đây, audit; token chỉ hiện một lần |
+| `GET /api/v1/devices...` | `device.read`; role `admin` được đọc metadata thiết bị |
+| `POST/PATCH /api/v1/devices...`, rotate-token | `device.manage`; role `admin` giám sát không được cấp quyền này nên các thao tác ghi nhận 403 trong local mode |
 | `POST /api/v1/events/import-file` | `ingest.import`, CSRF, audit; dữ liệu test không đi vào `live` mặc định |
 | `POST /api/v1/events/ingest` | Chỉ dùng danh tính **device** như hiện tại; user session không cấp quyền gửi log thay thiết bị |
 | API guard được đề xuất | `guard.read` cho blocker, `guard.release` cho thao tác có bằng chứng |
 
-Nếu sau này có API rule write, bắt đầu với permission riêng `rule.publish`; không tái sử dụng `rule.read` hoặc `device.manage`.
+Nếu sau này có API rule write, bắt đầu với permission riêng `rule.publish`; không tái sử dụng `rule.read` hoặc `device.manage`. Permission `device.manage` được giữ tách biệt và không nằm trong role `admin` hiện tại.
 
 ## Thành phần backend và dữ liệu
 

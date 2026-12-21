@@ -42,6 +42,8 @@ def create(body: NewUser, request: Request):
     actor = _actor(request)
     try:
         user_id, temporary = local_auth.provision_user(body.username, body.display_name, body.roles, actor["id"])
+    except local_auth.AdminAlreadyExistsError:
+        raise HTTPException(409, detail={"code": "ADMIN_ALREADY_EXISTS"}) from None
     except ValueError:
         raise HTTPException(422, detail={"code": "INVALID_USER"}) from None
     except psycopg2.errors.UniqueViolation:
@@ -56,6 +58,8 @@ def change_roles(user_id: UUID, body: RolesChange, request: Request):
     actor = _actor(request)
     try:
         local_auth.set_user_roles(str(user_id), body.roles, actor["id"])
+    except local_auth.AdminAlreadyExistsError:
+        raise HTTPException(409, detail={"code": "ADMIN_ALREADY_EXISTS"}) from None
     except ValueError:
         raise HTTPException(422, detail={"code": "INVALID_USER_OR_ROLES"}) from None
     except psycopg2.Error:
