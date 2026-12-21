@@ -1,0 +1,13 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\ngoch\Downloads\VNPT NET\telecom-alert-correlation-n42\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\ngoch\Downloads\VNPT NET\.codex-tmp\n42-73-demo-main-f751fe8
+configfile: pytest.ini
+plugins: anyio-4.16.0, platformdirs-4.14.5, asyncio-1.5.0, cov-7.1.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 2 items
+
+tests/test_n42_73_cisco_db_api.py::test_committed_cisco_database PASSED  [ 50%]
+tests/test_n42_73_cisco_db_api.py::test_http_list_and_detail PASSED      [100%]
+
+============================== 2 passed in 1.33s ==============================

@@ -2,6 +2,14 @@
 
 Các log pytest, kết quả SQL/HTTP, cursor phân trang và Network JSON được lưu trong từng thư mục kiểm thử. Ảnh giao diện và DevTools được đóng gói riêng để giảm dung lượng repository.
 
+## Nghiệm thu cuối trên bản dựng demo (21/12/2026)
+
+- SHA FE/BE `f751fe8a00cf93cf818adc39cc3a584d23ce6194`, 2/2 locator PASS.
+- [Metadata môi trường](n42-73-demo-final-20261221/demo-environment.txt), [SQL](n42-73-demo-final-20261221/demo-database.json), [API list](n42-73-demo-final-20261221/demo-api-list.json), [detail UP](n42-73-demo-final-20261221/demo-api-detail-up.json), [detail DOWN](n42-73-demo-final-20261221/demo-api-detail-down.json), [HAR đã lược bỏ User-Agent](n42-73-demo-final-20261221/demo-network-sanitized.har), [log pytest UTF-8](n42-73-demo-final-20261221/demo-pytest.txt).
+- ZIP `N42-73-DEMO-EVIDENCE-20261221.zip` (625.404 byte), SHA-256 `228bed03b118aef528611384f789490fdae1e93c2fbd863028c656e09c1064cc`. Gồm 4 ảnh PNG và dữ liệu nghiệm thu gốc, đã kiểm tra từng SHA-256 theo [manifest của ZIP](n42-73-demo-final-20261221/demo-evidence-manifest.json). HAR gốc và log pytest UTF-16 gốc có trong ZIP. Bản HAR trong repository đã lược bỏ header User-Agent, giữ nguyên thông tin đối soát DB/API/UI; bản log UTF-8 giữ nguyên nội dung. SHA-256 của bản HAR trong repository là `60308820147b76951eac7a4e4753da1ea2cbf6471803dca54f2e74f9b240bd70`, của log TXT là `cc3c2d287b3b34f9375290814cb7134dbdf3c3ceb1b2a7bdfe12159de36474f1`.
+- [Tải bộ minh chứng nghiệm thu cuối N42-73 trên Google Drive](https://drive.google.com/file/d/1fIfilGNknlnGniMO8Hv80T-tbsSouySQ/view?usp=drive_link). Dung lượng và SHA-256 của ZIP tải từ Drive đã được đối chiếu và khớp bản lưu cục bộ.
+- [Jira N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73) chứa ZIP (attachment ID `10085`), HAR (`10086`), ảnh bảng (`10087`), modal UP (`10088`) và modal DOWN (`10089`).
+
 ## Ảnh minh chứng
 
 <a id="image-archive"></a>

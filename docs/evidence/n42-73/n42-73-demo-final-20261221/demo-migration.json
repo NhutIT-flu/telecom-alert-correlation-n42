@@ -1,0 +1,37 @@
+{
+  "tables": {
+    "sql": "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND (table_name IN ('events','raw_syslogs','n42_users') OR table_name ILIKE '%migration%' OR table_name ILIKE '%schema_version%') ORDER BY table_name",
+    "rows": [
+      {
+        "table_name": "events"
+      },
+      {
+        "table_name": "raw_syslogs"
+      }
+    ]
+  },
+  "indexes": {
+    "sql": "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' AND tablename='events' AND indexname IN ('idx_events_live_effective_ts_v2','idx_events_live_hostname_effective_ts_v2') ORDER BY indexname",
+    "rows": [
+      {
+        "indexname": "idx_events_live_effective_ts_v2",
+        "indexdef": "CREATE INDEX idx_events_live_effective_ts_v2 ON public.events USING btree (effective_ts DESC, received_at DESC, id DESC) WHERE ((correlation_scope)::text = 'live'::text)"
+      },
+      {
+        "indexname": "idx_events_live_hostname_effective_ts_v2",
+        "indexdef": "CREATE INDEX idx_events_live_hostname_effective_ts_v2 ON public.events USING btree (hostname, effective_ts DESC, received_at DESC, id DESC) WHERE ((correlation_scope)::text = 'live'::text)"
+      }
+    ]
+  },
+  "effective_ts": {
+    "sql": "SELECT column_name,is_generated,generation_expression FROM information_schema.columns WHERE table_schema='public' AND table_name='events' AND column_name='effective_ts'",
+    "rows": [
+      {
+        "column_name": "effective_ts",
+        "is_generated": "ALWAYS",
+        "generation_expression": "COALESCE(event_time, received_at)"
+      }
+    ]
+  },
+  "captured_at": "2026-12-21T03:51:16.255605+00:00"
+}
