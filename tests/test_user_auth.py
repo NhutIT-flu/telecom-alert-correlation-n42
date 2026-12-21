@@ -245,6 +245,8 @@ def test_admin_can_ack_close_and_read_devices_but_cannot_manage_devices(monkeypa
     assert local_auth.has_permission(admin, "device.read")
     assert not local_auth.has_permission(admin, "device.manage")
     assert client.get("/api/v1/devices").status_code == 200
+    assert client.get("/api/v1/udp-sources").json() == []
+    assert client.post("/api/v1/udp-sources", json={}).json() == {"detail": {"code": "INVALID_ORIGIN"}}
 
     headers = {"Origin": "https://n42.internal", "X-CSRF-Token": "csrf-token"}
     assert client.post("/api/v1/devices", json={}, headers=headers).json() == {"detail": {"code": "FORBIDDEN"}}
@@ -255,6 +257,9 @@ def test_admin_can_ack_close_and_read_devices_but_cannot_manage_devices(monkeypa
     assert client.post(f"/api/v1/devices/{device_id}/rotate-token", headers=headers).json() == {
         "detail": {"code": "FORBIDDEN"}
     }
+    admin["permissions"] = local_auth.ROLES["operator"]
+    assert client.get("/api/v1/udp-sources").status_code == 403
+    assert client.post("/api/v1/udp-sources", json={}, headers=headers).status_code == 403
 
 
 def test_login_cookie_and_csrf(auth_db, monkeypatch):

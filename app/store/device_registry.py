@@ -25,6 +25,10 @@ class DeviceNotFoundError(LookupError):
     pass
 
 
+class UdpSourceOnlyError(ValueError):
+    pass
+
+
 class DeviceRegistryStore:
     def __init__(self, dsn=None, *, connection=None):
         self.dsn, self.connection = dsn, connection
@@ -83,7 +87,7 @@ class DeviceRegistryStore:
             if digest and digest == other.auth.token_sha256:
                 raise DeviceConflictError("token", "digest collision")
 
-    def _mutate(self, request, actor, *, device_id=None, rotate=False, create_id=None):
+    def _mutate(self, request, actor, *, device_id=None, rotate=False, create_id=None, udp_only=False):
         new_token = None
         with self.transaction() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(7215)")
@@ -92,13 +96,16 @@ class DeviceRegistryStore:
             if device_id is None:
                 device_id = create_id or uuid4()
                 hostname, metadata = request.hostname, request.to_metadata(actor=actor)
-                new_token, metadata["auth"] = self._token()
+                if not udp_only:
+                    new_token, metadata["auth"] = self._token()
                 create = True
             else:
                 current = next((r for r in rows if str(r["id"]) == str(device_id)), None)
                 if current is None:
                     raise DeviceNotFoundError()
                 meta = metadata_for_row(current)
+                if udp_only and meta.channels != ["udp"]:
+                    raise UdpSourceOnlyError()
                 data = dict(
                     hostname=current["hostname"],
                     status=meta.status,
@@ -136,6 +143,12 @@ class DeviceRegistryStore:
 
     def update(self, device_id, request, actor):
         return self._mutate(request, actor, device_id=device_id)[0]
+
+    def create_udp_source(self, request, actor):
+        return self._mutate(request, actor, udp_only=True)[0]
+
+    def update_udp_source(self, device_id, request, actor):
+        return self._mutate(request, actor, device_id=device_id, udp_only=True)[0]
 
     def rotate(self, device_id, actor):
         return self._mutate(None, actor, device_id=device_id, rotate=True)

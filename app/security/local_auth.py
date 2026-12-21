@@ -45,6 +45,7 @@ ROLES = {
             "raw.read",
             "system.health.read",
             "device.read",
+            "udp_source.manage",
             "ingest.import",
             "user.manage",
             "audit.read",

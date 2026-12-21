@@ -17,6 +17,7 @@ from app.api.event_raws import router as event_raws_router
 from app.api.alerts import router as alerts_router
 from app.api.statistics import router as statistics_router
 from app.api.devices import router as devices_router
+from app.api.devices import udp_router
 from app.api.user_auth import router as user_auth_router
 from app.api.users import router as users_router
 from app.security.http_policy import local_auth_middleware
@@ -476,6 +477,7 @@ def create_app(
         application.state.device_registry_store_factory = device_registry_store_factory
     if os.getenv("N42_ENABLE_DEVICE_REGISTRY_API", "true").lower() not in ("false", "0", "no"):
         application.include_router(devices_router, prefix="/api")
+        application.include_router(udp_router, prefix="/api")
     application.include_router(pipeline_health_router, prefix="/api")
     application.state.ingest_rate_limiter = InMemoryRateLimiter(build_rate_limit_config_from_env())
     application.state.ingest_metrics = ingest_metrics
