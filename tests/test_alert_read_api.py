@@ -100,13 +100,13 @@ def test_get_alert_and_events_enforce_live_scope_and_omit_raw_payload(monkeypatc
     def fake_read(sql: str, params: tuple = ()):
         captured_sql.append(sql)
         if "FROM alerts WHERE id=%s" in sql:
-            return [{"id": alert_id, "incident_name": "LinkFlap", "correlation_scope": "live"}]
+            return [{"id": alert_id, "incident_name": "LinkFlap", "severity": 3, "correlation_scope": "live"}]
         if "FROM alert_events ae" in sql:
             return [
                 {
                     "event_id": ev_id,
                     "event_received_at": ts,
-                    "relation_type": "evidence",
+                    "relation_type": "correlated",
                     "evidence_active": True,
                     "matched_at": ts,
                     "invalidated_at": None,
