@@ -1,0 +1,34 @@
+{
+  "captured_at": "2026-12-19T04:44:50.168445Z",
+  "method": "GET",
+  "url": "http://127.0.0.1:18000/api/v1/events?from=2026-11-13T02%3A06%3A45Z&to=2026-11-13T02%3A06%3A46Z&hostname=127.0.0.1&vendor=cisco&limit=1",
+  "status": 200,
+  "content_type": "application/json",
+  "body": {
+    "items": [
+      {
+        "id": "e34a8c01-030e-4574-a977-efe984eae166",
+        "event_timestamp": "2026-11-13T02:06:45.832000Z",
+        "received_at": "2026-12-17T16:37:20.356451Z",
+        "source_ip": "127.0.0.1",
+        "hostname": "127.0.0.1",
+        "facility": null,
+        "severity": null,
+        "vendor_severity": 3,
+        "timestamp_origin": "INFERRED",
+        "interface": "TenGigE0/1/0/4",
+        "state": "UP",
+        "severity_label": "UNKNOWN",
+        "vendor": "cisco",
+        "program": "ifmgr",
+        "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+        "category": "link_status",
+        "message": "Interface TenGigE0/1/0/4, changed state to Up",
+        "parse_status": "parsed"
+      }
+    ],
+    "next_cursor": "eyJ0cyI6IjIwMjYtMTEtMTNUMDI6MDY6NDUuODMyMDAwKzAwOjAwIiwicmVjIjoiMjAyNi0xMi0xN1QxNjozNzoyMC4zNTY0NTErMDA6MDAiLCJpZCI6ImUzNGE4YzAxLTAzMGUtNDU3NC1hOTc3LWVmZTk4NGVhZTE2NiIsImZoIjoiMDQzNGMwOTllNjJiZGE3OCJ9",
+    "has_more": true,
+    "total_matched": null
+  }
+}

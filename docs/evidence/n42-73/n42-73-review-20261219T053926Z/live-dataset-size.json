@@ -1,0 +1,7 @@
+{
+  "captured_at": "2026-12-19T05:44:13.160620+00:00",
+  "sql": "SELECT count(*),min(effective_ts),max(effective_ts) FROM public.events WHERE correlation_scope='live'",
+  "count": 2,
+  "first_effective_ts": "2026-11-13 02:06:45.781000+00:00",
+  "last_effective_ts": "2026-11-13 02:06:45.832000+00:00"
+}
