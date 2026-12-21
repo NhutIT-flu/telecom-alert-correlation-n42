@@ -1,0 +1,50 @@
+[
+  {
+    "name": "live-table-rows",
+    "status": "PASS",
+    "actual": [
+      "\t09:06:45\t\nUNKNOWN\n\t127.0.0.1\tcisco\t127.0.0.1\tifmgr\tInterface TenGigE0/1/0/4, changed state to Up",
+      "\t09:06:45\t\nUNKNOWN\n\t127.0.0.1\tcisco\t127.0.0.1\tifmgr\tInterface TenGigE0/1/0/4, changed state to Down"
+    ]
+  },
+  {
+    "name": "live-filter",
+    "status": "PASS",
+    "actual": "Two rows UP then DOWN in API Lab"
+  },
+  {
+    "name": "modal-UP",
+    "status": "PASS",
+    "actual": "UUID e34a8c01-030e-4574-a977-efe984eae166 and state UP"
+  },
+  {
+    "name": "modal-DOWN",
+    "status": "PASS",
+    "actual": "UUID 8a52dc80-99f1-49d4-b218-bcf055bfe49b and state DOWN"
+  },
+  {
+    "name": "vendor-defect-before",
+    "status": "FAIL",
+    "actual": "CISCO produced 0 rows; defect reproduced."
+  },
+  {
+    "name": "empty-host",
+    "status": "PASS",
+    "actual": "No rows when hostname does not exist; two rows after changing back"
+  },
+  {
+    "name": "rapid-filter-change",
+    "status": "PASS",
+    "actual": "Latest hostname filter wins after consecutive changes"
+  },
+  {
+    "name": "events-api-error-retry",
+    "status": "PASS",
+    "actual": "Blocked real Events request, error visible, unblocked retry restores both rows"
+  },
+  {
+    "name": "fixture-pagination",
+    "status": "PASS",
+    "actual": "Mock fixture UI page 2, page 1, filter change resets page number"
+  }
+]

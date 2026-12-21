@@ -1,0 +1,42 @@
+........................................................................ [  6%]
+........................................................................ [ 12%]
+............................................................... [ 17%]
+........................................................................ [ 23%]
+................................................................................................................... [ 32%]
+........................................................................ [ 38%]
+........................................................................ [ 45%]
+.................................................................................................................... [ 54%]
+.........sssss........................................... [ 59%]
+........................................................................ [ 65%]
+........................................................................ [ 71%]
+........................................................................ [ 77%]
+........................................................................ [ 83%]
+........................................................................ [ 89%]
+............................................................... [ 94%]
+.............................................................            [100%]
+============================== warnings summary ===============================
+.venv-test\Lib\site-packages\fastapi\telemetry\_api.py:10
+  C:\Projects\n42_vnpt\telecom-alert-correlation-n42\.venv-test\Lib\site-packages\fastapi\telemetry\_api.py:10: DeprecationWarning: The opentelemetry._logs module is deprecated since version 1.46.0 and will be removed in a future release. Use opentelemetry.logs instead.
+    from opentelemetry._logs import Logger, LoggerProvider, SeverityNumber
+
+.venv-test\Lib\site-packages\starlette\testclient.py:45
+  C:\Projects\n42_vnpt\telecom-alert-correlation-n42\.venv-test\Lib\site-packages\starlette\testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+tools\qa_generator\control.py:18
+  C:\Projects\n42_vnpt\telecom-alert-correlation-n42\tools\qa_generator\control.py:18: DeprecationWarning: 'telnetlib' is deprecated and slated for removal in Python 3.13
+    import telnetlib
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================ slowest 10 durations =============================
+31.20s call     tests/test_worker_retry.py::test_legacy_receipt_at_one_mib_survives_two_owner_replacements
+24.06s call     tests/test_worker_retry.py::test_hundred_events_five_rules_commit_exactly_once
+23.81s call     tests/test_input_metrics.py::test_hundred_events_five_rules_counts_committed_results_not_attempts
+18.91s call     tests/test_bgp_postgres.py::test_large_candidate_loads_history_without_losing_evidence
+11.32s call     tests/test_timescaledb_integration.py::test_commit_and_restart_preserve_event_locator
+9.23s call     tests/test_timescaledb_integration.py::test_compose_bootstrap_and_storage_integrity
+8.81s call     tests/test_device_auth_correlation.py::test_authenticated_udp_rest_noise_and_per_device_recovery_guard
+6.61s call     tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_slow_consumer_does_not_timeout
+5.47s setup    tests/test_alert_update_stream_timescaledb_integration.py::test_event_stream_end_to_end_with_ios_xr_samples
+5.43s call     tests/test_n42_25_juniper_storage_validation.py::test_juniper_up_down_storage_v2_timescaledb_validation
+1190 passed, 5 skipped, 3 warnings, 3186 subtests passed in 426.91s (0:07:06)

@@ -1,0 +1,13 @@
+{
+  "captured_at": "2026-12-19T05:42:36.059572Z",
+  "method": "GET",
+  "url": "http://127.0.0.1:18000/api/v1/events/8a52dc80-99f1-49d4-b218-bcf055bfe49b?event_timestamp=2026-11-13T02%3A06%3A45.781000Z&received_at=2000-01-01T00%3A00%3A00Z",
+  "status": 404,
+  "content_type": "application/json",
+  "body": {
+    "detail": {
+      "code": "EVENT_NOT_FOUND",
+      "message": "Event not found"
+    }
+  }
+}

@@ -59,7 +59,7 @@ SEVERITY_NUMBER_TO_NORMALIZED: dict[int, NormalizedSeverityType] = {
 
 # Regex kiểm tra PRI hợp lệ (0 hoặc 1-191, không leading zero)
 RE_PRI_PREFIX = re.compile(r"^<(?P<pri_str>[^>]*)>(?P<rest>.*)$", re.DOTALL)
-RE_VALID_PRI = re.compile(r"^(?:0|[1-9]\d{0,2})$")
+RE_VALID_PRI = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
 RE_CISCO_SEQ_PREFIX = re.compile(r"^\d+:\s*(?P<rest>.*)$", re.DOTALL)
 
 # Regex nhận diện định dạng ngoài phạm vi Cisco (ví dụ Fortinet KV hoặc chữ ký Juniper Junos)
@@ -639,7 +639,7 @@ def _strip_trailing_newline_and_validate_chars(raw: str) -> Optional[str]:
 
     if not work_raw or not work_raw.strip() or "\x00" in work_raw or "\r" in work_raw or "\n" in work_raw:
         return None
-    if any(ord(ch) < 32 for ch in work_raw):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in work_raw):
         return None
     return work_raw
 
@@ -734,7 +734,11 @@ def parse_cisco_syslog(
     if len(raw) == 0:
         return _make_cisco_fallback(raw, source_ip, received_at, "empty_input")
 
-    if len(raw.encode("utf-8")) > MAX_CISCO_PAYLOAD_BYTES:
+    try:
+        payload_size = len(raw.encode("utf-8"))
+    except UnicodeEncodeError:
+        return _make_cisco_fallback(raw, source_ip, received_at, "malformed_header")
+    if payload_size > MAX_CISCO_PAYLOAD_BYTES:
         return _make_cisco_fallback(raw, source_ip, received_at, "payload_too_large")
 
     work_raw = _strip_trailing_newline_and_validate_chars(raw)
