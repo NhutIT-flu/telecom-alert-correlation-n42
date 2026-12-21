@@ -1,0 +1,21 @@
+Ticket: N42-73 — final demo acceptance
+Date: 2026-12-21 (ICT UTC+7)
+Demo source confirmed by QA: latest main, local FE and BE.
+Frontend SHA: f751fe8a00cf93cf818adc39cc3a584d23ce6194
+Backend SHA: f751fe8a00cf93cf818adc39cc3a584d23ce6194
+Source: Git archive of origin/main, SHA verified with git ls-remote.
+PR #62 merge: bf727d7; PR #60 head b88fbd2 is not an ancestor of this main SHA.
+Frontend: http://127.0.0.1:18173 (Vite, API Lab, Cisco IOS-XE, severity all)
+Backend: http://127.0.0.1:18080 (Uvicorn, HTTP /api/health 200)
+Vite proxy: http://127.0.0.1:18080; package-lock.json matched existing installed dependencies.
+OS: Windows; Python 3.12.10; Chrome headless via real DevTools Protocol.
+Backend launch: python -m uvicorn app.main:app --host 127.0.0.1 --port 18080 --lifespan off
+Reason: QA database role is read-only. Pipeline startup and UDP ingestion are outside this read-only DB/API/UI acceptance run.
+Dependencies added to isolated demo environment: argon2-cffi==25.1.0, tzdata==2026.6, as pinned by main requirements.
+Database: lab n42 (192.168.79.130:5432), PostgreSQL 16.15; TimescaleDB 2.31.0.
+Schema: Storage v2, events primary key (id, received_at), raw_syslogs; effective_ts generated COALESCE(event_time, received_at).
+Migration characteristics verified: 20261201_n42_storage_v2_fresh.sql and 20261213_n42_67_events_query_index.sql (both required live query indexes present); no migration ledger visible to reader, so migration execution history is not independently verified.
+DB test started: 2026-12-21T03:49:18.181945Z (10:49:18 ICT).
+HTTP list and detail: pytest 2 passed in 1.33s (includes DB locator test).
+UI evidence: browser network capture timestamps recorded in demo-network.har.
+Scope: N42-35 original UP/DOWN locator pair; read-only DB and HTTP, no new writes or replay.

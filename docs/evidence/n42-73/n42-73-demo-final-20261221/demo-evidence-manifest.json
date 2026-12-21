@@ -1,0 +1,72 @@
+﻿[
+    {
+        "file":  "demo-api-detail-down.json",
+        "bytes":  971,
+        "sha256":  "29b22d06c2e9bf7c11d6e9aae92dea2381336b23f6df2e75d740c512e40d2b1d"
+    },
+    {
+        "file":  "demo-api-detail-up.json",
+        "bytes":  967,
+        "sha256":  "1fe413f7557263f99c396759191961eb352bcf1e038b59907800f47ddae8fcdc"
+    },
+    {
+        "file":  "demo-api-list.json",
+        "bytes":  1860,
+        "sha256":  "67282e6c6fc6a114471e58da712322ac18cadcd970b3d7d477f17c4fed211aee"
+    },
+    {
+        "file":  "demo-database.json",
+        "bytes":  5072,
+        "sha256":  "51c07643e6c1acfa9dacf42b9d0a13149bf111fbf7b6dbf2b95f18010829553b"
+    },
+    {
+        "file":  "demo-database-expected-list.json",
+        "bytes":  2574,
+        "sha256":  "c956359f83952c62fca4152c97e18f027d7cfea17af4a46bde055578649e80d2"
+    },
+    {
+        "file":  "demo-environment.txt",
+        "bytes":  1806,
+        "sha256":  "53db2dda33f4274599e3d6f0763d3829f628c4706bd75d42071189cd8c255930"
+    },
+    {
+        "file":  "demo-migration.json",
+        "bytes":  1676,
+        "sha256":  "d8bfd49bd6cd1c4a9a1932c0f9747654bb5fda07a66ce2519d8f0823867f4766"
+    },
+    {
+        "file":  "demo-network.har",
+        "bytes":  18670,
+        "sha256":  "781419f1df94805ce4d22f117f567edd1bf53b2461f84abf50f6ccaba34a9994"
+    },
+    {
+        "file":  "demo-pytest.log",
+        "bytes":  1682,
+        "sha256":  "df4a762e5cbf4f2117882ccdb71dcff5c35cf3d1e7ef9862837e2bd4a65e21d9"
+    },
+    {
+        "file":  "demo-ui-down.png",
+        "bytes":  186200,
+        "sha256":  "7103543f0eca7620df7853c81605ee2c66b1b8fd47dd21ca89515842ff8badbc"
+    },
+    {
+        "file":  "demo-ui-results.json",
+        "bytes":  9025,
+        "sha256":  "3070155eaf56a47f6f56bd1b5084de6d271aae4edae29f8ddcc005b8d631f2f7"
+    },
+    {
+        "file":  "demo-ui-source.png",
+        "bytes":  135754,
+        "sha256":  "66795daf7dbc58333b9802ac4cea6194a9a5ddce9ee281d749f6b4d70ce35cf9"
+    },
+    {
+        "file":  "demo-ui-table.png",
+        "bytes":  129548,
+        "sha256":  "593e2a80ce529e7b5aa79ca3e89b190e57eca7d7e281365f3592e2aad390899d"
+    },
+    {
+        "file":  "demo-ui-up.png",
+        "bytes":  186246,
+        "sha256":  "f35f6d16bf27b4c92a5287014e4423341afce4e00736b0394b8fd46303af508a"
+    }
+]

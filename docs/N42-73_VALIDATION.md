@@ -3,14 +3,14 @@
 | Thông tin | Giá trị |
 | --- | --- |
 | Ticket | [N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73) |
-| Ngày thực hiện | 19/12/2026 |
+| Ngày thực hiện | 19/12/2026; nghiệm thu cuối ngày 21/12/2026 |
 | Chủ trì kiểm thử | Ngô Châu Kiệt – QA Lead |
 | Phối hợp | Phạm Tấn Thành (BE2), Lê Khắc Huy (FE), Nguyễn Duy Minh (BE3 – severity) |
 | Nhánh | `qa/N42-73-cisco-db-api-ui-validation` |
-| SHA bản dựng đối chiếu | `58321465eb986bfeb77d41161282b2d5c9919073` |
+| SHA bản dựng đối chiếu | Kiểm thử ban đầu: `58321465eb986bfeb77d41161282b2d5c9919073`; demo cuối FE/BE: `f751fe8a00cf93cf818adc39cc3a584d23ce6194` |
 | Hồ sơ thiết kế | [N42-73_DESIGN.md](N42-73_DESIGN.md) |
 | Đầu vào | [N42-35_VALIDATION.md, mục 10](N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live) |
-| Trạng thái | Review lần 4: 9/10, duyệt retest 3/3 lỗi FE với PR #60 tại `b88fbd2`. Hai ca TimescaleDB cô lập và UI API Lab 12 trang đều PASS. Còn xác nhận bản dựng sau merge và bước review/bàn giao. Hồ sơ chờ lệnh commit, push và Draft PR |
+| Trạng thái | TL chấp nhận phần kiểm thử và hồ sơ PR #62. Nghiệm thu demo cuối 21/12/2026 PASS 2/2 locator; Jira N42-73 Done, đã bàn giao bằng chứng cho N42-79. Xem mục 18. Hồ sơ nghiệm thu cuối đang chờ PR bổ sung tài liệu và minh chứng. |
 
 **Lưu trữ minh chứng:** ảnh UI, modal và DevTools được đóng gói trong ZIP riêng `N42-73-UI-EVIDENCE-20261219.zip`. [Tải ZIP minh chứng trên Google Drive](https://drive.google.com/file/d/19pkJS4MSbpuh8z1nJpldAIutH3bFomd_/view?usp=sharing). QA đã tải lại từ Drive và xác nhận đủ 24 ảnh, kích thước và SHA-256 khớp bản ZIP local. [Danh mục ảnh, cấu trúc ZIP và SHA-256](evidence/n42-73/N42-73_EVIDENCE_INDEX.md#image-archive). Các kết quả SQL, JSON HTTP/Network và log pytest được lưu trong repository để đối chiếu trực tiếp.
 
@@ -591,3 +591,46 @@ QA tự thao tác trên `http://localhost:18173`, API trỏ DB test qua `http://
 | Duyệt toàn bộ 12 trang UI | Mỗi trang đúng 5 UUID theo SQL, trang cuối nút Trang sau disabled, Network cuối `has_more=false`, `next_cursor=null` | PASS – [ảnh trang 12](evidence/n42-73/N42-73_EVIDENCE_INDEX.md#image-archive) (ZIP `n42-73/n42-73-isolated-manual-20261219/ui-api-page-12.png`), [Network](evidence/n42-73/n42-73-isolated-manual-20261219/isolated-ui-network.json), [kết quả](evidence/n42-73/n42-73-isolated-manual-20261219/isolated-ui-results.json) |
 
 **TC-73-10 UI nhiều trang PASS.** Tiến độ ca 34/34 (100%), tổng ticket 30/37 (81%), checklist xử lý review 7/7 (100%). Khi kiểm tra GitHub lần cuối, `main` vẫn là `5832146`, PR #60 head `b88fbd2`; hạng mục xác nhận bản dựng tích hợp sau merge còn chờ. Hồ sơ sẵn sàng gửi TL review ở dạng Draft PR khi QA giao lệnh.
+
+## 18. Nghiệm thu cuối trên bản dựng demo (21/12/2026)
+
+TL đã chấp nhận hồ sơ PR #62 theo xác nhận của QA. QA chốt bản demo chạy local từ `main` mới nhất. GitHub xác nhận SHA FE và BE cùng là `f751fe8a00cf93cf818adc39cc3a584d23ce6194`; checkout cô lập bằng Git archive từ đúng SHA. PR #62 đã merge tại `bf727d7`. PR #60 head `b88fbd2` chưa nằm trong lịch sử SHA này. Kết quả dưới đây là lượt nghiệm thu thực tế trên `main`, tách biệt kết quả retest PR #60 ngày 19/12.
+
+### 18.1. Môi trường và migration
+
+| Mục | Actual | Kết quả |
+| --- | --- | --- |
+| Thời điểm bắt đầu đối soát DB | 21/12/2026 10:49:18 ICT (03:49:18 UTC) | Ghi nhận |
+| Frontend / Backend | Windows local, Vite `http://127.0.0.1:18173`, API `http://127.0.0.1:18080`, `/api/health` 200 | PASS |
+| Nguồn UI | API Lab, request HTTP qua Vite proxy | PASS |
+| DB | Lab `n42`, PostgreSQL 16.15, TimescaleDB 2.31.0; role QA chỉ đọc | PASS |
+| Storage v2 | `events` PK `(id, received_at)`, bảng `raw_syslogs`, `effective_ts` generated từ `COALESCE(event_time, received_at)` | PASS |
+| Migration query N42-67 | Hai index `idx_events_live_effective_ts_v2`, `idx_events_live_hostname_effective_ts_v2` hiện diện, đúng biểu thức và điều kiện scope live | PASS kiểm tra cấu trúc |
+
+Cấu trúc DB phù hợp migration `20261201_n42_storage_v2_fresh.sql` và `20261213_n42_67_events_query_index.sql`; tài khoản đọc chưa thấy bảng lịch sử migration để xác minh độc lập thời điểm áp dụng. Backend được khởi động `--lifespan off` để dùng role QA chỉ đọc theo phạm vi đối soát DB/API/UI, với dependency mới `argon2-cffi` và `tzdata` theo requirements tại SHA demo. Kiểm thử khởi động pipeline đầy đủ và UDP thuộc lượt smoke test N42-79. Xem [metadata môi trường](evidence/n42-73/n42-73-demo-final-20261221/demo-environment.txt) và [SQL kiểm tra migration](evidence/n42-73/n42-73-demo-final-20261221/demo-migration.json).
+
+### 18.2. Expected/Actual hai locator N42-35
+
+Bộ lọc: hostname `127.0.0.1`, From UTC `2026-11-13T02:06:45Z`, To UTC `2026-11-13T02:06:46Z`, Cisco IOS-XE, severity tất cả. Cả hai locator có `received_at=2026-12-17T16:37:20.356451Z`.
+
+| Trường | Expected UP | Actual DB → API list/detail → UI | Expected DOWN | Actual DB → API list/detail → UI |
+| --- | --- | --- | --- | --- |
+| ID | `e34a8c01-030e-4574-a977-efe984eae166` | Khớp đủ 3 tầng | `8a52dc80-99f1-49d4-b218-bcf055bfe49b` | Khớp đủ 3 tầng |
+| Hostname / vendor | `127.0.0.1` / `cisco` | Khớp | `127.0.0.1` / `cisco` | Khớp |
+| Interface / state | `TenGigE0/1/0/4` / UP | Khớp | `TenGigE0/1/0/4` / DOWN | Khớp |
+| Severity / vendor severity / nhãn | `null` / `3` / `UNKNOWN` | DB/API đúng giá trị, UI `UNKNOWN` | `null` / `3` / `UNKNOWN` | DB/API đúng giá trị, UI `UNKNOWN` |
+| Event time UTC | `2026-11-13T02:06:45.832000Z` | DB/API khớp; UI `.832Z` | `2026-11-13T02:06:45.781000Z` | DB/API khớp; UI `.781Z` |
+| Received at UTC | `2026-12-17T16:37:20.356451Z` | DB/API khớp; UI `.356Z` | `2026-12-17T16:37:20.356451Z` | DB/API khớp; UI `.356Z` |
+| Kết quả | **PASS** | **PASS** | **PASS** | **PASS** |
+
+SQL xác nhận 2/2 locator và raw creator hash theo baseline. API list và detail từng locator HTTP 200; hai bài pytest đối soát trực tiếp **2 passed in 1.33s**. Dashboard hiển thị đúng hai sự kiện UP trước DOWN. Network ghi nhận `vendor=CISCO`, HTTP 200 và đủ 2/2 ID; backend tại SHA demo chuẩn hóa vendor chữ thường, nên bộ lọc đạt trên bản dựng này. UI modal lấy dữ liệu từ list response, detail endpoint được đối chiếu độc lập. HAR ghi nhận request thống kê HTTP 200; không chạy lại ca mô phỏng lỗi nguồn/KPI trong lượt nghiệm thu này.
+
+### 18.3. Minh chứng
+
+- [SQL DB hai locator](evidence/n42-73/n42-73-demo-final-20261221/demo-database.json), [SQL tập expected theo bộ lọc](evidence/n42-73/n42-73-demo-final-20261221/demo-database-expected-list.json).
+- [HTTP list](evidence/n42-73/n42-73-demo-final-20261221/demo-api-list.json), [detail UP](evidence/n42-73/n42-73-demo-final-20261221/demo-api-detail-up.json), [detail DOWN](evidence/n42-73/n42-73-demo-final-20261221/demo-api-detail-down.json).
+- [Log pytest (bản UTF-8)](evidence/n42-73/n42-73-demo-final-20261221/demo-pytest.txt), [HAR từ Chrome DevTools Protocol (bản dùng cho repository)](evidence/n42-73/n42-73-demo-final-20261221/demo-network-sanitized.har), [kết quả UI](evidence/n42-73/n42-73-demo-final-20261221/demo-ui-results.json). Bản HAR trong repository đã lược bỏ header `User-Agent` gây cảnh báo nhầm phiên bản Chrome thành địa chỉ IP, giữ nguyên các request, response và timestamp. Log pytest được chuyển mã từ UTF-16 sang UTF-8, giữ nguyên nội dung.
+- [Danh mục và SHA-256 của các minh chứng gốc trong ZIP](evidence/n42-73/n42-73-demo-final-20261221/demo-evidence-manifest.json). Ảnh bảng, nguồn API Lab và hai modal cùng HAR và log pytest gốc lưu trong ZIP `N42-73-DEMO-EVIDENCE-20261221.zip` (625.404 byte, SHA-256 `228bed03b118aef528611384f789490fdae1e93c2fbd863028c656e09c1064cc`). Đã kiểm tra từng tệp trong ZIP sau đóng gói. ZIP, HAR và ba ảnh bảng/modal đã đính kèm tại [Jira N42-73](https://nhutp2945-1793259952237.atlassian.net/browse/N42-73), attachment ZIP ID `10085`, HAR `10086`, bảng `10087`, UP `10088`, DOWN `10089`.
+- [Tải bộ minh chứng nghiệm thu cuối N42-73 trên Google Drive](https://drive.google.com/file/d/1fIfilGNknlnGniMO8Hv80T-tbsSouySQ/view?usp=drive_link). Đã tải lại ZIP từ Drive, xác nhận dung lượng và SHA-256 khớp với bản lưu cục bộ.
+
+**Kết luận nghiệm thu cuối:** PASS 2/2 sự kiện N42-35 theo DB → API → UI trên SHA demo `f751fe8`. Jira N42-73 đã ở trạng thái Done khi bắt đầu kiểm tra. Hồ sơ này bổ sung kết quả xác nhận bản dựng demo để N42-79 sử dụng, với điều kiện kiểm thử startup/UDP riêng như mục 18.1.
