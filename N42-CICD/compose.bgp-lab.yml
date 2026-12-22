@@ -1,0 +1,6 @@
+# Apply after the existing pipeline and local UI compose files, project n42-pipeline.
+services:
+  app:
+    image: n42-bgp-lab:local
+  rule-worker:
+    image: n42-bgp-lab:local

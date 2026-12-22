@@ -105,14 +105,16 @@ def map_normalized_event(
             diagnostics.append("AMBIGUOUS_INTERFACE_LAYER")
         if "interface_name" not in fields or "interface_state" not in fields:
             diagnostics.append("MISSING_GROUP_FIELD")
-    elif event.vendor == "cisco" and event.mnemonic == "BGP-5-ADJCHANGE":
+    elif event.vendor == "cisco" and event.mnemonic in ("BGP-5-ADJCHANGE", "ROUTING-BGP-5-ADJCHANGE"):
         observation = map_bgp_observation(event)
         if observation is None:
             diagnostics.append("BGP_PROFILE_UNSUPPORTED")
         else:
             event_type = "bgp_session_observation"
             fields.update(observation)
-            metadata["bgp_profile"] = "lab-adjchange-v1"
+            metadata["bgp_profile"] = (
+                "cisco-xrv-adjchange-v1" if event.mnemonic == "ROUTING-BGP-5-ADJCHANGE" else "lab-adjchange-v1"
+            )
     if event.parse_error:
         diagnostics.append(event.parse_error)
     status = "partial" if diagnostics or event.parse_status == "partial" else "success"

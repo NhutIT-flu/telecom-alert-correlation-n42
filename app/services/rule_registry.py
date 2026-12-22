@@ -288,6 +288,6 @@ def default_registrations() -> tuple[HandlerRegistration, ...]:
             BgpDefinition,
             lambda definition: BgpPeerDownHandler(definition.parameters.hold_down_seconds),
             supports_recovery=True,
-            activation_supported=False,
+            activation_supported=True,
         ),
     )

@@ -1,0 +1,5 @@
+# Local lab overlay: retain the running lab image's other configuration.
+FROM n42-pipeline-app
+COPY app/pipeline/bgp_mapping.py /app/app/pipeline/bgp_mapping.py
+COPY app/pipeline/storage_mapping.py /app/app/pipeline/storage_mapping.py
+COPY app/services/rule_registry.py /app/app/services/rule_registry.py
