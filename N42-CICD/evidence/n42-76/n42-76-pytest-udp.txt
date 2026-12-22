@@ -1,0 +1,61 @@
+﻿# N42-76 UDP Receiver Unit Test Evidence
+# Command: python -m pytest tests/test_udp_ingestion.py -v
+# Git HEAD: 910f15e51479c2b4c2f7a554d067a5156bb415fd
+# Python: Python 3.14.7
+# Timestamp (UTC): 2026-12-22T10:12:22Z
+============================= test session starts =============================
+platform win32 -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0 -- D:\hkdn\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\Long\.gemini\antigravity\worktrees\hkdn\restart_demo_environment
+configfile: pytest.ini
+plugins: anyio-4.16.0, platformdirs-4.14.5, asyncio-1.4.1.post1, cov-7.1.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 44 items
+
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_001_valid_rfc3164 PASSED [  2%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_002_empty_payload_dropped PASSED [  4%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_n42_35_empty_datagram_then_valid_syslog_over_real_udp_socket PASSED [  6%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_n42_35_fastapi_lifespan_counts_empty_udp_datagram PASSED [  9%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_003_single_byte_payload PASSED [ 11%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_004_max_buffer_8192 PASSED [ 13%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_005_oversized_8193_truncated_with_metadata PASSED [ 15%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_006_valid_rfc5424 PASSED [ 18%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_014_burst_500_packets PASSED [ 20%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_tc_ing_015_unicode_vietnamese PASSED [ 22%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_queue_full_handling PASSED [ 25%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_server_lifecycle PASSED [ 27%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_so_rcvbuf_configured_minimum_4mb PASSED [ 29%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_fastapi_lifespan_manages_udp_receiver PASSED [ 31%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_metrics_track_enqueued_and_reset PASSED [ 34%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_server_validates_positive_config PASSED [ 36%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_fastapi_lifespan_reads_max_payload_bytes_env PASSED [ 38%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_server_warns_when_os_caps_rcvbuf PASSED [ 40%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_fastapi_lifespan_reads_udp_buffer_and_queue_env PASSED [ 43%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_fastapi_lifespan_rejects_invalid_udp_buffer_env PASSED [ 45%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_reconcile_and_snmp_parser PASSED [ 47%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_single_run_end_to_end PASSED [ 50%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_truncated_small_threshold_never_parsed_as_full PASSED [ 52%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_udp_queue_consumer_normalizes_and_invokes_handler PASSED [ 54%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_fastapi_lifespan_enables_udp_log_consumer PASSED [ 56%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_consumer_fallback_preserves_null_pri_for_cisco_and_juniper_errors PASSED [ 59%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_consumer_applies_source_timezone_for_offsetless_logs PASSED [ 61%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_protocol_missing_addr_fallback_and_log_sanitization PASSED [ 63%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_server_and_main_validate_bool_port_and_zero_rcvbuf PASSED [ 65%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_slow_consumer_does_not_timeout PASSED [ 68%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_cli_validation_and_zero_sent_exit_code PASSED [ 70%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_configure_app_logging_attaches_info_handler_when_missing PASSED [ 72%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_reconciles_ids_accurately_when_send_fails_mid_burst PASSED [ 75%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_read_pause_validation_and_os_buffer_overflow PASSED [ 77%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_start_cancelled_or_timed_out_cleans_selector_thread_and_socket PASSED [ 79%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_metrics_reset_mid_burst_isolates_stale_enqueue_callbacks PASSED [ 81%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_protocol_transport_uses_threadsafe_proxy_when_running_on_proactor PASSED [ 84%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_concurrent_start_calls_only_spawn_one_selector_thread PASSED [ 86%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_start_cleans_up_when_rcvbuf_readback_fails PASSED [ 88%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_main_lifespan_cleans_udp_receiver_when_subsequent_config_fails PASSED [ 90%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_handoff_buffer_bounded_when_main_loop_stalled PASSED [ 93%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_handoff_bridge_releases_resources_on_exception_and_restart PASSED [ 95%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_stop_mid_burst_preserves_exact_metrics_accounting PASSED [ 97%]
+tests/test_udp_ingestion.py::TestUDPIngestion::test_benchmark_report_includes_udp_handoff_drops PASSED [100%]
+
+============================= 44 passed in 9.10s ==============================
+
