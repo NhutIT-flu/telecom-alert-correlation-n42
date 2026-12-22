@@ -18,7 +18,7 @@
 | Khởi động lại receiver từ cấu hình lab đã bàn giao; ghi SHA, môi trường và thông số cấu hình | **ĐẠT** | Ghi đủ SHA `910f15e`, môi trường Windows + Python, 9 biến môi trường receiver tại Mục 2 và bằng chứng chu trình Start (PID `10308`) → Stop (`UDP 5514 is FREE`) → Restart (PID `12888`) tại Mục 3. |
 | Kiểm tra cổng UDP đã cấu hình và đối chiếu `source_ip` với log gốc thu từ lab | **ĐẠT** | Xác nhận `UDP 0.0.0.0:5514` mở đúng bởi PID `12888` (`actual_SO_RCVBUF=4194304`). Đối chiếu đủ 3 chặng IP nguồn với log gốc N42-70/N42-72 tại Mục 5. |
 | Sau restart, nhận được bản tin thử và truy xuất được log receiver; thu riêng Down và Up từ router ảo theo N42-72 | **ĐẠT** | Sau restart nhận và parse `parsed` (0 lỗi) bản tin thử (`seq 31–32`), Ca Down riêng (`seq 33`, `seq 41`) và Ca Up (`seq 43–46`, đủ 4/4 bản tin gồm 2 `DOWN` chuyển tiếp và 2 `UP`). Log trích xuất tại Mục 6. |
-| Bàn giao hướng dẫn chạy lại và bằng chứng | **ĐẠT** | Hướng dẫn tái chạy từng bước cho tổng duyệt/báo cáo giữa kỳ tại Mục 7. |
+| Bàn giao hướng dẫn chạy lại và bằng chứng | **ĐẠT** | Hướng dẫn tái chạy từng bước tại Mục 7; 3 tệp log gốc đã khử thông tin nhạy cảm và kết quả 44 unit test đính kèm tại `N42-CICD/evidence/n42-76/`. |
 
 ---
 
@@ -27,7 +27,7 @@
 ### 2.1. Môi trường máy nhận (BE1)
 - **Hệ điều hành:** Windows (PowerShell 5.1), đã mở Windows Defender Firewall Inbound Rule `N42-Syslog-UDP-5514` (UDP `5514`, Profile `All`, `Enabled=Yes`).
 - **Python & thư viện:** `D:\hkdn\.venv\Scripts\python.exe` — `Python 3.14.7`, `fastapi 0.162.4`, `uvicorn 0.54.0`.
-- **Kiểm tra unit test trước khi chạy:** `pytest tests/test_udp_ingestion.py -q` → **44 passed in 10.15s**.
+- **Kiểm tra unit test trước khi chạy:** `pytest tests/test_udp_ingestion.py -v` → **44 passed** (bằng chứng đầy đủ tại [n42-76-pytest-udp.txt](evidence/n42-76/n42-76-pytest-udp.txt)).
 
 ### 2.2. Thông số cấu hình Receiver (`app/main.py` / `app/receiver/server.py`)
 
@@ -93,8 +93,24 @@ Tất cả bản tin bên dưới đều được thu trên **PID `12888` sau kh
 
 **Ghi chú kỹ thuật trung thực:**
 - Kích thước payload 5 bản tin mục tiêu (`168`, `150`, `172`, `148`, `170` bytes) khớp hoàn toàn với bộ chuẩn trong hồ sơ `docs/N42-72-BAN-GIAO-CISCO-XRV.md` (lượt 16/12).
-- Chênh lệch ~`178,4` giây giữa `event_timestamp` (XRv) và `received_at` (Receiver UTC) là do đồng hồ nội bộ của router ảo XRv trong PNETLab chạy chậm hơn giờ thật ~3 phút (tương đồng mức lệch 185–186 giây đã ghi nhận tại N42-72).
-- Ở lần bật cổng đầu tiên (`seq 35–40`), đường truyền Tailscale/Guacamole bị chập chờn khiến gói `UP` (`seq 36–38`) rơi trên đường UDP nên đã thực hiện chạy bổ sung lượt `seq 41–48` và thu đủ **1/1 Down** + **4/4 Up**, cổng `GigabitEthernet0/0/0/0` đã được xác nhận khôi phục `Up/Up` bằng `show ipv4 interface brief`.
+
+### 4.1. Làm rõ sai lệch thời gian khoảng `178,39–178,41` giây và giới hạn kiểm thử
+- **Dữ liệu quan sát:** Trên toàn bộ 8 bản tin ở bảng trên, chênh lệch `received_at (Receiver UTC) - event_timestamp (XRv UTC)` giữ mức ổn định từ **`178,392` giây đến `178,415` giây** (cụ thể: `seq 31`: `178,392s`; `seq 32`: `178,415s`; `seq 33`: `178,398s`; `seq 41`: `178,394s`; `seq 43`: `178,386s`; `seq 44`: `178,486s`; `seq 45`: `178,562s`; `seq 46`: `178,655s` — phần tăng nhỏ vài trăm mili giây ở `seq 43–46` tương ứng nhịp gửi tuần tự của relay).
+- **Đối chiếu ảnh console:** Tại thời điểm chụp console `show ipv4 interface brief` (~`07:11:29 UTC` theo máy Windows), đồng hồ router XRv hiển thị `Tue Dec 22 07:07:25.635 UTC` (chậm hơn giờ máy Windows khoảng ~3 phút).
+- **Giới hạn kiểm thử (nguyên nhân chưa xác minh hoàn toàn):** Lượt kiểm chứng N42-76 **chưa thực hiện phép đo đồng thời `show clock detail` trên XRv, đồng hồ máy chủ relay PNETLab và trạng thái đồng bộ NTP trên máy Windows** tại cùng một mốc thời gian, cũng chưa tách riêng độ trễ chuyển tiếp của relay. Do đó, tương đồng với giới hạn đã chốt tại `docs/N42-72-BAN-GIAO-CISCO-XRV.md` (lượt 16/12 lệch `185–186` giây), **không kết luận nguyên nhân chính thức** mà ghi nhận đây là giới hạn kiểm thử của môi trường lab; tiêu chí nghiệm thu timestamp được đối chiếu bằng cách lưu tách biệt `event_timestamp` (XRv) và `received_at` (Receiver UTC) và ghép bản tin theo `sequence` + `raw_payload`.
+
+### 4.2. Làm rõ mất gói UP ở lượt đầu (`seq 35–40`) và xác nhận lượt retest cuối (`seq 41–48`)
+- **Bằng chứng quan sát ở lượt 1 Ca Up (sau thao tác `no shutdown` lúc `07:36:37 UTC` theo XRv):**
+  - Trên console XRv đã hiển thị rõ hai dòng `%PKT_INFRA-LINK-3-UPDOWN` (`07:36:37.085` → `Down` và `07:36:37.115` → `Up`) và `show ipv4 interface brief` xác nhận `GigabitEthernet0/0/0/0` ở trạng thái `Up/Up`.
+  - Tuy nhiên, đối chiếu cả hai tệp [n42-76-relay-forward.log](evidence/n42-76/n42-76-relay-forward.log) và [n42-76-after-restart.log](evidence/n42-76/n42-76-after-restart.log) cho thấy máy nhận **chỉ nhận được** `seq 35` (`07:39:35.470 UTC`, `LINK-3-UPDOWN Down`) và `seq 40` (`07:39:47.812 UTC`, `CONFIG_I`).
+  - **Số thứ tự bản tin bị thiếu ở cả relay forwarder lẫn receiver:** **`seq 36`, `seq 37`, `seq 38`, `seq 39`** (bao gồm các bản tin `LINEPROTO-5-UPDOWN Down`, `LINK-3-UPDOWN Up`, `LINEPROTO-5-UPDOWN Up` và `DB_COMMIT`).
+  - **Đánh giá nguyên nhân:** Cùng thời điểm, phiên web PNETLab/Guacamole hiện cảnh báo `The network connection to the Guacamole server appears unstable`. Tuy nhiên, do **không bắt PCAP trực tiếp tại máy chủ relay PNETLab**, chưa xác minh được gói `seq 36–39` bị rơi trên chặng `XRv → relay` hay chặng UDP Tailscale `relay → máy BE1` (ghi nhận nguyên nhân chưa xác minh hoàn toàn; không có drop/lỗi nào xảy ra bên trong ứng dụng Receiver vì relay forwarder không nhận được các gói này).
+- **Xác nhận lượt retest cuối (`seq 41–48`, từ `07:43:47 UTC` đến `07:44:26 UTC`):**
+  - Thực hiện retest 1 chu kỳ đầy đủ `shutdown`/`commit` → `no shutdown`/`commit` trên cùng phiên Receiver PID `12888` (sau restart).
+  - Cả [n42-76-relay-forward.log](evidence/n42-76/n42-76-relay-forward.log) và [n42-76-after-restart.log](evidence/n42-76/n42-76-after-restart.log) xác nhận **nhận liên tục 8/8 sequence (`seq 41, 42, 43, 44, 45, 46, 47, 48`), 0 sequence thiếu**, gồm:
+    - **Ca Down (1/1):** `seq 41` (`168 bytes`, `Administratively Down`, `state=DOWN`, `parse_status=parsed`) + `seq 42` (`DB_COMMIT`).
+    - **Ca Up (4/4):** `seq 43` (`150 bytes`, `LINK-3-UPDOWN Down`), `seq 44` (`172 bytes`, `LINEPROTO-5-UPDOWN Down`), `seq 45` (`148 bytes`, `LINK-3-UPDOWN Up`, `state=UP`), `seq 46` (`170 bytes`, `LINEPROTO-5-UPDOWN Up`, `state=UP`) + `seq 47` (`DB_COMMIT`), `seq 48` (`CONFIG_I`).
+  - Tất cả đều `parse_status=parsed`, `parse_error=None`, `payload_truncated=False`; cổng `GigabitEthernet0/0/0/0` được khôi phục về `Up/Up`.
 
 ---
 
@@ -127,7 +143,14 @@ INFO:     127.0.0.1:10471 - "GET /api/health HTTP/1.1" 200 OK
 2026-12-22 14:44:07,081 INFO app.receiver.consumer: UDP event consumed: channel=udp source_ip=127.0.0.1 hostname=n42-11-xrv vendor=cisco interface=GigabitEthernet0/0/0/0 state=UP parse_status=parsed parse_error=None received_at=2026-12-22T07:44:07.081248+00:00 event_timestamp=2026-12-22T07:41:08.426000+00:00 payload_truncated=False original_size=None raw=<189>46: n42-11-xrv RP/0/0/CPU0:Dec 22 07:41:08.426 : ifmgr[228]: %PKT_INFRA-LINEPROTO-5-UPDOWN : Line protocol on Interface GigabitEthernet0/0/0/0, changed state to Up \n
 ```
 
-*(Các tệp log đầy đủ trên máy cục bộ nằm tại `logs/n42-76-initial-err.log`, `logs/n42-76-after-restart.log`, `logs/n42-76-relay-forward.log` — đã được `.gitignore` loại trừ khỏi Git).*
+### 6.1. Danh mục tệp bằng chứng gốc đính kèm (đã khử thông tin nhạy cảm)
+
+| Tệp bằng chứng | Nội dung |
+| --- | --- |
+| [n42-76-initial-err.log](evidence/n42-76/n42-76-initial-err.log) | Log khởi động lần 1 (PID `10308`), bind `0.0.0.0:5514`, `SO_RCVBUF=4194304`, `/api/health` 200 OK trước khi dừng. |
+| [n42-76-after-restart.log](evidence/n42-76/n42-76-after-restart.log) | Log đầy đủ sau restart (PID `12888`): bản tin thử (`seq 31–32`), Ca Down lượt 1 (`seq 33`), lượt Up đầu thiếu gói (`seq 35, 40`) và **lượt retest cuối đủ 1/1 Down (`seq 41`) + 4/4 Up (`seq 43–46`)**. |
+| [n42-76-relay-forward.log](evidence/n42-76/n42-76-relay-forward.log) | Log đăng ký `HELLO` (`DA_KET_NOI_SYSLOG_THANH_CONG`) và từng gói UDP chuyển tiếp từ `<PNETLAB_RELAY_TAILSCALE>:5514` sang `127.0.0.1:5514` (đã thay IP Tailscale thật bằng placeholder). |
+| [n42-76-pytest-udp.txt](evidence/n42-76/n42-76-pytest-udp.txt) | Kết quả chạy `pytest tests/test_udp_ingestion.py -v` (**44 passed**, 0 failed). |
 
 ---
 
