@@ -118,7 +118,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setNotice(null);
 
     try {
-      const loginResult = await authService.login({
+      await authService.login({
         username: payload.username.trim(),
         password: payload.password,
       });
@@ -128,17 +128,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setMode('local');
         setUser(me);
         setStatus('authenticated');
-      } catch {
-        setMode('local');
-        setUser({
-          id: loginResult.user.id,
-          username: loginResult.user.username,
-          roles: [],
-        });
-        setStatus('authenticated');
-      }
+        return true;
+      } catch (meErr) {
+        const parsed = parseApiError(meErr);
+        setUser(null);
 
-      return true;
+        if (parsed.status === 401) {
+          setMode('local');
+          setStatus('unauthenticated');
+          setNotice('Phiên đăng nhập chưa được xác minh hoặc đã hết hạn. Vui lòng đăng nhập lại.');
+          return false;
+        }
+
+        if (
+          parsed.status === 404 &&
+          (parsed.code === 'USER_AUTH_DISABLED' || parsed.code === 'HTTP_404')
+        ) {
+          setMode('prototype');
+          setStatus('disabled');
+          return false;
+        }
+
+        setMode('local');
+        setStatus('unavailable');
+        setError(parsed.message);
+        return false;
+      }
     } catch (err) {
       const parsed = parseApiError(err);
       setError(parsed.message);

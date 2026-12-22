@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AxiosError } from 'axios';
-import { alertService, buildEventStreamUrl, fixtureAdapter, mapEventViewToAlertEvent } from '../services';
+import { alertService, buildEventStreamUrl, fixtureAdapter, mapEventViewToAlertEvent, notifyUnauthorized } from '../services';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
 import type { AlertEvent, EventView, FilterCriteria } from '../types';
 
@@ -280,7 +280,6 @@ export function useAlertEvents(
         currentId !== requestIdRef.current ||
         ssePausedRef.current ||
         sourceMode !== 'api' ||
-        currentCursor !== null ||
         Boolean(appliedCriteria.endTime?.trim())
       ) {
         return;
@@ -308,7 +307,6 @@ export function useAlertEvents(
         controller.signal.aborted ||
         currentId !== requestIdRef.current ||
         sourceMode !== 'api' ||
-        currentCursor !== null ||
         Boolean(appliedCriteria.endTime?.trim())
       ) {
         return;
@@ -368,6 +366,49 @@ export function useAlertEvents(
             sseBufferDuringSyncRef.current.push(...fresh);
           }
 
+          // Trang sau phải lấy lại dữ liệu theo ranh giới cursor mới của các trang trước.
+          if (currentCursor !== null) {
+            pageSyncAbortRef.current?.abort();
+            if (pageSyncTimerRef.current !== null) window.clearTimeout(pageSyncTimerRef.current);
+            pageSyncTimerRef.current = window.setTimeout(() => {
+              pageSyncTimerRef.current = null;
+              const syncController = new AbortController();
+              pageSyncAbortRef.current = syncController;
+              const criteria = appliedCriteria.endTime?.trim()
+                ? lockedCriteriaRef.current
+                : { ...lockedCriteriaRef.current, endTime: new Date().toISOString() };
+              void (async () => {
+                try {
+                  const cursors: (string | null)[] = [null];
+                  let cursor: string | null = null;
+                  let result;
+                  for (let page = 0; page <= cursorStack.length; page++) {
+                    result = await alertService.queryEvents({
+                      criteria, limit: pageSize, cursor, signal: syncController.signal, forceMock: false,
+                    });
+                    if (syncController.signal.aborted || controller.signal.aborted) return;
+                    if (page < cursorStack.length) {
+                      if (!result.nextCursor) return;
+                      cursor = result.nextCursor;
+                      cursors.push(cursor);
+                    }
+                  }
+                  if (!result) return;
+                  lockedCriteriaRef.current = criteria;
+                  setCursorStack(cursors.slice(0, -1));
+                  setNextCursor(result.nextCursor);
+                  setHasNextPage(result.hasMore);
+                  setTotalMatched(result.totalMatched);
+                  setEvents(result.items);
+                  if (cursor !== currentCursor) setCurrentCursor(cursor);
+                } catch {
+                  // Giữ trang hiện tại nếu đồng bộ thất bại. Lần cập nhật tiếp theo sẽ thử lại.
+                }
+              })();
+            }, 350);
+            return;
+          }
+
           // Sắp xếp lại đúng thứ tự chuẩn REST N42-67 (effective_ts DESC, received_at DESC, id DESC)
           setEvents((prev) => [...fresh, ...prev].sort(compareEventsByN4267).slice(0, pageSize));
           setTotalMatched((prev) => (prev !== null ? prev + fresh.length : prev));
@@ -388,7 +429,7 @@ export function useAlertEvents(
         }
       });
 
-      es.addEventListener('reset', () => {
+      es.addEventListener('reset', (msg) => {
         if (controller.signal.aborted || currentId !== requestIdRef.current) {
           return;
         }
@@ -397,6 +438,21 @@ export function useAlertEvents(
           eventSourceRef.current = null;
         }
         streamCursorRef.current = null;
+
+        let resetCode = '';
+        try {
+          const payload = JSON.parse((msg as MessageEvent).data) as { code?: string };
+          resetCode = typeof payload.code === 'string' ? payload.code : '';
+        } catch {
+          // Bỏ qua frame reset không phải JSON
+        }
+
+        if (resetCode === 'AUTH_EXPIRED' || resetCode === 'LOGIN_REQUIRED') {
+          setSseStatus('disconnected');
+          notifyUnauthorized(resetCode);
+          return;
+        }
+
         setSseStatus('reconnecting');
         // Cursor hết hạn hoặc frame quá kích thước: tải lại snapshot Trang 1 từ REST
         setReloadNonce((n) => n + 1);
@@ -463,7 +519,7 @@ export function useAlertEvents(
           if (result.streamCursor) {
             streamCursorRef.current = result.streamCursor;
           }
-          openLiveStream(result.streamCursor);
+          openLiveStream(result.streamCursor ?? streamCursorRef.current);
         }
       } catch (err: unknown) {
         if (controller.signal.aborted || isAbortError(err) || currentId !== requestIdRef.current) {
@@ -505,7 +561,7 @@ export function useAlertEvents(
         eventSourceRef.current = null;
       }
     };
-  }, [appliedCriteria, currentCursor, pageSize, sourceMode, reloadNonce, syncPage1Snapshot]);
+  }, [appliedCriteria, currentCursor, cursorStack.length, pageSize, sourceMode, reloadNonce, syncPage1Snapshot]);
 
   const applyFilters = useCallback(() => {
     setLoading(true);
@@ -640,7 +696,7 @@ export function useAlertEvents(
   }, []);
 
   const effectiveSseStatus: SseConnectionStatus =
-    sourceMode !== 'api' || currentCursor !== null || Boolean(appliedCriteria.endTime?.trim())
+    sourceMode !== 'api' || Boolean(appliedCriteria.endTime?.trim())
       ? 'idle'
       : ssePaused
         ? 'paused'

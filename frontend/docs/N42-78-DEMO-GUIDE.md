@@ -4,6 +4,7 @@
 
 * **Ticket:** `N42-78` – `[FE] [Demo] - Diễn tập luồng trình bày trên giao diện`
 * **Backend / QA Lab tham chiếu:**
+  * BE2 xác nhận `main` tại `9db0aa2da37f8d11e6b6ce1e08da1f0fe8955877` ngày 21/12/2026 là bản tham chiếu để dựng demo. SHA BE thực chạy vẫn cần ghi theo môi trường ở mục 4.
   * Nhánh tích hợp pipeline: `feature/ingestion-normalization-integration` (lần diễn tập đầu ghi nhận tại commit `1ff59f8`)
   * Commit SHA nền kiểm thử QA (`N42-73` / `N42-35`): `58321465eb986bfeb77d41161282b2d5c9919073`
   * SHA trên là bản nền của bằng chứng QA, chưa xác nhận là SHA BE của lần chạy hiện tại. Ghi SHA checkout BE thực chạy bằng `git rev-parse HEAD` vào biên bản ở mục 4.
@@ -25,6 +26,12 @@
 ---
 
 ## 2. Khởi động môi trường từ DB sạch (từ thư mục gốc repo)
+
+Theo phản hồi BE2, có thể dựng từ `main` tại `9db0aa2` bằng `docker-compose.yml` với profile `full`. Sau khi chuẩn bị cấu hình môi trường theo `.env.example`, chạy `docker compose --profile full up -d --build` và kiểm tra `curl.exe http://localhost:8080/api/health`. API mặc định dùng cổng `8080`. Xác nhận DB `n42` đã có dữ liệu QA trước khi đối chiếu. Khởi động Compose có thể sử dụng volume hiện có, vì vậy cần xác nhận trạng thái DB trước khi coi đây là DB sạch.
+
+Các bước bên dưới dùng phương án `docker-compose.pipeline.yml` tại cổng `18080`. Nếu chọn profile `full` của BE2, đổi cổng `18080` thành `8080` trong lệnh kiểm tra và `VITE_DEV_PROXY_TARGET`.
+
+BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` và `20261213_n42_67_events_query_index.sql` cho truy vấn. Các migration tính năng đi kèm được liệt kê ở bước 1.
 
 1. **Chuẩn bị biến môi trường & khởi động Backend (`<repo-root>`):**
    Thiết lập các biến môi trường bắt buộc theo `docker-compose.pipeline.yml` (`N42_LAB_DB_PASSWORD`, `N42_LAB_APP_PASSWORD`, `N42_LAB_OPERATOR_TOKEN`, `N42_LAB_APP_DSN`, `N42_LAB_SOURCE_INVENTORY` — **không commit mật khẩu thật vào repo**).
@@ -66,7 +73,7 @@
 ### Thông tin cần xác nhận khi dựng từ DB sạch
 
 * **QA (Kiệt)** — xác nhận quy trình nạp tạo đúng hai UUID đã bàn giao và cách giữ DB cô lập đủ dữ liệu phân trang. Tham chiếu [N42-74](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277) và [N42-35, mục 10](../../docs/N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live).
-* **BE2 (Thành)** — xác nhận bản dựng, migration và cách kết nối API Lab với DB QA. [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi) ghi môi trường đọc QA tại cổng `8000`, khác ví dụ Compose `18080` ở trên. Nếu dùng môi trường QA, điều chỉnh cổng trong lệnh và proxy theo địa chỉ được bàn giao.
+   * **BE2 (Thành)** — đã cung cấp SHA `main` tham chiếu `9db0aa2`, danh sách migration và phương án Compose cổng `8080`. SHA bản dựng thực chạy và cách kết nối với DB QA cần xác nhận theo phiên chạy. [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi) ghi môi trường đọc QA tại cổng `8000`.
 * **FE (Huy)** — ghi lại hướng dẫn đã xác nhận và kết quả kiểm tra hai ID. Khi chưa có quy trình nạp đã xác minh, ghi bước này là còn chờ. Bộ mẫu đầu vào không bảo đảm tự sinh lại UUID cũ.
 
 ---

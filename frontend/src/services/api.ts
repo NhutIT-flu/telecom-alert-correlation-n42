@@ -30,6 +30,13 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
 }
 
 /**
+ * Kích hoạt xử lý phiên hết hạn / bị thu hồi từ Axios interceptor hoặc SSE `reset`.
+ */
+export function notifyUnauthorized(code: string = 'LOGIN_REQUIRED'): void {
+  unauthorizedHandler?.(code);
+}
+
+/**
  * Cấu hình Axios Client tập trung cho toàn bộ Frontend Module M7
  * Tách biệt hoàn toàn tầng fetch layer khỏi giao diện người dùng (UI)
  */
@@ -84,7 +91,7 @@ apiClient.interceptors.response.use(
       url.includes('/auth/me');
 
     if (status === 401 && !isAuthEntryEndpoint && (code === 'LOGIN_REQUIRED' || code === '')) {
-      unauthorizedHandler?.(code || 'LOGIN_REQUIRED');
+      notifyUnauthorized(code || 'LOGIN_REQUIRED');
     }
 
     // Chỉ log lỗi trong production; dev dùng mock mode (VITE_USE_MOCK=true) nên không cần log

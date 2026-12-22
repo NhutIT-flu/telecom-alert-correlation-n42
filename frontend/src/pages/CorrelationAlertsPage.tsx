@@ -14,7 +14,7 @@ import type {
   CorrelationAlert,
 } from '../types/correlation';
 import type { AlertQueryParams } from '../services/correlationAlertService';
-import { correlationAlertService, exportAlertsToCsv } from '../services';
+import { correlationAlertService, exportAlertsToCsv, notifyUnauthorized } from '../services';
 import { AlertCorrelationDetail } from '../components/incident/AlertCorrelationDetail';
 
 type SignalFilter = 'all' | AlertSignalStatus;
@@ -627,7 +627,33 @@ export const CorrelationAlertsPage: React.FC = () => {
 
       es.addEventListener('alerts', handleIncoming);
       es.addEventListener('alert', handleIncoming);
-      es.addEventListener('reset', () => reconnectFromSnapshot(200, true));
+      es.addEventListener('reset', (msg) => {
+        if (disposed || current !== es) return;
+        let resetCode = '';
+        try {
+          const payload = JSON.parse((msg as MessageEvent).data) as { code?: string };
+          resetCode = typeof payload.code === 'string' ? payload.code : '';
+        } catch {
+          // Ignore malformed reset frames.
+        }
+        if (resetCode === 'AUTH_EXPIRED' || resetCode === 'LOGIN_REQUIRED') {
+          disposed = true;
+          window.clearTimeout(retryTimer);
+          window.clearTimeout(resyncTimer);
+          if (cursorSyncTimerRef.current !== null) {
+            window.clearTimeout(cursorSyncTimerRef.current);
+            cursorSyncTimerRef.current = null;
+          }
+          es.close();
+          current = null;
+          if (eventSourceRef.current === es) eventSourceRef.current = null;
+          streamCursorRef.current = null;
+          setSseStatus('disconnected');
+          notifyUnauthorized(resetCode);
+          return;
+        }
+        reconnectFromSnapshot(200, true);
+      });
       es.onerror = () => {
         if (disposed || current !== es) return;
         hadDisconnect = true;
