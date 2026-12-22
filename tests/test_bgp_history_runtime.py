@@ -171,8 +171,15 @@ def draft(**changes):
     return row
 
 
+def gated_registrations():
+    return tuple(
+        replace(binding, activation_supported=False) if binding.handler_key == "bgp_peer_down" else binding
+        for binding in default_registrations()
+    )
+
+
 def test_registry_retains_valid_draft_but_cannot_enable_before_gate():
-    registry = RuleRegistry(default_registrations())
+    registry = RuleRegistry(gated_registrations())
     snapshot = registry.load([draft()], scope="live")
     assert not snapshot.rules and len(snapshot.drafts) == 1
     with pytest.raises(RegistryError, match="unpublished Major draft"):
@@ -183,7 +190,24 @@ def test_registry_retains_valid_draft_but_cannot_enable_before_gate():
 @pytest.mark.parametrize("changes", [{"alert_severity": 4}, {"definition": {}}, {"activated_at": BASE}])
 def test_invalid_bgp_draft_rejected(changes):
     with pytest.raises(RegistryError):
-        RuleRegistry(default_registrations()).load([draft(**changes)], scope="live")
+        RuleRegistry(gated_registrations()).load([draft(**changes)], scope="live")
+
+
+def test_default_registry_can_publish_valid_bgp_after_activation_gate():
+    registry = RuleRegistry(default_registrations())
+    snapshot = registry.load([draft()], scope="live")
+    assert not snapshot.rules and len(snapshot.drafts) == 1
+    published = registry.load([draft(enabled=True, activated_at=BASE)], scope="live")
+    assert not published.drafts and len(published.rules) == 1
+    assert published.rules[0].handler_key == "bgp_peer_down"
+    assert published.rules[0].enabled
+
+
+def test_default_registry_rejects_invalid_published_bgp():
+    with pytest.raises(RegistryError):
+        RuleRegistry(default_registrations()).load(
+            [draft(enabled=True, activated_at=BASE, definition={})], scope="live"
+        )
 
 
 def test_late_requires_loader_and_full_coverage():
