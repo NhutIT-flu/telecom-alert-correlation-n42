@@ -20,15 +20,8 @@ from pathlib import Path
 import pytest
 
 from app.models import (
-    AlertEvent as PackageAlertEvent,
     CiscoAlertEvent as PackageCiscoAlertEvent,
     Event as PackageEvent,
-)
-from app.models.alert_event import (
-    AlertEvent as LegacyAlertEvent,
-    CiscoAlertEvent as LegacyCiscoAlertEvent,
-    Event as LegacyEvent,
-    JuniperAlertEvent as LegacyJuniperAlertEvent,
 )
 from app.models.event import CiscoAlertEvent, Event, JuniperAlertEvent
 from app.models.raw_event import RawEvent
@@ -73,7 +66,7 @@ def test_mentor_ios_xr_down_and_up_samples():
 
     assert isinstance(ev_down, CiscoAlertEvent)
     assert isinstance(ev_down, Event)
-    assert PackageAlertEvent is PackageEvent and LegacyAlertEvent is Event
+    assert PackageEvent is Event
     assert PackageCiscoAlertEvent is CiscoAlertEvent
     base_event = ev_down.to_alert_event()
     assert type(base_event) is Event
@@ -1171,15 +1164,10 @@ def test_cisco_clock_markers_synced_ntp_lost_and_unsynchronized():
     assert batch_unsync.event_row["attributes"]["timestamp_marker"] == "*"
 
 
-def test_event_model_imports_and_deprecated_aliases_parity():
-    # 1. Alias và shim trỏ đúng cùng class, không tạo subclass hoặc bản sao riêng
+def test_event_model_imports_and_subclass_parity():
+    # 1. Export từ package trỏ đúng cùng class chuẩn, không tạo bản sao riêng
     assert PackageEvent is Event
-    assert PackageAlertEvent is Event
-    assert LegacyEvent is Event
-    assert LegacyAlertEvent is Event
     assert PackageCiscoAlertEvent is CiscoAlertEvent
-    assert LegacyCiscoAlertEvent is CiscoAlertEvent
-    assert LegacyJuniperAlertEvent is JuniperAlertEvent
     assert issubclass(CiscoAlertEvent, Event)
     assert issubclass(JuniperAlertEvent, Event)
 

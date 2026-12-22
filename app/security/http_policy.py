@@ -20,6 +20,8 @@ def _permission(method: str, path: str) -> str | None:
         return "authenticated"
     if path.startswith("/api/v1/users"):
         return "user.manage"
+    if path == "/api/v1/udp-sources" or path.startswith("/api/v1/udp-sources/"):
+        return "udp_source.manage" if method in ("GET", "POST", "PATCH") else "deny"
     if path.startswith("/api/v1/devices"):
         return "device.read" if method == "GET" else "device.manage"
     if path == "/api/v1/events/import-file":

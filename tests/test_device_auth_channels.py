@@ -9,6 +9,7 @@ import pytest
 from app.main import create_app
 from app.pipeline.contracts import IngressEnvelope
 from app.models.raw_event import RawEvent
+from app.security import local_auth
 from app.store.normalization import NormalizationStore
 from tests.test_ingest_correlation_integration import lab_dsn
 from tests.test_postgres_correlation_integration import isolated_db as _isolated_db
@@ -38,6 +39,48 @@ def register(client, hostname="router-a", **changes):
 def message(hostname="router-a", state="down"):
     stamp = datetime.now(timezone.utc).isoformat()
     return f"<134>{stamp} {hostname} %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to {state}"
+
+
+def test_admin_manages_udp_sources_and_updates_allowlist(isolated_db, monkeypatch):
+    monkeypatch.setenv("N42_USER_AUTH_MODE", "local")
+    monkeypatch.setenv("N42_USER_AUTH_ORIGIN", "https://n42.internal")
+    monkeypatch.setenv("N42_UDP_ALLOWLIST_ENABLED", "true")
+    actor = {
+        "id": str(uuid4()),
+        "permissions": local_auth.ROLES["admin"],
+        "csrf_hash": local_auth._digest("csrf-token"),
+    }
+    monkeypatch.setattr(local_auth, "resolve", lambda token: actor if token == "session" else None)
+    app = app_for(isolated_db, monkeypatch, udp=True)
+    endpoint = "/api/v1/udp-sources"
+    headers = {"Origin": "https://n42.internal", "X-CSRF-Token": "csrf-token"}
+    first_ip, new_ip = "192.0.2.20", "192.0.2.21"
+    with TestClient(app, base_url="https://n42.internal") as client:
+        assert client.get(endpoint).status_code == 401
+        client.cookies.set(local_auth.COOKIE_NAME, "session")
+        payload = {"hostname": "udp-router", "allowed_ips": [first_ip]}
+        assert client.post(endpoint, json={**payload, "channels": ["api"]}, headers=headers).status_code == 422
+        response = client.post(endpoint, json=payload, headers=headers)
+        assert response.status_code == 201, response.text
+        source = response.json()
+        assert set(source) == {"device_id", "hostname", "allowed_ips", "status"}
+        assert client.get(endpoint).json() == [source]
+        path = f"{endpoint}/{source['device_id']}"
+        cache = app.state.device_registry_cache
+        assert cache.authorize_udp(first_ip)
+        assert not cache.authorize_udp(new_ip)
+        assert client.post(endpoint, json={**payload, "hostname": "other"}, headers=headers).status_code == 409
+        assert client.patch(path, json={"hostname": "changed"}, headers=headers).status_code == 422
+        assert client.patch(path, json={"allowed_ips": [new_ip]}, headers=headers).status_code == 200
+        assert not cache.authorize_udp(first_ip)
+        assert cache.authorize_udp(new_ip)
+        assert client.patch(path, json={"status": "disabled"}, headers=headers).status_code == 200
+        assert not cache.authorize_udp(new_ip)
+        assert client.patch(path, json={"status": "active"}, headers=headers).status_code == 200
+        assert cache.authorize_udp(new_ip)
+        assert not cache.snapshot.by_token_hash
+        rotate = f"/api/v1/devices/{source['device_id']}/rotate-token"
+        assert client.post(rotate, headers=headers).status_code == 403
 
 
 def test_expired_registry_blocks_rest_and_udp_until_reload(isolated_db, monkeypatch):

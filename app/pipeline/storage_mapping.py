@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import re
 
-from app.models.alert_event import AlertEvent
+from app.models.event import Event
 from app.models.raw_event import RawEvent
 from app.pipeline.bgp_mapping import map_bgp_observation
 from app.pipeline.contracts import MappedNormalization
@@ -21,7 +21,7 @@ SOURCE_TIMESTAMP = re.compile(
 
 
 def map_normalized_event(
-    raw: RawEvent, event: AlertEvent, *, context: SourceContext, scope: str = "live"
+    raw: RawEvent, event: Event, *, context: SourceContext, scope: str = "live"
 ) -> MappedNormalization:
     if event.parse_status == "fallback":
         return MappedNormalization("failed", event.parse_error or "fallback", None)
