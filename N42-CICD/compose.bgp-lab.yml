@@ -2,5 +2,9 @@
 services:
   app:
     image: n42-bgp-lab:local
+    environment:
+      N42_BGP_LAB_DEVICE_IDS: ${N42_BGP_LAB_DEVICE_IDS:?Set verified simulator device UUIDs}
   rule-worker:
     image: n42-bgp-lab:local
+    environment:
+      N42_BGP_LAB_DEVICE_IDS: ${N42_BGP_LAB_DEVICE_IDS:?Set verified simulator device UUIDs}

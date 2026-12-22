@@ -1,7 +1,6 @@
 """Conservative adapter for the explicit BGP ADJCHANGE lab fixture profile."""
 
 import ipaddress
-import os
 import re
 
 from app.models.event import Event
@@ -42,9 +41,8 @@ def map_bgp_observation(event: Event) -> dict[str, str | int] | None:
         if not 1 <= asn <= 4294967295:
             return None
         if match.group("state") == "Up":
-            # Enable only after the deployed XRv profile has verified Up semantics.
-            if match.group("reason") or os.getenv("N42_BGP_XRV_UP_CONFIRMED", "false").lower() != "true":
-                return None
+            # XRv recovery semantics have not been accepted. No process flag can override this.
+            return None
         fields["peer_as"] = asn
         if match.group("state") == "Down":
             reason = match.group("reason")

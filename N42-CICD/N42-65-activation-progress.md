@@ -1,5 +1,11 @@
 # N42-65 — activation implementation status
 
+Latest review remediation supersedes the activation policy below: see
+PR70-review-response.md and bgp-review-canary-evidence.json. Activation now
+defaults closed and accepts only explicit simulator device UUIDs for
+lab-adjchange-v1. Both XRv directions remain blocked; the old XRv Up environment
+switch has been retired. Earlier results below are historical.
+
 ## Current result — 2026-12-22, final successful canary
 
 **BGP revision 1 enabled in the Docker simulator lab.**
@@ -46,6 +52,7 @@ this overlay preserves them. This deployment is limited to the local lab.
 Recreate using the same project and overlays (PowerShell):
 
 ```powershell
+$env:N42_BGP_LAB_DEVICE_IDS = 'APPROVED_SIMULATOR_DEVICE_UUID'
 docker compose --env-file C:/Projects/n42_vnpt/telecom-alert-correlation-n42/.env -p n42-pipeline -f C:/Projects/n42_vnpt/telecom-alert-correlation-n42/docker-compose.pipeline.yml -f C:/Projects/n42_vnpt/telecom-alert-correlation-n42/docker-compose.local-device-ui.yml -f C:/Projects/n42_vnpt/n42-bgp-worktree/N42-CICD/compose.bgp-lab.yml --profile rule up -d --no-deps --no-build app rule-worker
 ```
 

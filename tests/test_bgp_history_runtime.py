@@ -38,7 +38,7 @@ def diagnostic(target=1, *, verified=True, number=9):
                 "related_event_received_at": (BASE + timedelta(seconds=1)).isoformat(),
                 "down_reason": "hold_timer_expired",
             },
-            "source_metadata": {"bgp_diagnostic_link_verified": verified},
+            "source_metadata": {**event(15).source_metadata, "bgp_diagnostic_link_verified": verified},
         }
     )
 
@@ -210,6 +210,13 @@ def test_default_registry_rejects_invalid_published_bgp():
         )
 
 
+def test_default_registry_requires_explicit_lab_activation(monkeypatch):
+    monkeypatch.delenv("N42_BGP_LAB_DEVICE_IDS", raising=False)
+    registry = RuleRegistry(default_registrations())
+    with pytest.raises(RegistryError, match="unpublished Major draft"):
+        registry.load([draft(enabled=True, activated_at=BASE)], scope="live")
+
+
 def test_late_requires_loader_and_full_coverage():
     runtime = BgpRuntime(BgpPeerDownHandler())
     result = runtime.evaluate(waiting(), context(), event=event(-1, number=2), clock_verified=True)
@@ -251,7 +258,7 @@ def test_inferred_time_requires_verified_proof():
         "clock_check_passed": True,
         "added_components": ["year", "timezone"],
     }
-    verified = raw.model_copy(update={"source_metadata": {"time_inference": proof}})
+    verified = raw.model_copy(update={"source_metadata": {**raw.source_metadata, "time_inference": proof}})
     result = runtime.evaluate(h.initialize(context()), context(), event=verified, clock_verified=True)
     assert result.evaluation_status == "READY" and result.state.phase == "WAITING"
     assert (
@@ -336,7 +343,7 @@ def test_bounded_sql_history_reader_uses_applied_prefix():
 
         def fetchall(self):
             e = event(0)
-            metadata = {"normalization_schema_version": 1, "parser_revision": "test"}
+            metadata = {**e.source_metadata, "normalization_schema_version": 1, "parser_revision": "test"}
             return [
                 (
                     e.event_id,

@@ -3,3 +3,6 @@ FROM n42-pipeline-app
 COPY app/pipeline/bgp_mapping.py /app/app/pipeline/bgp_mapping.py
 COPY app/pipeline/storage_mapping.py /app/app/pipeline/storage_mapping.py
 COPY app/services/rule_registry.py /app/app/services/rule_registry.py
+COPY app/services/bgp_profile.py /app/app/services/bgp_profile.py
+COPY app/services/correlation_input.py /app/app/services/correlation_input.py
+COPY app/store/bgp_batch.py /app/app/store/bgp_batch.py
