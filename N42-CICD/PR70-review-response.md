@@ -27,6 +27,8 @@
 - Final PostgreSQL Docker regression: 137 passed, 0 skipped. Includes boundary
   29/30/31, persistent guards after processed/restart/repeated DOWN, config
   revocation, exact anchor provenance and the existing lifecycle regressions.
+- Additional PostgreSQL completeness/eviction/cache/guard regressions:
+  26 passed, with explicit synthetic BGP device approval in their test fixture.
 - Full Windows pytest before final anchor hardening: 948 passed, 301 skipped;
   3186 subtests passed. Final modified BGP paths rechecked by the PostgreSQL
   suite and focused unit tests. CI reruns the complete Linux/DB suite after push.
