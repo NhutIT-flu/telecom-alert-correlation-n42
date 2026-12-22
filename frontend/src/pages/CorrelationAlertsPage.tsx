@@ -126,9 +126,27 @@ export const CorrelationAlertsPage: React.FC = () => {
     (incoming: CorrelationAlert[], removedEntries: RemovedAlertEntry[] = []) => {
       if (!incoming.length && !removedEntries.length) return;
 
-      const effectiveRemovedIds = new Set<string>();
+      const latestIncoming = new Map<string, CorrelationAlert>();
+      for (const item of incoming) {
+        const previous = latestIncoming.get(item.id);
+        if (!previous || item.state_version > previous.state_version) {
+          latestIncoming.set(item.id, item);
+        }
+      }
+
+      const latestRemoved = new Map<string, RemovedAlertEntry>();
       for (const entry of removedEntries) {
         if (!entry.id || typeof entry.state_version !== 'number') continue;
+        const previous = latestRemoved.get(entry.id);
+        if (!previous || entry.state_version > previous.state_version) {
+          latestRemoved.set(entry.id, entry);
+        }
+      }
+
+      const effectiveRemovedIds = new Set<string>();
+      for (const entry of latestRemoved.values()) {
+        const upsert = latestIncoming.get(entry.id);
+        if (upsert && upsert.state_version > entry.state_version) continue;
         const prevState = alertVersionStateRef.current.get(entry.id);
         if (prevState !== undefined && entry.state_version < prevState.version) {
           // Bỏ qua tín hiệu removed cũ hơn phiên bản đã biết
@@ -158,7 +176,7 @@ export const CorrelationAlertsPage: React.FC = () => {
       }
 
       const incomingById = new Map<string, CorrelationAlert>();
-      for (const item of incoming) {
+      for (const item of latestIncoming.values()) {
         if (effectiveRemovedIds.has(item.id)) continue;
         const prevState = alertVersionStateRef.current.get(item.id);
         if (prevState) {

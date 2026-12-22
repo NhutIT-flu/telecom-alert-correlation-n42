@@ -1,4 +1,5 @@
 export * from './api';
+export * from './authService';
 export * from './alertService';
 export * from './mockData';
 export * from './fixtureAdapter';
