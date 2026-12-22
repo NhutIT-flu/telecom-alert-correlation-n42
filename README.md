@@ -13,7 +13,7 @@
 
 Dự án **N4.2** thuộc chương trình Học kỳ Doanh nghiệp (HK26) giữa Trường Đại học Giao thông Vận tải TP.HCM (UTH) và VNPT NET. Hệ thống hỗ trợ thu thập, chuẩn hóa, lưu trữ, tra cứu và tương quan cảnh báo mạng trong môi trường lab dùng dữ liệu giả lập.
 
-**Trạng thái tại ngày 22/12/2026 (main `dfc5971`):** Backend tích hợp raw-first, Storage v2, REST, correlation worker, SSE và API xác thực cục bộ. Frontend React đã có dashboard truy vấn dữ liệu qua REST; việc tích hợp SSE và xác thực người dùng trên FE đang được review tại [PR #60](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/60). Mốc demo tập trung Cisco IOS XR; parser Juniper và parser syslog chung đã có code, nghiệm thu từng định dạng theo phạm vi đã duyệt.
+**Trạng thái tại ngày 22/12/2026 (main `dfc5971`):** Backend tích hợp raw-first, Storage v2, REST, correlation worker, SSE và API xác thực cục bộ. Frontend React đã có dashboard truy vấn dữ liệu qua REST; việc tích hợp SSE và xác thực người dùng trên FE đang được review tại [PR #60](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/60). Theo [biên bản 23/11/2026](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/9764884), phạm vi thiết bị giả lập đã thống nhất gồm Cisco IOS XR và Juniper vMX/vJunos (Junos). Demo giữa kỳ ưu tiên Cisco IOS XR theo [N42-79](https://nhutp2945-1793259952237.atlassian.net/browse/N42-79); parser Juniper UP/DOWN đã có code và [N42-68](https://nhutp2945-1793259952237.atlassian.net/browse/N42-68) đã Done. Nghiệm thu từng định dạng theo corpus và phạm vi được duyệt.
 
 | Thành phần | Hiện trạng |
 | --- | --- |
@@ -23,7 +23,7 @@ Dự án **N4.2** thuộc chương trình Học kỳ Doanh nghiệp (HK26) giữ
 | Tương quan | Worker riêng đọc event đã commit, rule revision từ DB, Link Flap, BGP peer down, evidence, checkpoint và coverage |
 | API | Tra cứu event/alert, statistics, rules, device registry, raw drill-down; SSE event/alert và REST catch-up |
 | Giao diện | Dashboard, lọc/tra cứu và biểu đồ kết nối API Lab; một số màn hình còn dùng dữ liệu mẫu hoặc chờ tích hợp |
-| Xác thực | Backend hỗ trợ chế độ prototype và local-auth, quản lý nguồn UDP theo quyền riêng |
+| Xác thực | UDP allowlist theo IP; REST ingest dùng device token khi áp dụng xác thực nguồn; người dùng có local authentication và phân quyền riêng |
 | Kiểm thử | Unit, integration PostgreSQL/TimescaleDB, smoke, CI và bằng chứng QA |
 
 ### Mục tiêu nghiệm thu
@@ -33,7 +33,7 @@ Các chỉ tiêu sau là mục tiêu theo [AC-01 đến AC-08](docs/ACCEPTANCE_C
 - Tải danh định ít nhất 1.000 msg/s liên tục 1 giờ.
 - Chuẩn hóa đúng corpus có nhãn theo phạm vi nghiệm thu.
 - Truy vấn chuẩn dưới 2 giây với 1 triệu sự kiện trong môi trường đo đã ghi nhận.
-- W12 checkpoint phát hiện tương quan ít nhất 70%; W13 ít nhất 90% trên bộ kịch bản đã chốt.
+- Tối thiểu 5 luật tương quan theo AC-05. W12 checkpoint phát hiện tương quan ít nhất 70%; W13 ít nhất 90% trên bộ kịch bản dương tính có nhãn đã chốt, báo cáo FP/FN riêng.
 - Giảm nhiễu ít nhất 70% theo công thức nghiệm thu.
 
 Bằng chứng demo hiện có: [N42-73 DB/API/UI](docs/N42-73_VALIDATION.md), [N42-76 restart receiver](N42-CICD/N42-76_RESTART_DEMO_HANDOVER.md), [N42-79 smoke UDP đến UI](https://nhutp2945-1793259952237.atlassian.net/browse/N42-79). Các lượt smoke có phạm vi và SHA riêng; KPI tải và tương quan được đánh giá theo báo cáo đo tương ứng.
@@ -42,7 +42,7 @@ Bằng chứng demo hiện có: [N42-73 DB/API/UI](docs/N42-73_VALIDATION.md), [
 
 ```mermaid
 flowchart TD
-    source["Cisco XRv / nguồn syslog lab"] --> udp["UDP Receiver"]
+    source["Cisco XRv / Juniper / nguồn syslog lab"] --> udp["UDP Receiver"]
     rest["REST ingest"] --> queue
     file["File import / FileTailer"] --> queue
     udp --> queue["ReceiptQueue giới hạn (RAM)"]
@@ -59,7 +59,7 @@ flowchart TD
     sse -. "FE tích hợp tại PR #60" .-> fe
 ```
 
-Pipeline lưu raw trước chuẩn hóa. ACK HTTP xác nhận đã tiếp nhận vào RAM queue; trạng thái commit được kiểm tra riêng. Event dùng locator `(id, received_at)`, giờ nguồn ở `event_time` và truy vấn thời gian theo `effective_ts`. Alert tương quan và event chuẩn hóa có hợp đồng riêng. Rule worker đọc dữ liệu đã commit, kiểm tra scope/coverage và revision luật trước khi ghi kết quả.
+Pipeline lưu raw trước chuẩn hóa. ACK HTTP xác nhận đã tiếp nhận vào RAM queue; trạng thái commit được kiểm tra riêng. Event dùng locator `(id, received_at)`, giờ nguồn ở `event_time` và truy vấn thời gian theo `effective_ts`. Alert tương quan và event chuẩn hóa có hợp đồng riêng. Vòng đời Alert có hai trục theo thiết kế đã triển khai: `signal_status` (`active`, `recovered`) phản ánh tín hiệu kỹ thuật và `workflow_status` (`new`, `acknowledged`, `closed`) phản ánh tiến trình xử lý. CLOSE yêu cầu tín hiệu đã phục hồi và người thao tác có quyền; lịch sử và evidence được lưu theo Storage v2. Rule worker đọc dữ liệu đã commit, kiểm tra scope/coverage và revision luật trước khi ghi kết quả.
 
 Xem [thiết kế backend hiện hành](docs/BACKEND_DESIGN_CURRENT.md), [Storage v2](docs/N42_STORAGE_V2.md), [hợp đồng SSE](docs/N42-51_STREAM_CONTRACT.md) và [nhật ký quyết định](docs/DECISIONS.md).
 
@@ -127,7 +127,7 @@ docker compose -p n42-pipeline -f docker-compose.pipeline.yml --profile rule up 
 docker compose -p n42-pipeline -f docker-compose.pipeline.yml --profile rule exec -T rule-worker python -m app.workers.rule_health
 ```
 
-HTTP mặc định 18080, UDP host 15514 chuyển vào container 5514. API health xác nhận liveness; pipeline health và rule-worker probe xác nhận riêng trạng thái xử lý. Kiểm tra allowlist theo IP thực tế receiver quan sát. Cấu hình xác thực local theo [hướng dẫn vận hành](docs/USER_AUTH_OPERATIONS.md).
+HTTP mặc định 18080, UDP host 15514 chuyển vào container 5514. API health xác nhận liveness; pipeline health và rule-worker probe xác nhận riêng trạng thái xử lý. Kiểm tra allowlist theo IP thực tế receiver quan sát. `prototype` là chế độ mặc định dành cho lab cô lập. Khi bật `N42_USER_AUTH_MODE=local`, cần migration, tài khoản admin đầu tiên và HTTPS reverse proxy với `N42_USER_AUTH_ORIGIN` phù hợp; HTTP chỉ được phép cho loopback lab khi bật `N42_USER_AUTH_ALLOW_HTTP_LOOPBACK=true`. REST ingest dùng `X-Device-Token` hoặc Bearer khi xác thực nguồn được yêu cầu; chế độ local bắt buộc có registry. UDP dùng allowlist IP khi registry/cache và allowlist được bật. Xem [hướng dẫn xác thực](docs/USER_AUTH_OPERATIONS.md).
 
 ### 4.3 Frontend
 
@@ -150,12 +150,15 @@ Mở địa chỉ Vite in trên terminal, chọn API Lab trên màn hình hỗ t
 | --- | --- |
 | Health | `GET /api/health`, `GET /api/pipeline/health` |
 | Ingest | `POST /api/v1/events/ingest`, `POST /api/v1/events/import-file` |
-| Events | `GET /api/v1/events`, `GET /api/v1/events/{id}`, `GET /api/v1/events/{id}/raws` |
-| Alerts | `GET /api/v1/alerts`, `GET /api/v1/alerts/{id}`, `GET /api/v1/alerts/{id}/events`, `GET /api/v1/alerts/{id}/history` |
+| Events | `GET /api/v1/events`, `GET /api/v1/events/{id}?event_timestamp=...&received_at=...`, `GET /api/v1/events/{id}/raws?received_at=...` |
+| Alerts | `GET /api/v1/alerts`, `GET /api/v1/alerts/{id}`, `GET /api/v1/alerts/{id}/events`, `GET /api/v1/alerts/{id}/history`, `POST /api/v1/alerts/{id}/ack`, `POST /api/v1/alerts/{id}/close` |
+| Rules | `GET /api/v1/rules`, `GET /api/v1/rules/{rule_key}/revisions`, `GET /api/v1/rules/{rule_key}/revisions/{version}` |
 | Statistics | `GET /api/v1/statistics/events` |
 | SSE | `GET /api/v1/events/stream`, `GET /api/v1/alerts/stream`, `GET /api/v1/alerts/changes` |
 | Thiết bị và nguồn UDP | `/api/v1/devices`, `/api/v1/udp-sources` |
 | Người dùng | `/api/auth/*`, `/api/v1/users` |
+
+Chi tiết Event yêu cầu `event_timestamp` UTC; `received_at` UTC là tùy chọn để phân biệt locator trùng. Raw drill-down bắt buộc `received_at` UTC. ACK/CLOSE yêu cầu quyền và `expected_version` theo hợp đồng API.
 
 Swagger tại `http://127.0.0.1:18080/docs`. Route tùy thuộc feature flag và quyền hiện hành. Tham khảo [hợp đồng API](docs/openapi-v1.yaml), [hợp đồng stream](docs/openapi-stream-v1.yaml) và [bàn giao backend cho FE](N42-CICD/BACKEND_HANDOFF_FOR_FE_2026-12-21.md).
 
@@ -189,7 +192,7 @@ Mọi thành viên tuân thủ [Quy chuẩn Đóng góp (CONTRIBUTING.md)](CONTR
    test: Bổ sung 5 ca kiểm thử bóc tách định dạng Huawei syslog [N42-12]
    ```
 3. **Quy định An toàn Thông tin (RFC 5737)**: Tuyệt đối không hardcode địa chỉ IP thực, mật khẩu, token hệ thống vào code hoặc tài liệu. IP lab dùng dải riêng RFC1918, ví dụ `10.10.0.0/16`; các dải RFC5737 chỉ dùng minh họa trong tài liệu.
-4. **Quy trình Mở Pull Request**: PR phải điền đầy đủ form theo `.github/PULL_REQUEST_TEMPLATE.md`, pass toàn bộ required CI checks đã cấu hình và có evidence và có ít nhất **1 phê duyệt (Approved)** từ Team Leader hoặc QA Lead trước khi được merge vào `main`.
+4. **Quy trình Mở Pull Request**: PR phải điền đầy đủ form theo `.github/PULL_REQUEST_TEMPLATE.md`, pass toàn bộ required CI checks đã cấu hình, có evidence và ít nhất **1 phê duyệt (Approved)** từ Team Leader hoặc QA Lead trước khi được merge vào `main`.
 
 ---
 
@@ -198,10 +201,10 @@ Mọi thành viên tuân thủ [Quy chuẩn Đóng góp (CONTRIBUTING.md)](CONTR
 | STT | Họ và Tên | MSSV | Vai trò Trách nhiệm | Module Phụ trách |
 |:---:|:---|:---:|:---|:---|
 | 1 | **Phạm Minh Nhựt** | `082205017237` | **Team Leader / PM & Quản trị Dự án** | Quản trị chung, Jira/Confluence, tiến độ, điều phối |
-| 2 | **Nguyễn Duy Minh** | `083205002424` | **Backend Engineer 3 (BE3)** | Correlation, grouping, rules và API liên quan |
+| 2 | **Nguyễn Duy Minh** | `083205002424` | **Backend Engineer 3 (BE3)** | Correlation, grouping, rules, API liên quan và phân tích nghiệp vụ |
 | 3 | **Ngô Châu Kiệt** | `083205002376` | **QA Lead** | Test Case/coverage, fixtures, scenarios, CI coordination, load/evidence tooling |
 | 4 | **Phạm Hoàng Long** | `0822065010353` | **Backend Engineer 1 (BE1)** | UDP receiver và ingestion adapters |
-| 5 | **Phạm Tấn Thành** | `082205009270` | **Backend Engineer 2 (BE2)** | Parser/normalization và persistence/query; owner split cần đối chiếu |
+| 5 | **Phạm Tấn Thành** | `082205009270` | **Backend Engineer 2 (BE2)** | Parser/normalization và persistence/query; phân công từng ticket theo Jira |
 | 6 | **Lê Khắc Huy** | `082205014597` | **Frontend Engineer (FE)** | Dashboard và export |
 
 ---
