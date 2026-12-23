@@ -105,11 +105,15 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
 
   const pipelineState = (health?.state ?? 'unknown').toUpperCase();
   const activeDevices = health?.device_registry?.active_devices ?? '—';
-  const totalDevices = health?.device_registry?.total_devices ?? '—';
-  const allowedIps = health?.device_registry?.allowed_udp_ips ?? '—';
+  const registry = health?.device_registry;
+  const totalDevices = registry?.total_devices ??
+    (typeof registry?.active_devices === 'number' && typeof registry?.disabled_devices === 'number'
+      ? registry.active_devices + registry.disabled_devices
+      : '—');
+  const allowedIps = health?.device_registry?.active_udp_ips ?? health?.device_registry?.allowed_udp_ips ?? '—';
   const committedRaws =
-    health?.raw_writer?.committed_raws ?? health?.raw_writer?.raw_committed ?? '—';
-  const rejectedUdp = health?.udp_receiver?.rejected_packets ?? 0;
+    health?.raw_committed ?? health?.raw_writer?.committed_raws ?? health?.raw_writer?.raw_committed ?? '—';
+  const rejectedUdp = health?.udp_receiver?.rejected_packets ?? '—';
   const hasActiveAlerts = activeAlerts !== null && activeAlerts > 0;
 
   return (
@@ -263,7 +267,7 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
 
         <div className="p-3.5 rounded-lg bg-zinc-900/60 border border-white/10">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Raw phiên hiện tại</span>
+            <span>Raw từ khi Pipeline khởi động</span>
             <Database className="w-4 h-4 text-slate-400" strokeWidth={1.5} />
           </div>
           <div className="text-lg font-semibold font-mono tabular-nums text-white mt-1">

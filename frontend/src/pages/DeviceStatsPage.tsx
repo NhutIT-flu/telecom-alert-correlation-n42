@@ -12,6 +12,7 @@ export const DeviceStatsPage: React.FC = () => {
   const [stats, setStats] = useState<AlertStatisticsResponse | null>(null);
   const [health, setHealth] = useState<PipelineHealthSnapshot | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [devicesError, setDevicesError] = useState(false);
   const [recentEvents, setRecentEvents] = useState<AlertEvent[]>([]);
   const [eventsTruncated, setEventsTruncated] = useState<boolean>(false);
   const [eventsError, setEventsError] = useState<string | null>(null);
@@ -76,6 +77,7 @@ export const DeviceStatsPage: React.FC = () => {
         setHealth(null);
       }
 
+      setDevicesError(devicesRes.status === 'rejected');
       if (devicesRes.status === 'fulfilled') {
         setDevices(devicesRes.value.items ?? []);
       } else {
@@ -139,7 +141,7 @@ export const DeviceStatsPage: React.FC = () => {
             <span>Thống kê thiết bị &amp; Phân loại viễn thông</span>
           </h2>
           <p className="text-sm text-slate-400">
-            Số liệu thực tế 24h từ <code className="text-slate-300">/api/v1/statistics/events</code>
+            Nguồn dữ liệu API Lab. Số liệu sự kiện 24h từ <code className="text-slate-300">/api/v1/statistics/events</code>
             , <code className="text-slate-300">/api/pipeline/health</code> và{' '}
             <code className="text-slate-300">/api/v1/devices</code>.
           </p>
@@ -228,7 +230,7 @@ export const DeviceStatsPage: React.FC = () => {
             <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/5">
               <div className="text-slate-400">Thiết bị đăng ký</div>
               <div className="text-lg font-bold font-mono text-cyan-400 mt-0.5">
-                {devices.length}
+                {loading ? '—' : devicesError ? 'Lỗi API' : devices.length}
               </div>
             </div>
             <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/5">

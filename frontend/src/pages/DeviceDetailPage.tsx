@@ -472,7 +472,7 @@ export const DeviceDetailPage: React.FC = () => {
               ) : filteredDevices.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                    Không có thiết bị nào khớp bộ lọc.
+                    {error ? 'Không thể tải danh sách thiết bị từ API.' : devices.length === 0 ? 'API Lab chưa có thiết bị đăng ký.' : 'Không có thiết bị nào khớp bộ lọc.'}
                   </td>
                 </tr>
               ) : (

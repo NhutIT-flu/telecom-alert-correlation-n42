@@ -91,9 +91,12 @@ export interface RuleRevision {
 
 export interface PipelineHealthSnapshot {
   state: 'running' | 'degraded' | 'disabled' | string;
+  raw_committed?: number;
   device_registry?: {
     status?: string;
     active_devices?: number;
+    disabled_devices?: number;
+    active_udp_ips?: number;
     total_devices?: number;
     allowed_udp_ips?: number;
     [key: string]: unknown;
