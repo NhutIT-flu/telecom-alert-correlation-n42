@@ -61,6 +61,7 @@
           <select id="action" aria-describedby="action-help">
             <option value="check">Kiểm tra cổng · chỉ đọc</option>
             <option value="cycle">KB-01 · Một chu kỳ tắt/bật cổng</option>
+            <option value="link_flap">Link Flap · Chạy đủ chuỗi tạo cảnh báo</option>
             <option value="port_down">KB-01 · Tắt cổng</option>
             <option value="port_up">KB-01 · Bật cổng</option>
             <option value="bgp_check" disabled>KB-05 · Kiểm tra peer BGP · chỉ đọc</option>
@@ -124,6 +125,20 @@
           <p id="file-group-help" class="help-text" hidden></p>
         </div>
         <label id="hold-field" for="hold" hidden>Thời gian giữ gián đoạn (giây)<input id="hold" type="number" min="1" max="30" value="10" required disabled></label>
+        <div id="link-flap-fields" hidden>
+          <p class="help-text">Đối chiếu rule đang bật ở hệ thống nhận trước khi nhập. Seed trong repo là 5 chuyển/60 giây; đây không phải cấu hình mặc định của môi trường. Hỗ trợ tối đa 20 chuyển trạng thái.</p>
+          <label for="link-flap-threshold">Ngưỡng chuyển trạng thái vật lý
+            <input id="link-flap-threshold" type="number" min="1" max="20" placeholder="Ví dụ: 5" required disabled>
+          </label>
+          <label for="link-flap-window">Cửa sổ rule (giây)
+            <input id="link-flap-window" type="number" min="1" max="86400" placeholder="Ví dụ: 60" required disabled>
+          </label>
+          <label for="link-flap-pause">Khoảng nghỉ giữa các lần chuyển (giây)
+            <input id="link-flap-pause" type="number" min="1" max="30" value="1" required disabled>
+          </label>
+          <label class="control-consent"><input id="link-flap-verified" type="checkbox" disabled> Tôi đã đối chiếu rule đang bật, áp dụng cho cổng này, đếm lớp physical và nhập đúng ngưỡng/cửa sổ.</label>
+          <p class="help-text">Web tạo một lượt tắt/bật chuẩn bị để thu sự kiện UP thật, sau đó chạy đủ chu kỳ và kết thúc up/up. Gửi/lưu log chưa xác minh được cảnh báo ở hệ thống nhận.</p>
+        </div>
         <label id="ack-field" class="control-consent" hidden><input id="ack" type="checkbox" disabled> Tôi được phép thực hiện thao tác này và đã phối hợp với người dùng chung lab.</label>
         <div class="action-bar"><button id="start" class="button primary" type="submit" disabled>Kiểm tra cổng</button></div>
         </fieldset>

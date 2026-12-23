@@ -25,7 +25,7 @@ SHOW_INTERFACE = "show interfaces " + INTERFACE
 CYCLE_ACTIONS = {"cycle", "bgp_cycle"}
 DOWN_ACTIONS = {"port_down", "bgp_down"}
 UP_ACTIONS = {"port_up", "bgp_up"}
-OUTPUT_ACTIONS = CYCLE_ACTIONS | DOWN_ACTIONS | UP_ACTIONS
+OUTPUT_ACTIONS = CYCLE_ACTIONS | DOWN_ACTIONS | UP_ACTIONS | {"link_flap"}
 OUTPUT_CHANNELS = ("udp", "rest", "file")
 CHECK_ACTIONS = {"check", "bgp_check"}
 RECOVERY_ACTIONS = {"recover", "bgp_recover"}
@@ -76,6 +76,50 @@ def failure_reason(exc):
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def link_flap_plan(body):
+    """Operator attestation of the deployed rule, never a fallback to repository seeds."""
+    rule = body.get("link_flap_rule")
+    if not isinstance(rule, dict) or set(rule) != {"min_transitions", "window_seconds", "interface_layer", "verified"}:
+        raise ValueError("Cần đối chiếu và nhập rule Link Flap đang áp dụng ở hệ thống nhận")
+    if rule["verified"] is not True or rule["interface_layer"] != "physical":
+        raise ValueError("Cần xác nhận rule đang bật, áp dụng cho cổng này và đếm lớp physical")
+    threshold, window = rule["min_transitions"], rule["window_seconds"]
+    if type(threshold) is not int or not 1 <= threshold <= 20:
+        raise ValueError("Lượt Link Flap hỗ trợ ngưỡng từ 1 đến 20 chuyển trạng thái vật lý")
+    if type(window) is not int or not 1 <= window <= 86400:
+        raise ValueError("Cửa sổ rule phải từ 1 đến 86400 giây")
+    cycles = (threshold + 1) // 2
+    if (2 * cycles - 1) * body.get("hold_seconds", 10) >= window:
+        raise ValueError("Khoảng nghỉ đã chiếm hết cửa sổ rule; cần giảm khoảng nghỉ")
+    return {**rule, "cycles": cycles}
+
+
+def link_flap_source_times(sequence):
+    """Read IOS XR source times without rewriting logs or assuming a device timezone."""
+    result = []
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    for _, payload in sequence:
+        header = payload.partition("%")[0]
+        match = re.search(
+            r"(?:LC|RP|SP|RSP|DRP)/\d+/[A-Za-z0-9]+/CPU\d+:\s*("
+            + "|".join(months)
+            + r")\s+(\d{1,2})\s+(?:(\d{4})\s+)?(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(?![\d.])",
+            header,
+        )
+        if not match:
+            raise DeviceError("Không xác minh được thời gian nguồn trong log vật lý IOS XR")
+        stamp = datetime.fromisoformat(
+            f'{match[3] or "2000"}-{months.index(match[1]) + 1:02d}-{int(match[2]):02d}T{match[4]}'
+        )
+        # Anchor to a leap year; allow only the normal December -> January rollover.
+        if not match[3] and result and result[-1].month == 12 and stamp.month == 1:
+            stamp = stamp.replace(year=result[-1].year + 1)
+        elif not match[3] and result:
+            stamp = stamp.replace(year=result[-1].year)
+        result.append(stamp)
+    return result
 
 
 def settings():
@@ -505,6 +549,7 @@ class ControlJobs:
             "rest_url",
             "udp_host",
             "udp_port",
+            "link_flap_rule",
         }:
             raise ValueError("Chỉ chấp nhận thao tác định sẵn")
         action = body.get("action")
@@ -515,6 +560,9 @@ class ControlJobs:
             raise ValueError("Thao tác không hợp lệ")
         if type(hold) is not int or not 1 <= hold <= 30:
             raise ValueError("Thời gian giữ gián đoạn phải từ 1 đến 30 giây")
+        if "link_flap_rule" in body and action != "link_flap":
+            raise ValueError("Cấu hình Link Flap chỉ dùng cho action Link Flap")
+        flap = link_flap_plan(body) if action == "link_flap" else None
         if channel not in OUTPUT_CHANNELS or (channel != "udp" and action not in OUTPUT_ACTIONS):
             raise ValueError("Kênh đầu ra không hợp lệ cho thao tác đã chọn")
         destination_fields = body.keys() & {"rest_url", "udp_host", "udp_port"}
@@ -544,6 +592,8 @@ class ControlJobs:
                 udp_host=body.get("udp_host"),
                 udp_port=body.get("udp_port"),
             )
+            if flap and not output_config:
+                raise ValueError("Link Flap cần thu log qua relay; hãy nhập đích UDP BE1 được phép")
             device = f'{config["host"]}:{config["port"]}'
             if self.worker and self.worker.is_alive():
                 raise ValueError("Đang có một lần điều khiển thiết bị")
@@ -590,6 +640,8 @@ class ControlJobs:
                     "file_group": file_group,
                     "events": [],
                 }
+                if flap:
+                    record["link_flap"] = flap
                 self.stop = threading.Event()
                 self.write(record)
                 self.active_run_id = record["run_id"]
@@ -636,6 +688,8 @@ class ControlJobs:
 
     def perform(self, record, config, stack, output_config):
         action = record["action"]
+        if action == "link_flap":
+            return self.perform_link_flap(record, config, stack, output_config)
         bgp = record.get("bgp")
         cycle = action in CYCLE_ACTIONS
         manual_down = action in DOWN_ACTIONS
@@ -736,6 +790,126 @@ class ControlJobs:
         self.restore(record, config)
         result.update(status="stopped", phase="Đã dừng thao tác và khôi phục thiết bị")
         self.write(record, **result)
+
+    def perform_link_flap(self, record, config, stack, output_config):
+        plan = record["link_flap"]
+        expected = ["down", "up"] + ["down", "up"] * plan["cycles"]
+        self.write(record, status="running", cycles_completed=0, cycles_total=plan["cycles"])
+        self.event(
+            record,
+            f'Rule do người vận hành đối chiếu: {plan["min_transitions"]} chuyển / '
+            f'{plan["window_seconds"]} giây, physical; chưa xác minh cảnh báo',
+        )
+        captured = None
+        failure = None
+        started = None
+        elapsed = None
+        try:
+            with self.factory(config) as console:
+                before = console.state()
+                self.write(record, before=before)
+                if before != {"admin": "up", "protocol": "up"}:
+                    raise DeviceError("Cổng phải up/up trước khi chạy Link Flap")
+                if self.stop.is_set():
+                    self.write(record, status="stopped")
+                    return
+                captured = stack.enter_context(capture_output(output_config, INTERFACE, False))
+                capture, _ = captured
+                for index, state in enumerate(expected):
+                    if self.stop.is_set():
+                        break
+                    if started is not None and time.monotonic() - started >= plan["window_seconds"]:
+                        raise DeviceError("Không đủ cửa sổ rule khi tính cả lệnh và thời gian chờ router")
+                    if index < 2:
+                        self.event(record, "Chuẩn bị baseline: thu log vật lý " + state.upper() + " thật từ router")
+                    else:
+                        self.event(record, f'Chu kỳ {(index - 2) // 2 + 1}/{plan["cycles"]}: {state.upper()}')
+                    if index == 1:
+                        started = time.monotonic()
+                    self.write(record, touched=True, device_restored=False)
+                    console.configure(state == "down")
+                    observed = console.verify(down=state == "down")
+                    wanted = "administratively down" if state == "down" else "up"
+                    if observed != {"admin": wanted, "protocol": wanted}:
+                        raise DeviceError("Router chưa đạt trạng thái cổng mong đợi")
+                    self.write(
+                        record,
+                        **({"down": observed} if state == "down" else {"after": observed, "device_restored": True}),
+                    )
+                    # Wait for each real physical event before issuing the next command.
+                    deadline = time.monotonic() + 3
+                    observed_log = False
+                    while not self.stop.is_set():
+                        sequence = capture.physical_sequence()
+                        states = [item[0] for item in sequence]
+                        if states != expected[: len(states)] or len(states) > index + 1:
+                            raise DeviceError("Log vật lý không đúng thứ tự chuỗi Link Flap")
+                        if len(states) == index + 1:
+                            observed_log = True
+                            break
+                        if capture.error or capture.overflow or time.monotonic() >= deadline:
+                            raise DeviceError("Thiếu log chuyển trạng thái vật lý từ relay; không bù bằng log giả")
+                        if started is not None and time.monotonic() - started >= plan["window_seconds"]:
+                            raise DeviceError("Thời gian thu log đã vượt cửa sổ rule")
+                        self.stop.wait(0.05)
+                    if observed_log and index >= 3 and state == "up":
+                        self.write(record, cycles_completed=(index - 1) // 2)
+                    # Include the preparation DOWN -> UP pair in the pacing.
+                    if index < len(expected) - 1:
+                        self.stop.wait(record["hold_seconds"])
+                if started is not None:
+                    elapsed = time.monotonic() - started
+                    self.write(record, sequence_elapsed_seconds=round(elapsed, 3))
+        except Exception as exc:
+            failure = exc
+        # Restore while the relay is still subscribed, including ambiguous commit failures.
+        if record["touched"] and (failure or self.stop.is_set() or not record.get("device_restored")):
+            try:
+                self.restore(record, config)
+            except Exception as exc:
+                failure = failure or exc
+                self.write(record, device_restored=False)
+        if captured:
+            result = self.finish_output(record, *captured, "Đã kết thúc thao tác Link Flap", ("down", "up"))
+            try:
+                sequence = captured[0].physical_sequence()
+                if [item[0] for item in sequence] != expected:
+                    raise DeviceError("Chưa thu đủ baseline UP và toàn bộ chuỗi vật lý Link Flap")
+                observations = captured[0].physical_observations()
+                stamps = link_flap_source_times(observations)
+                if any(
+                    b < a or (b == a and previous[0] != current[0])
+                    for previous, current, a, b in zip(observations, observations[1:], stamps, stamps[1:])
+                ):
+                    raise DeviceError("Thời gian nguồn không tăng rõ ràng; chưa xác minh thứ tự chuyển trạng thái")
+                # The rule's target window starts at the preparation UP baseline,
+                # but ordering above covers every physical log actually delivered.
+                span = (stamps[-1] - link_flap_source_times(sequence)[1]).total_seconds()
+                self.write(record, source_span_seconds=span)
+                if elapsed is None or elapsed >= plan["window_seconds"] or span >= plan["window_seconds"]:
+                    raise DeviceError("Chuỗi chuyển trạng thái vượt cửa sổ rule khi tính cả lệnh/chờ router")
+            except (DeviceError, ValueError) as exc:
+                failure = failure or (
+                    exc if isinstance(exc, DeviceError) else DeviceError("Thời gian log không hợp lệ")
+                )
+            if failure or self.stop.is_set():
+                if "output" in result:
+                    result["output"]["complete"] = False
+                result.update(
+                    status="stopped" if self.stop.is_set() else "failed",
+                    phase="Đã dừng Link Flap" if self.stop.is_set() else failure_reason(failure)[1],
+                )
+            result["phase"] += "; chưa xác minh cảnh báo Link Flap ở hệ thống nhận"
+            if record.get("device_restored"):
+                result["phase"] += "; đã xác nhận cổng up/up"
+            self.write(record, **result)
+        if failure:
+            code, _ = failure_reason(failure)
+            self.write(record, error_code=code)
+            if not record["touched"] or not record.get("device_restored"):
+                raise failure
+        if record["touched"] and not record.get("device_restored"):
+            raise DeviceError("Chưa xác nhận khôi phục cổng về up/up")
 
     def finish_output(self, record, capture, transport, state_message, expected_logs):
         self.event(record, f"{state_message}; đang hoàn tất thu syslog")

@@ -5,6 +5,7 @@ const terminal = new Set(["completed", "completed_with_errors", "stopped", "fail
 const actions = {
   check: {title: "Kiểm tra cổng", hint: "Kiểm tra kết nối console và trạng thái cổng."},
   cycle: {title: "Chạy KB-01", cycle: true, output: true, changes: true, hint: "Cổng phải up/up. Đóng console thủ công trước khi chạy."},
+  link_flap: {title: "Link Flap · Chạy đủ chuỗi tạo cảnh báo", output: true, changes: true, hint: "Cổng phải up/up. Đối chiếu rule physical đang áp dụng. UDP cần nhập đích BE1 để web thu và kiểm tra chuỗi log qua relay."},
   port_down: {title: "KB-01 · Tắt cổng", output: true, changes: true, hint: "Cổng giữ trạng thái admin-down đến khi bạn chọn Bật cổng."},
   port_up: {title: "KB-01 · Bật cổng", output: true, changes: true, hint: "Bật lại cổng và xác nhận trạng thái up/up."},
   bgp_check: {title: "Kiểm tra peer BGP", hint: "Kiểm tra peer trước khi chạy KB-05."},
@@ -156,6 +157,9 @@ function updateControls() {
   el("load-duration").disabled = !isLoad || connectionBusy || !connected;
   el("hold-field").hidden = !action?.cycle;
   el("hold").disabled = blocked || !action?.cycle;
+  const linkFlap = select.value === "link_flap";
+  el("link-flap-fields").hidden = !linkFlap;
+  for (const input of el("link-flap-fields").querySelectorAll("input")) input.disabled = blocked || !linkFlap;
   const channel = el("channel");
   for (const option of channel.options) {
     if (simulated) {
@@ -182,6 +186,7 @@ function updateControls() {
   el("rest-url").placeholder = rest?.default_url || "http://192.0.2.10:8080/api/v1/events/ingest";
   setText("channel-help", udpOptions
     ? (simulated ? "Điền IP UDP của BE1 đã được cấp phép. Cổng mặc định là 5514."
+      : linkFlap ? "Link Flap cần nhập IP BE1 đã được cấp phép để chuyển tiếp và kiểm tra chuỗi log qua relay. Cổng mặc định là 5514. Không để trống IP BE1."
       : "Điền IP BE1 để chuyển tiếp qua relay. Cổng mặc định là 5514. Để trống cả hai ô để dùng đích trên router.")
     : restOptions
       ? (rest?.reason || "Nhập URL BE1 được phép hoặc để trống để dùng URL đã cấu hình.")
@@ -292,6 +297,9 @@ function renderRun(run) {
   const target = run.bgp ? `Peer ${run.bgp.peer}` : run.interface;
   setText("run-target", [actions[run.action]?.title, "Router", run.device, target].filter(Boolean).join(" · "));
   setText("phase", run.phase);
+  if (run.action === "link_flap" && run.cycles_total) {
+    setText("phase", `${run.phase} · Chu kỳ ${run.cycles_completed ?? 0}/${run.cycles_total}`);
+  }
   setText("before", formatState(run.before));
   setText("during", formatState(run.down));
   setText("after", formatState(run.after));
@@ -417,12 +425,14 @@ el("vendor-select").addEventListener("change", () => {
 
 el("device-type").addEventListener("change", () => {
   el("ack").checked = false;
+  el("link-flap-verified").checked = false;
   el("connection-status").hidden = true;
   updateControls();
 });
 
 el("action").addEventListener("change", () => {
   el("ack").checked = false;
+  el("link-flap-verified").checked = false;
   message("");
   updateControls();
 });
@@ -431,8 +441,11 @@ el("channel").addEventListener("change", () => {
   el("ack").checked = false;
   updateControls();
 });
-for (const id of ["udp-host", "udp-port", "rest-url"]) {
+for (const id of ["udp-host", "udp-port", "rest-url", "link-flap-threshold", "link-flap-window", "link-flap-pause"]) {
   el(id).addEventListener("input", () => { el("ack").checked = false; });
+}
+for (const id of ["link-flap-threshold", "link-flap-window"]) {
+  el(id).addEventListener("input", () => { el("link-flap-verified").checked = false; });
 }
 
 el("file-mode").addEventListener("change", updateControls);
@@ -456,6 +469,7 @@ async function changeConnection(path, body, status) {
     revision++;
     catalog = null;
     el("ack").checked = false;
+    el("link-flap-verified").checked = false;
     if (result.device) el("console-password").value = "";
     setText("connection-status", result.device
       ? `Đã kết nối Cisco ${result.profile.model} tại ${result.device}.`
@@ -498,7 +512,7 @@ el("control-form").addEventListener("submit", async event => {
   if (config.output && channel === "udp") {
     const host = el("udp-host").value.trim();
     const port = el("udp-port").value;
-    if (!host && (port || config.simulated)) return message("Điền IP UDP đã được cấp phép của BE1.", true);
+    if (!host && (port || config.simulated || action === "link_flap")) return message("Điền IP UDP đã được cấp phép của BE1.", true);
     if (host) Object.assign(destination, {udp_host: host, udp_port: Number(port || "5514")});
   } else if (config.output && channel === "rest") {
     const defaultUrl = config.simulated ? simulationCatalog.rest_url : catalog.outputs.rest.default_url;
@@ -507,6 +521,9 @@ el("control-form").addEventListener("submit", async event => {
   const grouping = config.output && channel === "file" && !el("file-options").hidden && el("file-mode").value === "group";
   const acknowledged = config.changes && el("ack").checked;
   if (config.changes && !acknowledged) return message("Cần xác nhận quyền thao tác trên lab.", true);
+  if (action === "link_flap" && !el("link-flap-verified").checked) {
+    return message("Cần đối chiếu rule đang áp dụng tại hệ thống nhận và xác nhận thông số.", true);
+  }
   starting = true;
   message("");
   updateControls();
@@ -522,6 +539,14 @@ el("control-form").addEventListener("submit", async event => {
       ...(config.output ? {channel} : {}),
       ...destination,
       ...(grouping ? {file_group: fileGroup || "new"} : {}),
+      ...(action === "link_flap" ? {
+        hold_seconds: Number(el("link-flap-pause").value),
+        link_flap_rule: {
+          min_transitions: Number(el("link-flap-threshold").value),
+          window_seconds: Number(el("link-flap-window").value),
+          interface_layer: "physical", verified: el("link-flap-verified").checked,
+        },
+      } : {}),
     };
     const run = await request(simulated ? "/api/simulations/runs" : "/api/control/runs", body);
     if (run.file_group) {

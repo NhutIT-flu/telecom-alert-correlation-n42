@@ -6,7 +6,7 @@ from ipaddress import IPv4Address
 import os
 import re
 import socket
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -123,6 +123,7 @@ class RelayCapture:
         self.bgp = bgp
         self.stop = Event()
         self.messages = {}
+        self.message_lock = Lock()
         self.error = False
         self.overflow = False
         self.worker = Thread(target=self.collect, daemon=True)
@@ -148,13 +149,32 @@ class RelayCapture:
                 if len(self.messages) >= MAX_MESSAGES:
                     self.overflow = True
                     return
-                self.messages[payload] = (state, data)
+                with self.message_lock:
+                    self.messages[payload] = (state, data)
         except OSError:
             self.error = True
 
     def finish(self):
         self.stop.set()
         self.worker.join()
+
+    def physical_observations(self):
+        """Snapshot every physical log, including repeated states sent to the receiver."""
+        with self.message_lock:
+            messages = list(self.messages.items())
+        return [
+            (state, payload)
+            for payload, (state, _) in messages
+            if re.search(r"%PKT_INFRA-LINK-", payload, re.IGNORECASE)
+        ]
+
+    def physical_sequence(self):
+        """Collapse repeated physical states; protocol logs never count as transitions."""
+        sequence = []
+        for state, payload in self.physical_observations():
+            if not sequence or sequence[-1][0] != state:
+                sequence.append((state, payload))
+        return sequence
 
 
 @contextmanager

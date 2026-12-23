@@ -9,13 +9,26 @@ import subprocess
 import sys
 import threading
 import unittest
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
 
-from tools.qa_generator.control import Console, ControlJobs, DeviceError, ERROR, INTERFACE, PROMPT
-from tools.qa_generator.control_output import HELLO_ACK, matching_state
+from app.services.sliding_window import AmbiguousOrdering, GroupKey, Observation, evaluate_link_flap_window
+from tools.qa_generator.control import (
+    Console,
+    ControlJobs,
+    DeviceError,
+    ERROR,
+    INTERFACE,
+    PROMPT,
+    link_flap_source_times,
+)
+from tools.qa_generator.control_output import HELLO_ACK, RelayCapture, matching_state
 from tools.qa_generator.web import Jobs, handler_for
 from tools.lab_control import main as launch_lab_control
 from tools.lab_control import start_docker
@@ -755,6 +768,370 @@ class ControlTest(unittest.TestCase):
                     console.configure(False)
                     self.assertEqual(console.verify()["admin"], "up")
         self.assertEqual(commands.count("commit"), 8)
+
+
+class LinkFlapTest(unittest.TestCase):
+    """Deterministic router/relay/transport, with simulated command and waiting time."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "QA_CONTROL_HOST": "127.0.0.1",
+                    "QA_CONTROL_PORT": "30009",
+                    "QA_CONTROL_USERNAME": "fake",
+                    "QA_CONTROL_PASSWORD": "test-only",
+                },
+            )
+        )
+        self.clock = 0.0
+        self.command_seconds = 0.2
+        self.verify_seconds = 0.1
+        self.source_multiplier = 1
+        self.source_overrides = {}
+        self.extra_preparation_down_stamp = None
+        self.drop = set()
+        self.protocol_only = False
+        self.bad_order = False
+        self.cancel_on_command = None
+        self.cancel_on_wait = False
+        self.transport_failure = False
+        self.capture = RelayCapture(None, "xr-test", INTERFACE, False)
+        self.capture.finish = lambda: None
+        self.sent = []
+        self.raw = []
+        self.device = Device()
+        self.jobs = ControlJobs(self.temp.name, self.device)
+        original_configure = self.device.configure
+
+        def configure(down):
+            original_configure(down)
+            self.clock += self.command_seconds
+            number = len(self.device.commands)
+            if number == self.cancel_on_command:
+                self.jobs.stop.set()
+            if number in self.drop:
+                return
+            stamp = datetime(2026, 12, 23, 10) + timedelta(seconds=self.clock * self.source_multiplier)
+            stamp = self.source_overrides.get(number, stamp)
+            state = "Down" if down else "Up"
+            if self.bad_order and number == 3:
+                state = "Up"
+            for layer in ("LINK", "LINEPROTO"):
+                if self.protocol_only and layer == "LINK":
+                    continue
+                payload = (
+                    f'<189>{number}: xr-test RP/0/0/CPU0:{stamp.strftime("%b %d %H:%M:%S.%f")} : '
+                    f"ifmgr[1]: %PKT_INFRA-{layer}-5-CHANGED : Interface {INTERFACE}, "
+                    f"changed state to {state}"
+                )
+                if number == 2 and layer == "LINK" and self.extra_preparation_down_stamp is not None:
+                    repeated_down = payload.replace(
+                        stamp.strftime("%b %d %H:%M:%S.%f"),
+                        self.extra_preparation_down_stamp.strftime("%b %d %H:%M:%S.%f"),
+                    ).replace("changed state to Up", "changed state to Down")
+                    self.raw.append(repeated_down)
+                    self.capture.messages[repeated_down] = ("down", (repeated_down + "\n").encode())
+                self.raw.append(payload)
+                self.capture.messages[payload] = (state.lower(), (payload + "\n").encode())
+
+        self.device.configure = configure
+
+        def verify(down=False):
+            self.clock += self.verify_seconds
+            return self.device.state()
+
+        self.device.verify = verify
+
+    def body(self, channel="file", threshold=5, window=60, **options):
+        return {
+            "action": "link_flap",
+            "channel": channel,
+            "hold_seconds": 1,
+            "acknowledged": True,
+            "link_flap_rule": {
+                "min_transitions": threshold,
+                "window_seconds": window,
+                "interface_layer": "physical",
+                "verified": True,
+            },
+            **options,
+        }
+
+    def execute(self, body=None):
+        test = self
+
+        class Stop(threading.Event):
+            def wait(self, timeout=None):
+                test.clock += timeout or 0
+                if test.cancel_on_wait:
+                    self.set()
+                return self.is_set()
+
+        class Worker:
+            def __init__(self, target, args, **_):
+                self.target, self.args = target, args
+                self.running = False
+
+            def start(self):
+                self.running = True
+                try:
+                    self.target(*self.args)
+                finally:
+                    self.running = False
+
+            def is_alive(self):
+                return self.running
+
+        body = self.body() if body is None else body
+
+        @contextmanager
+        def capture_output(*_):
+            transport = None
+            if body["channel"] != "file":
+
+                def send(payload):
+                    if test.transport_failure:
+                        raise OSError("test transport failure")
+                    test.sent.append(payload)
+
+                transport = SimpleNamespace(
+                    config=SimpleNamespace(mode="udp" if body["channel"] == "udp" else "http"), send=send
+                )
+            yield self.capture, transport
+
+        with (
+            patch("tools.qa_generator.control.threading", SimpleNamespace(Event=Stop, Thread=Worker)),
+            patch("tools.qa_generator.control.time.monotonic", side_effect=lambda: self.clock),
+            patch("tools.qa_generator.control.output_settings", return_value=("fake relay", "tag", None)),
+            patch("tools.qa_generator.control.capture_output", side_effect=capture_output),
+        ):
+            record = self.jobs.start(body)
+        return next(run for run in self.jobs.history(limit=None) if run["run_id"] == record["run_id"])
+
+    def test_complete_sequence_all_channels(self):
+        for channel in ("file", "udp", "rest"):
+            with self.subTest(channel=channel):
+                self.device.commands.clear()
+                self.capture.messages.clear()
+                self.raw.clear()
+                self.sent.clear()
+                run = self.execute(self.body(channel))
+                self.assertEqual(run["status"], "completed", run)
+                self.assertEqual(self.device.commands, [True, False] * 4)  # baseline + three cycles
+                self.assertEqual([state for state, _ in self.capture.physical_sequence()], ["down", "up"] * 4)
+                self.assertEqual((run["cycles_completed"], run["cycles_total"]), (3, 3))
+                self.assertFalse(self.device.down)
+                self.assertEqual(run["after"], {"admin": "up", "protocol": "up"})
+                self.assertEqual(run["output"]["captured"], 16)  # both layers retained, only physical counted
+                self.assertTrue(run["output"]["complete"])
+                self.assertIn("chưa xác minh cảnh báo", run["phase"])
+                self.assertNotIn("đã tạo cảnh báo", json.dumps(run, ensure_ascii=False).lower())
+                if channel == "file":
+                    self.assertEqual(self.jobs.log_file(run["run_id"]).decode().splitlines(), self.raw)
+                elif channel == "udp":
+                    self.assertEqual(self.sent, [(line + "\n").encode() for line in self.raw])
+                    self.assertEqual(run["output"]["sent"], 16)
+                else:
+                    self.assertEqual(self.sent, self.raw)
+                    self.assertEqual(run["output"]["accepted"], 16)
+
+    def test_confirmed_nonseed_rule_changes_cycle_count(self):
+        run = self.execute(self.body(threshold=8, window=30))
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(self.device.commands, [True, False] * 5)
+        self.assertEqual(run["cycles_total"], 4)
+
+    def test_rule_must_be_explicit_confirmed_physical_and_feasible(self):
+        invalid = [self.body(threshold=True), self.body(threshold=21), self.body(window=True), self.body(window=5)]
+        missing = self.body()
+        del missing["link_flap_rule"]
+        invalid.append(missing)
+        for field, value in (("verified", False), ("interface_layer", "protocol")):
+            body = self.body()
+            body["link_flap_rule"][field] = value
+            invalid.append(body)
+        invalid.append(self.body(acknowledged=False))
+        for body in invalid:
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                self.jobs.start(body)
+        with patch("tools.qa_generator.control.output_settings", return_value=None), self.assertRaises(ValueError):
+            self.jobs.start(self.body("udp"))
+        self.assertEqual(self.device.commands, [])
+
+    def test_console_up_without_baseline_log_is_not_sufficient(self):
+        self.drop = {2}
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertFalse(run["output"]["complete"])
+        self.assertFalse(self.device.down)
+        self.assertEqual(run["cycles_completed"], 0)
+        self.assertTrue(run["output"]["file_ready"])  # incomplete evidence remains downloadable
+
+    def test_protocol_only_logs_never_count_as_physical(self):
+        self.protocol_only = True
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(self.capture.physical_sequence(), [])
+        self.assertFalse(run["output"]["complete"])
+
+    def test_missing_repeated_direction_does_not_pass_set_membership(self):
+        self.drop = {4}
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertFalse(run["output"]["complete"])
+        self.assertLess(run["cycles_completed"], 3)
+        self.assertFalse(self.device.down)
+
+    def test_commands_and_verification_time_exceed_window(self):
+        self.command_seconds, self.verify_seconds = 3, 2
+        run = self.execute(self.body(window=10))
+        self.assertEqual(run["status"], "failed")
+        self.assertFalse(run["output"]["complete"])
+        self.assertIn("cửa sổ", run["phase"])
+        self.assertFalse(self.device.down)
+
+    def test_source_timestamps_exceed_window_even_when_commands_fit(self):
+        self.source_multiplier = 100
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertGreater(run["source_span_seconds"], 60)
+        self.assertFalse(run["output"]["complete"])
+
+    def test_equal_source_timestamps_cannot_prove_event_order(self):
+        self.source_multiplier = 0
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertFalse(run["output"]["complete"])
+        self.assertIn("Thời gian nguồn", run["phase"])
+        self.assertIn("up/up", run["phase"])
+
+    def evaluate_captured_physical_logs(self):
+        group = GroupKey("interface_link_flap", 1, "1", "live", uuid4(), INTERFACE)
+        physical = self.capture.physical_observations()
+        observations = [
+            Observation(group, uuid4(), stamp.replace(tzinfo=timezone.utc), state.upper())
+            for (state, _), stamp in zip(physical, link_flap_source_times(physical))
+        ]
+        return evaluate_link_flap_window(
+            observations,
+            group_key=group,
+            as_of=max(item.event_time for item in observations),
+            window_seconds=60,
+            min_transitions=5,
+            history_complete=True,
+        )
+
+    def test_preparation_same_timestamp_is_rejected_for_all_channels(self):
+        self.source_overrides = {1: datetime(2026, 12, 23, 10), 2: datetime(2026, 12, 23, 10)}
+        for channel in ("file", "udp", "rest"):
+            with self.subTest(channel=channel):
+                self.device.commands.clear()
+                self.capture.messages.clear()
+                self.raw.clear()
+                self.sent.clear()
+                run = self.execute(self.body(channel))
+                self.assertEqual(run["cycles_completed"], 3)  # Only preparation timestamps conflict.
+                self.assertEqual(run["status"], "failed")
+                self.assertFalse(run["output"]["complete"])
+                self.assertIn("Thời gian nguồn", run["phase"])
+                self.assertTrue(run["device_restored"])
+                with self.assertRaises(AmbiguousOrdering):
+                    self.evaluate_captured_physical_logs()
+
+    def test_preparation_is_paced_even_when_commands_take_no_time(self):
+        self.command_seconds = self.verify_seconds = 0
+        run = self.execute()
+        self.assertEqual(run["status"], "completed")
+        stamps = link_flap_source_times(self.capture.physical_observations())
+        self.assertEqual((stamps[1] - stamps[0]).total_seconds(), run["hold_seconds"])
+        self.assertTrue(self.evaluate_captured_physical_logs().threshold_met)
+
+    def test_repeated_down_cannot_hide_conflict_with_preparation_up(self):
+        self.source_overrides = {2: datetime(2026, 12, 23, 10, 0, 2)}
+        self.extra_preparation_down_stamp = self.source_overrides[2]
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertFalse(run["output"]["complete"])
+        self.assertEqual(len(self.capture.physical_sequence()), 8)
+        self.assertEqual(len(self.capture.physical_observations()), 9)
+        with self.assertRaises(AmbiguousOrdering):
+            self.evaluate_captured_physical_logs()
+
+    def test_same_state_same_timestamp_remains_compatible_with_engine(self):
+        self.extra_preparation_down_stamp = datetime(2026, 12, 23, 10, 0, 0, 200000)
+        run = self.execute()
+        self.assertEqual(run["status"], "completed")
+        self.assertTrue(run["output"]["complete"])
+        self.assertEqual(len(self.capture.physical_observations()), 9)
+        self.assertTrue(self.evaluate_captured_physical_logs().threshold_met)
+
+    def test_capture_overflow_and_error_fail_even_with_all_states(self):
+        for attribute in ("overflow", "error"):
+            with self.subTest(attribute=attribute):
+                self.capture.messages.clear()
+                setattr(self.capture, attribute, True)
+                run = self.execute()
+                self.assertEqual(run["status"], "failed")
+                self.assertFalse(run["output"]["complete"])
+                self.assertFalse(self.device.down)
+                setattr(self.capture, attribute, False)
+
+    def test_wrong_physical_order_stops_before_finishing_cycles(self):
+        self.bad_order = True
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertFalse(run["output"]["complete"])
+        self.assertEqual(run["cycles_completed"], 0)
+        self.assertFalse(self.device.down)
+
+    def test_stop_during_shutdown_and_wait_restores_and_saves_partial_logs(self):
+        for during_wait in (False, True):
+            with self.subTest(during_wait=during_wait):
+                self.device.commands.clear()
+                self.capture.messages.clear()
+                self.cancel_on_command = None if during_wait else 3
+                self.cancel_on_wait = during_wait
+                run = self.execute()
+                self.assertEqual(run["status"], "stopped")
+                self.assertFalse(self.device.down)
+                self.assertTrue(run["device_restored"])
+                self.assertTrue(run["output"]["file_ready"])
+                self.assertFalse(run["output"]["complete"])
+
+    def test_ambiguous_commit_attempts_restore(self):
+        self.device.fail_down = True
+        run = self.execute()
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(self.device.commands, [True, False])
+        self.assertFalse(self.device.down)
+
+    def test_restore_failure_fences_next_run(self):
+        self.device.fail_down = self.device.fail_restore = True
+        run = self.execute()
+        self.assertEqual(run["status"], "restore_required")
+        self.assertGreaterEqual(self.device.commands.count(False), 2)
+        with patch("tools.qa_generator.control.output_settings", return_value=True), self.assertRaises(ValueError):
+            self.jobs.start(self.body())
+
+    def test_transport_failure_never_reports_complete_operation(self):
+        self.transport_failure = True
+        run = self.execute(self.body("rest"))
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["output"]["failed"], 16)
+        self.assertFalse(self.device.down)
+
+    def test_file_groups_use_existing_download_mechanism(self):
+        first = self.execute(self.body(file_group="new"))
+        original = self.jobs.log_file(first["run_id"])
+        self.capture.messages.clear()
+        second = self.execute(self.body(file_group=first["file_group"]))
+        self.assertEqual(second["status"], "completed")
+        self.assertEqual(self.jobs.grouped_log(first["file_group"]), original + self.jobs.log_file(second["run_id"]))
+        self.assertEqual(self.jobs.log_file(first["run_id"]), original)
 
 
 if __name__ == "__main__":
