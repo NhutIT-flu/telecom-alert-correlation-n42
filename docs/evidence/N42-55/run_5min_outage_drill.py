@@ -25,7 +25,7 @@ import socket
 import subprocess
 import sys
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 import uuid
 
 import psycopg2
@@ -86,13 +86,41 @@ def _wait_db_healthy(container: str, timeout_seconds: float = 60.0) -> None:
     raise TimeoutError(f"Container {container} không healthy sau {timeout_seconds}s")
 
 
-def _start_managed_container(name: str, port: int) -> tuple[str, str]:
+class ManagedContainerLease:
+    """Theo dõi quyền sở hữu container thử nghiệm để dọn dẹp an toàn ngay cả khi khởi tạo lỗi giữa chừng."""
+
+    def __init__(self) -> None:
+        self.container_ref: Optional[str] = None
+
+    def register(self, container_ref: str) -> None:
+        self.container_ref = container_ref
+
+    def cleanup(self) -> bool:
+        if self.container_ref is None:
+            return False
+        ref = self.container_ref
+        self.container_ref = None
+        subprocess.run(["docker", "rm", "-f", "-v", ref], check=False, capture_output=True)
+        return True
+
+
+def _start_managed_container(
+    name: str,
+    port: int,
+    *,
+    lease: Optional[ManagedContainerLease] = None,
+    health_timeout_seconds: float = 60.0,
+    migration_container_path: str = "/opt/n42/migrations/20261201_n42_storage_v2_fresh.sql",
+    tcp_timeout_seconds: float = 30.0,
+    tcp_connect_fn: Callable[..., Any] = psycopg2.connect,
+) -> tuple[str, str]:
+    active_lease = lease if lease is not None else ManagedContainerLease()
     image = (
         "timescale/timescaledb:latest-pg16" "@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731"
     )
     migrations_dir = ROOT / "docker" / "migrations"
     drill_secret = secrets.token_urlsafe(16)
-    _docker_cmd(
+    run_proc = _docker_cmd(
         "run",
         "-d",
         "--name",
@@ -109,34 +137,40 @@ def _start_managed_container(name: str, port: int) -> tuple[str, str]:
         f"type=bind,source={migrations_dir},target=/opt/n42/migrations,readonly",
         image,
     )
-    # Chỉ trả về created_container sau khi `docker run` thành công.
-    created_container = name
-    _wait_db_healthy(name, timeout_seconds=60.0)
-    _docker_cmd(
-        "exec",
-        name,
-        "psql",
-        "-X",
-        "-U",
-        "n42",
-        "-d",
-        "n42",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-f",
-        "/opt/n42/migrations/20261201_n42_storage_v2_fresh.sql",
-    )
-    dsn = f"postgresql://n42:{drill_secret}@127.0.0.1:{port}/n42"
-    tcp_deadline = time.monotonic() + 30.0
-    while time.monotonic() < tcp_deadline:
-        try:
-            with psycopg2.connect(dsn, connect_timeout=2) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1;")
-            return created_container, dsn
-        except psycopg2.OperationalError:
-            time.sleep(0.5)
-    raise TimeoutError(f"Container {name} chưa nhận kết nối TCP sau 30s")
+    # Ghi nhận quyền sở hữu container ngay sau khi `docker run` thành công (dùng container ID hoặc name).
+    created_ref = run_proc.stdout.strip() or name
+    active_lease.register(created_ref)
+
+    try:
+        _wait_db_healthy(name, timeout_seconds=health_timeout_seconds)
+        _docker_cmd(
+            "exec",
+            name,
+            "psql",
+            "-X",
+            "-U",
+            "n42",
+            "-d",
+            "n42",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-f",
+            migration_container_path,
+        )
+        dsn = f"postgresql://n42:{drill_secret}@127.0.0.1:{port}/n42"
+        tcp_deadline = time.monotonic() + tcp_timeout_seconds
+        while time.monotonic() < tcp_deadline:
+            try:
+                with tcp_connect_fn(dsn, connect_timeout=2) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1;")
+                return created_ref, dsn
+            except psycopg2.OperationalError:
+                time.sleep(0.2)
+        raise TimeoutError(f"Container {name} chưa nhận kết nối TCP sau {tcp_timeout_seconds}s")
+    except BaseException:
+        active_lease.cleanup()
+        raise
 
 
 def _build_manifest(
@@ -617,14 +651,14 @@ async def run_drill(
     outage_count = 50
     manifest = _build_manifest(base_ts, pre_count=pre_count, outage_count=outage_count, run_id=run_id)
 
-    created_container: Optional[str] = None
+    container_lease = ManagedContainerLease()
     stopped_external_container: Optional[str] = None
 
     try:
         if managed_container:
             target_container = f"n42-55-drill-{run_id}" if container == "n42-db" else container
             port = _free_port()
-            created_container, dsn = _start_managed_container(target_container, port)
+            _created_ref, dsn = _start_managed_container(target_container, port, lease=container_lease)
         else:
             target_container = container
             dsn = _load_dotenv_dsn()
@@ -688,8 +722,7 @@ async def run_drill(
             except Exception:
                 pass
         # Chỉ xóa container được tạo thành công bởi chính lần kiểm thử này.
-        if created_container is not None:
-            subprocess.run(["docker", "rm", "-f", "-v", created_container], check=False, capture_output=True)
+        container_lease.cleanup()
 
 
 def main() -> None:

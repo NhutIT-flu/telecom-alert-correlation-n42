@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import importlib.util
 import json
 from pathlib import Path
+import secrets
 import socket
+import subprocess
 import time
 from typing import Any, Optional
 import uuid
@@ -691,3 +694,145 @@ def test_n42_55_tc_int_003_udp_to_db_restart_rest_api(
         for marker in markers:
             matches = [m for m in returned_messages if marker in m]
             assert len(matches) == 1
+
+
+def _load_outage_drill_module() -> Any:
+    drill_path = Path(__file__).resolve().parents[1] / "docs" / "evidence" / "N42-55" / "run_5min_outage_drill.py"
+    spec = importlib.util.spec_from_file_location("n42_55_run_5min_outage_drill", drill_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _list_docker_containers_exact(name: str) -> list[str]:
+    res = subprocess.run(
+        ["docker", "ps", "-a", "--filter", f"name=^/{name}$", "--format", "{{.Names}}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
+
+def test_n42_55_drill_cleanup_when_health_check_fails() -> None:
+    """Tạo container thành công nhưng health check thất bại -> container thử nghiệm phải được dọn sạch."""
+    drill = _load_outage_drill_module()
+    name = f"n42-55-init-health-{uuid.uuid4().hex[:10]}"
+    port = drill._free_port()
+    lease = drill.ManagedContainerLease()
+
+    try:
+        with pytest.raises(TimeoutError):
+            drill._start_managed_container(
+                name,
+                port,
+                lease=lease,
+                health_timeout_seconds=0.0,
+            )
+        assert lease.container_ref is None
+        assert _list_docker_containers_exact(name) == []
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], check=False, capture_output=True)
+
+
+def test_n42_55_drill_cleanup_when_storage_v2_migration_fails() -> None:
+    """Tạo container thành công nhưng migration Storage v2 thất bại -> container thử nghiệm phải được dọn sạch."""
+    drill = _load_outage_drill_module()
+    name = f"n42-55-init-mig-{uuid.uuid4().hex[:10]}"
+    port = drill._free_port()
+    lease = drill.ManagedContainerLease()
+
+    try:
+        with pytest.raises(subprocess.CalledProcessError):
+            drill._start_managed_container(
+                name,
+                port,
+                lease=lease,
+                migration_container_path="/opt/n42/migrations/nonexistent_storage_v2.sql",
+            )
+        assert lease.container_ref is None
+        assert _list_docker_containers_exact(name) == []
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], check=False, capture_output=True)
+
+
+def test_n42_55_drill_cleanup_when_tcp_connection_fails() -> None:
+    """Tạo container và migration thành công nhưng kết nối TCP thất bại -> container thử nghiệm phải được dọn sạch."""
+    drill = _load_outage_drill_module()
+    name = f"n42-55-init-tcp-{uuid.uuid4().hex[:10]}"
+    port = drill._free_port()
+    lease = drill.ManagedContainerLease()
+
+    def _failing_tcp_connect(*_args: Any, **_kwargs: Any) -> Any:
+        raise psycopg2.OperationalError("simulated TCP connection failure during bootstrap")
+
+    try:
+        with pytest.raises(TimeoutError):
+            drill._start_managed_container(
+                name,
+                port,
+                lease=lease,
+                tcp_timeout_seconds=0.3,
+                tcp_connect_fn=_failing_tcp_connect,
+            )
+        assert lease.container_ref is None
+        assert _list_docker_containers_exact(name) == []
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], check=False, capture_output=True)
+
+
+@pytest.mark.asyncio
+async def test_n42_55_drill_protects_existing_container_on_duplicate_name(tmp_path: Path) -> None:
+    """Trùng tên với container đã tồn tại -> không được xóa nhầm container đang có."""
+    from tests.test_timescaledb_integration import IMAGE
+
+    drill = _load_outage_drill_module()
+    existing_name = f"n42-55-existing-{uuid.uuid4().hex[:10]}"
+    sentinel_secret = secrets.token_urlsafe(12)
+
+    run_existing = subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            existing_name,
+            "-e",
+            "POSTGRES_DB=n42",
+            "-e",
+            "POSTGRES_USER=n42",
+            "-e",
+            f"POSTGRES_PASSWORD={sentinel_secret}",
+            IMAGE,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    sentinel_id = run_existing.stdout.strip()
+    assert sentinel_id
+
+    try:
+        with pytest.raises(subprocess.CalledProcessError):
+            await drill.run_drill(
+                pipeline="normalization",
+                outage_seconds=1.0,
+                container=existing_name,
+                output_path=tmp_path / "should_not_be_created.json",
+                managed_container=True,
+            )
+
+        # Container đã tồn tại phải còn nguyên vẹn với đúng container ID và đang chạy
+        inspect_res = subprocess.run(
+            ["docker", "inspect", "--format", "{{.Id}}|{{.State.Running}}", existing_name],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        inspected_id, is_running = inspect_res.stdout.strip().split("|", 1)
+        assert inspected_id == sentinel_id
+        assert is_running == "true"
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", sentinel_id], check=False, capture_output=True)
+    assert _list_docker_containers_exact(existing_name) == []
