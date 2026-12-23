@@ -18,6 +18,7 @@ import type {
   DeviceStatus,
 } from '../types/correlation';
 import { deviceService } from '../services';
+import { useAuth } from '../context/useAuth';
 
 type StatusFilter = 'all' | DeviceStatus;
 type ChannelFilter = 'all' | DeviceChannel;
@@ -38,6 +39,7 @@ function isClockVerified(device: DeviceRecord): boolean {
 }
 
 export const DeviceDetailPage: React.FC = () => {
+  const { isAdmin } = useAuth();
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -228,14 +230,16 @@ export const DeviceDetailPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowCreateForm((v) => !v)}
-            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Đăng ký thiết bị</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowCreateForm((v) => !v)}
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Đăng ký thiết bị</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => loadDevices()}
@@ -564,25 +568,27 @@ export const DeviceDetailPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={drawerBusy}
-                onClick={() => handleToggleStatus(selectedDevice)}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 border border-white/15 text-xs font-medium text-white transition"
-              >
-                {selectedDevice.status === 'active' ? 'Vô hiệu hóa thiết bị' : 'Kích hoạt lại'}
-              </button>
-              <button
-                type="button"
-                disabled={drawerBusy}
-                onClick={() => handleRotateToken(selectedDevice)}
-                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium text-amber-200 transition"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Xoay Token (Rotate)</span>
-              </button>
-            </div>
+            {isAdmin && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={drawerBusy}
+                  onClick={() => handleToggleStatus(selectedDevice)}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-slate-800 border border-white/15 text-xs font-medium text-white transition"
+                >
+                  {selectedDevice.status === 'active' ? 'Vô hiệu hóa thiết bị' : 'Kích hoạt lại'}
+                </button>
+                <button
+                  type="button"
+                  disabled={drawerBusy}
+                  onClick={() => handleRotateToken(selectedDevice)}
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium text-amber-200 transition"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Xoay Token (Rotate)</span>
+                </button>
+              </div>
+            )}
 
             <div className="p-4 rounded-xl bg-zinc-900/70 border border-white/10 space-y-2 text-xs">
               <div className="flex justify-between">
