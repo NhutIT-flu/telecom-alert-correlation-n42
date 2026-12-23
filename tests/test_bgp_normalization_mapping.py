@@ -67,8 +67,8 @@ def test_explicit_lab_bgp_observation_reaches_rule_input(state, expected):
 def test_ambiguous_or_unrecognized_bgp_message_cannot_observe_session(message):
     result = mapped(message)
     assert result.status == "partial"
-    assert result.event_row["event_type"] is None
-    assert result.event_row["attributes"] == {}
+    assert result.event_row["event_type"] == "bgp_session_observation"
+    assert "session_state" not in result.event_row["attributes"]
     assert "BGP_PROFILE_UNSUPPORTED" in result.diagnostics
 
 
@@ -117,3 +117,100 @@ def test_mapped_down_can_activate_and_mapped_established_can_recover():
     recovered = handler.on_event(established, active.new_state, context)
     validate_result(handler.metadata, recovered, active.new_state, context)
     assert recovered.decision == "RECOVER"
+
+
+def xrv_mapped(message):
+    from app.models.event import Event
+
+    raw = RawEvent(b"synthetic XRv fixture", "127.0.0.1", NOW, "udp")
+    event = Event(
+        received_at=NOW,
+        event_timestamp=NOW,
+        source_ip=raw.source_ip,
+        hostname="lab-sw",
+        vendor="cisco",
+        category="routing",
+        mnemonic="ROUTING-BGP-5-ADJCHANGE",
+        message=message,
+    )
+    return map_normalized_event(raw, event, context=SourceContext())
+
+
+def test_xrv_down_preserves_identity_and_reason():
+    result = xrv_mapped("neighbor 192.0.2.2 Down - Admin. shutdown (VRF: default) (AS: 65002)")
+    assert result.event_row["event_type"] == "bgp_session_observation"
+    assert result.event_row["attributes"] == {
+        "routing_instance": "default",
+        "peer_ip": "192.0.2.2",
+        "peer_as": 65002,
+        "down_reason": "administrative_shutdown",
+        "reason_raw": "Admin. shutdown",
+    }
+    assert result.event_row["source_metadata"]["bgp_profile"] == "cisco-xrv-adjchange-v1"
+    assert not result.event_row["source_metadata"]["bgp_profile_verified"]
+    assert "BGP_PROFILE_UNVERIFIED" in result.diagnostics
+
+
+@pytest.mark.parametrize("state,expected", [("Down - Admin. shutdown", "DOWN"), ("Up", "ESTABLISHED")])
+def test_xrv_udp_payload_normalizes_through_parser(state, expected, monkeypatch):
+    monkeypatch.setenv("N42_BGP_XRV_UP_CONFIRMED", "true")
+    raw = RawEvent(
+        (
+            "<189>lab-xr RP/0/0/CPU0:Dec 14 12:00:00.000 : bgp[200]: "
+            f"%ROUTING-BGP-5-ADJCHANGE : neighbor 192.0.2.2 {state} (VRF: default) (AS: 65002)"
+        ).encode(),
+        "127.0.0.1",
+        NOW,
+        "udp",
+    )
+    context = SourceContext(timezone_name="+07:00")
+    event = normalize_raw_event(raw, source_timezone=context.source_timezone)
+    result = map_normalized_event(raw, event, context=context)
+    assert result.event_row["event_type"] == "bgp_session_observation"
+    assert "session_state" not in result.event_row["attributes"]
+    assert "BGP_PROFILE_UNVERIFIED" in result.diagnostics
+
+
+def test_xrv_up_requires_explicit_semantics_confirmation(monkeypatch):
+    message = "neighbor 192.0.2.2 Up (VRF: default) (AS: 65002)"
+    monkeypatch.delenv("N42_BGP_XRV_UP_CONFIRMED", raising=False)
+    result = xrv_mapped(message)
+    assert result.event_row["event_type"] == "bgp_session_observation"
+    assert "BGP_PROFILE_UNSUPPORTED" in result.diagnostics
+    monkeypatch.setenv("N42_BGP_XRV_UP_CONFIRMED", "true")
+    assert "session_state" not in xrv_mapped(message).event_row["attributes"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "neighbor bad-ip Down (VRF: default) (AS: 65002)",
+        "neighbor 192.0.2.2 Down (AS: 65002)",
+        "neighbor 192.0.2.2 Down (VRF: default) (AS: 0)",
+        "neighbor 192.0.2.2 Down (VRF: default) (AS: 4294967296)",
+        "neighbor 192.0.2.2 Down (VRF: default) (AS: 65002) extra",
+        "neighbor 192.0.2.2 Up - Admin. shutdown (VRF: default) (AS: 65002)",
+    ],
+)
+def test_xrv_unsupported_profile_is_explicitly_partial(message, monkeypatch):
+    monkeypatch.setenv("N42_BGP_XRV_UP_CONFIRMED", "true")
+    result = xrv_mapped(message)
+    assert result.status == "partial"
+    assert result.event_row["event_type"] == "bgp_session_observation"
+    assert "BGP_PROFILE_UNSUPPORTED" in result.diagnostics
+
+
+def test_lab_profile_is_denied_without_explicit_device_acceptance(monkeypatch):
+    monkeypatch.delenv("N42_BGP_LAB_DEVICE_IDS", raising=False)
+    result = mapped("VRF blue neighbor 192.0.2.2 Down")
+    assert result.status == "partial"
+    assert "session_state" not in result.event_row["attributes"]
+    assert (
+        classify_bgp_input(
+            project_pending_event(result.event_row),
+            scope="live",
+            source_cutoff=NOW + timedelta(seconds=1),
+            time_verified=True,
+        ).reason_code
+        == "BGP_PROFILE_UNVERIFIED"
+    )

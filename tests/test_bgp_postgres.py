@@ -34,6 +34,7 @@ def seed(db, number, seconds, state="DOWN", *, received=None, diagnostic=None, f
     fields = {"peer_ip": "192.0.2.10", "routing_instance": "VRF-A", "session_state": state}
     kind = "bgp_session_observation"
     metadata = {"normalization_schema_version": 1, "parser_revision": "synthetic-bgp-test"}
+    metadata.update(bgp_profile="lab-adjchange-v1", bgp_profile_verified=True)
     if diagnostic is not None:
         kind = "bgp_session_diagnostic"
         fields = {
@@ -296,6 +297,79 @@ def test_partial_input_guard_blocks_activation(db):
         )
         == [("INVALID_SESSION_STATE",)]
     )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "VRF blue neighbor 192.0.2.2 Up",
+        "VRF blue neighbor 192.0.2.2 Established trailing-unknown",
+    ],
+)
+def test_mapped_ambiguous_recovery_guard_survives_processing_and_restart(db, message):
+    from tests.test_bgp_normalization_mapping import mapped
+
+    seed(db, 1, 0, fields_override={"routing_instance": "blue", "peer_ip": "192.0.2.2"})
+    seed(db, 2, 20)
+    result = mapped(message)
+    with db, db.cursor() as cursor:
+        cursor.execute(
+            "UPDATE raw_syslogs SET parse_status='partial' WHERE event_id=%s",
+            (str(UUID(int=2)),),
+        )
+        cursor.execute(
+            """UPDATE events SET attributes=%s::jsonb,source_metadata=%s::jsonb,
+            normalization_status='partial',event_type=%s WHERE id=%s""",
+            (
+                json.dumps(result.event_row["attributes"]),
+                json.dumps(result.event_row["source_metadata"]),
+                result.event_row["event_type"],
+                str(UUID(int=2)),
+            ),
+        )
+    worker = engine(db)
+    assert worker.run_once(T0 + timedelta(seconds=40)) == 2
+    assert rows(db, "SELECT count(*) FROM alerts") == [(0,)]
+    assert rows(db, "SELECT correlation_status FROM events WHERE id='00000000-0000-0000-0000-000000000002'") == [
+        ("processed",)
+    ]
+    assert rows(
+        db,
+        "SELECT correlation_details->'guards'->0->>'scope_kind' FROM events "
+        "WHERE id='00000000-0000-0000-0000-000000000002'",
+    ) == [("group",)]
+    # A fresh store/worker must honor persisted guards even after input is processed.
+    restarted = engine(db)
+    restarted.run_once(T0 + timedelta(seconds=80))
+    seed(db, 3, 85, fields_override={"routing_instance": "blue", "peer_ip": "192.0.2.2"})
+    restarted.run_once(T0 + timedelta(seconds=120))
+    restarted.run_once(T0 + timedelta(seconds=125))
+    assert rows(db, "SELECT count(*) FROM alerts") == [(0,)]
+
+
+def test_revoking_device_profile_blocks_existing_deadline(db, monkeypatch):
+    seed(db, 1, 0)
+    worker = engine(db)
+    worker.run_once(T0 + timedelta(seconds=5))
+    monkeypatch.delenv("N42_BGP_LAB_DEVICE_IDS", raising=False)
+    worker.run_once(T0 + timedelta(seconds=40))
+    assert rows(db, "SELECT count(*) FROM alerts") == [(0,)]
+
+
+def test_deadline_requires_proven_profile_on_exact_start_locator(db):
+    seed(db, 1, 0)
+    worker = engine(db)
+    worker.run_once(T0 + timedelta(seconds=5))
+    with db, db.cursor() as cursor:
+        cursor.execute(
+            "UPDATE events SET source_metadata=source_metadata - 'bgp_profile_verified' WHERE id=%s",
+            (str(UUID(int=1)),),
+        )
+    # A different accepted observation must not certify the original checkpoint anchor.
+    seed(db, 2, 10)
+    worker.run_once(T0 + timedelta(seconds=15))
+    worker.run_once(T0 + timedelta(seconds=40))
+    assert rows(db, "SELECT count(*) FROM alerts") == [(0,)]
 
 
 def test_draft_remains_unpublished_with_no_runtime_candidate(db):

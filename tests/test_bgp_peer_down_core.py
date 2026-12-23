@@ -37,6 +37,7 @@ def event(at, state="DOWN", number=1):
         fields={"peer_ip": "192.0.2.10", "routing_instance": "VRF-A", "session_state": state},
         normalization_schema_version=1,
         parser_revision="test",
+        source_metadata={"bgp_profile": "lab-adjchange-v1", "bgp_profile_verified": True},
     )
 
 

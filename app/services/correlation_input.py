@@ -146,6 +146,10 @@ def classify_bgp_input(event, *, scope, source_cutoff, time_verified):
         return InputDecision("NOT_APPLICABLE", "UNLINKED_DIAGNOSTIC")
     if event.device_id is None:
         return InputDecision("INVALID_FOR_RULE", "MISSING_DEVICE")
+    from app.services.bgp_profile import profile_proven
+
+    if not profile_proven(event):
+        return InputDecision("INVALID_FOR_RULE", "BGP_PROFILE_UNVERIFIED")
     instance = fields.get("routing_instance")
     if not isinstance(instance, str) or not instance.strip() or len(instance) > 255:
         return InputDecision("INVALID_FOR_RULE", "MISSING_GROUP_FIELD")
