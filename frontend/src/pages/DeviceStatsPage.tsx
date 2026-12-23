@@ -7,12 +7,14 @@ import type { AlertStatisticsResponse } from '../types/statistics';
 import type { DeviceRecord, PipelineHealthSnapshot } from '../types/correlation';
 import type { AlertEvent } from '../types';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
+import { formatApiErrorLabel } from '../services/api';
 
 export const DeviceStatsPage: React.FC = () => {
   const [stats, setStats] = useState<AlertStatisticsResponse | null>(null);
   const [health, setHealth] = useState<PipelineHealthSnapshot | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
-  const [devicesError, setDevicesError] = useState(false);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
   const [recentEvents, setRecentEvents] = useState<AlertEvent[]>([]);
   const [eventsTruncated, setEventsTruncated] = useState<boolean>(false);
   const [eventsError, setEventsError] = useState<string | null>(null);
@@ -51,6 +53,8 @@ export const DeviceStatsPage: React.FC = () => {
     setLoading(true);
     setError(null);
     setEventsError(null);
+    setHealthError(null);
+    setDevicesError(null);
     const now = Date.now();
     const from = new Date(now - 24 * 3600 * 1000).toISOString();
     const to = new Date(now).toISOString();
@@ -75,13 +79,14 @@ export const DeviceStatsPage: React.FC = () => {
         setHealth(healthRes.value);
       } else {
         setHealth(null);
+        setHealthError(formatApiErrorLabel(healthRes.reason));
       }
 
-      setDevicesError(devicesRes.status === 'rejected');
       if (devicesRes.status === 'fulfilled') {
         setDevices(devicesRes.value.items ?? []);
       } else {
         setDevices([]);
+        setDevicesError(formatApiErrorLabel(devicesRes.reason));
       }
 
       if (eventsRes.status === 'fulfilled') {
@@ -230,13 +235,13 @@ export const DeviceStatsPage: React.FC = () => {
             <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/5">
               <div className="text-slate-400">Thiết bị đăng ký</div>
               <div className="text-lg font-bold font-mono text-cyan-400 mt-0.5">
-                {loading ? '—' : devicesError ? 'Lỗi API' : devices.length}
+                {loading ? '—' : devicesError ?? devices.length}
               </div>
             </div>
             <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/5">
               <div className="text-slate-400">Trạng thái Pipeline</div>
-              <div className="text-lg font-bold font-mono text-emerald-400 mt-0.5 uppercase">
-                {health?.state ?? '—'}
+              <div className="text-lg font-bold font-mono text-emerald-400 mt-0.5">
+                {healthError ?? health?.state?.toUpperCase() ?? '—'}
               </div>
             </div>
           </div>

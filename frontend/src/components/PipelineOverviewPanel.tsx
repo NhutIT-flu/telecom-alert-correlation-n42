@@ -12,6 +12,7 @@ import {
 import type { DataSourceMode } from '../hooks/useAlertEvents';
 import type { CorrelationAlert, PipelineHealthSnapshot } from '../types/correlation';
 import { correlationAlertService, pipelineService } from '../services';
+import { formatApiErrorLabel } from '../services/api';
 
 interface PipelineOverviewPanelProps {
   sourceMode: DataSourceMode;
@@ -48,6 +49,7 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
   const [totalAlerts, setTotalAlerts] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   const loadSnapshot = useCallback(async (signal?: AbortSignal) => {
     if (sourceMode !== 'api') {
@@ -55,11 +57,13 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
       setActiveAlerts(null);
       setTotalAlerts(null);
       setError(null);
+      setHealthError(null);
       return;
     }
 
     setLoading(true);
     setError(null);
+    setHealthError(null);
     try {
       const [healthRes, alertsRes] = await Promise.allSettled([
         pipelineService.getHealth(signal),
@@ -71,6 +75,7 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
         setHealth(healthRes.value);
       } else {
         setHealth(null);
+        setHealthError(formatApiErrorLabel(healthRes.reason));
       }
 
       if (alertsRes.status === 'fulfilled') {
@@ -103,17 +108,18 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
     return null;
   }
 
-  const pipelineState = (health?.state ?? 'unknown').toUpperCase();
-  const activeDevices = health?.device_registry?.active_devices ?? '—';
+  const pipelineState = healthError ?? (health?.state ?? 'unknown').toUpperCase();
+  const activeDevices = healthError ?? health?.device_registry?.active_devices ?? '—';
   const registry = health?.device_registry;
-  const totalDevices = registry?.total_devices ??
+  const totalDevices = healthError ? '—' :
+    registry?.total_devices ??
     (typeof registry?.active_devices === 'number' && typeof registry?.disabled_devices === 'number'
       ? registry.active_devices + registry.disabled_devices
       : '—');
-  const allowedIps = health?.device_registry?.active_udp_ips ?? health?.device_registry?.allowed_udp_ips ?? '—';
-  const committedRaws =
+  const allowedIps = healthError ?? health?.device_registry?.active_udp_ips ?? health?.device_registry?.allowed_udp_ips ?? '—';
+  const committedRaws = healthError ??
     health?.raw_committed ?? health?.raw_writer?.committed_raws ?? health?.raw_writer?.raw_committed ?? '—';
-  const rejectedUdp = health?.udp_receiver?.rejected_packets ?? '—';
+  const rejectedUdp = healthError ?? health?.udp_receiver?.rejected_packets ?? '—';
   const hasActiveAlerts = activeAlerts !== null && activeAlerts > 0;
 
   return (
@@ -157,7 +163,9 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
             <Database className="w-4 h-4 text-slate-400" strokeWidth={1.5} />
           </div>
           <div className="text-sm font-medium text-white">UDP · REST · File</div>
-          <div className="text-xs font-mono tabular-nums text-cyan-400">{committedRaws} raw</div>
+          <div className="text-xs font-mono tabular-nums text-cyan-400">
+            {healthError ? committedRaws : `${committedRaws} raw`}
+          </div>
         </div>
 
         <div className="hidden md:flex justify-center text-slate-500">
@@ -230,7 +238,7 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
             {pipelineState}
           </div>
           <div className="text-xs text-slate-500 mt-0.5">
-            Registry: {health?.device_registry?.status ?? '—'}
+            Registry: {healthError ?? health?.device_registry?.status ?? '—'}
           </div>
         </div>
 
@@ -260,9 +268,11 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
             <Server className="w-4 h-4 text-slate-400" strokeWidth={1.5} />
           </div>
           <div className="text-lg font-semibold font-mono tabular-nums text-white mt-1">
-            {activeDevices} / {totalDevices}
+            {healthError ? healthError : `${activeDevices} / ${totalDevices}`}
           </div>
-          <div className="text-xs text-slate-500 mt-0.5">{allowedIps} IP UDP được phép</div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            {healthError ? 'Không có quyền truy cập pipeline health' : `${allowedIps} IP UDP được phép`}
+          </div>
         </div>
 
         <div className="p-3.5 rounded-lg bg-zinc-900/60 border border-white/10">
@@ -273,7 +283,9 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
           <div className="text-lg font-semibold font-mono tabular-nums text-white mt-1">
             {committedRaws}
           </div>
-          <div className="text-xs text-slate-500 mt-0.5">UDP từ chối: {rejectedUdp}</div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            {healthError ? 'Không có quyền truy cập pipeline health' : `UDP từ chối: ${rejectedUdp}`}
+          </div>
         </div>
       </div>
     </section>

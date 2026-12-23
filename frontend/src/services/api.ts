@@ -36,6 +36,13 @@ export function notifyUnauthorized(code: string = 'LOGIN_REQUIRED'): void {
   unauthorizedHandler?.(code);
 }
 
+export function formatApiErrorLabel(error: unknown): string {
+  if (axios.isAxiosError(error) && error.response?.status) {
+    return `${error.response.status} — Lỗi API`;
+  }
+  return 'Lỗi API';
+}
+
 /**
  * Cấu hình Axios Client tập trung cho toàn bộ Frontend Module M7
  * Tách biệt hoàn toàn tầng fetch layer khỏi giao diện người dùng (UI)
