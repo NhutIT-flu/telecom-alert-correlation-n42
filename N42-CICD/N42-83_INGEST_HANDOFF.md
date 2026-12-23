@@ -4,14 +4,15 @@
 | --- | --- |
 | Ticket | [N42-83](https://nhutp2945-1793259952237.atlassian.net/browse/N42-83) — [BE1] [Tích hợp] - Bàn giao luồng UDP, REST và nhập tệp vào hàng đợi chuẩn hóa |
 | Người thực hiện | Phạm Hoàng Long (BE1) |
-| Ngày thực hiện | 22/12/2026 |
-| Nhánh làm việc | `feature/N42-83-ingest-handoff` |
-| Git Commit SHA | `910f15e51479c2b4c2f7a554d067a5156bb415fd` (`910f15e`) |
+| Ngày thực hiện | 22/12/2026 (cập nhật xử lý review PR #68 ngày 23/12/2026) |
+| Nhánh làm việc | `feature/N42-83-ingest-handoff` (đã merge `main` tới `49f4b62`) |
+| Git Commit SHA | `ee9a2e2b60664da4f4dd25ff48e0bdd4b6f7711f` (`ee9a2e2`) — lượt Stage 1 & E2E PR #51 mới; baseline DB 2a/2b/2c trên `910f15e` (các commit merge từ `main` chỉ gồm tài liệu N42-76 & `README.md`, không thay đổi code runtime) |
 | Môi trường kiểm chứng | Windows (PowerShell 5.1) · `Python 3.14.7` · `pytest 9.2.0` · Docker `29.8.2` · PostgreSQL `16.15` / TimescaleDB `2.31.0` |
 | Schema DB đối chiếu | `docker/migrations/20261201_n42_storage_v2_fresh.sql` (`PRIMARY KEY (id, received_at)`, `fk_event_creator_v2`) |
 | Phụ thuộc & đối chiếu | [N42-13](https://nhutp2945-1793259952237.atlassian.net/browse/N42-13) · [N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14) · [N42-22](https://nhutp2945-1793259952237.atlassian.net/browse/N42-22) · [N42-32](https://nhutp2945-1793259952237.atlassian.net/browse/N42-32) · [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62) · PR #51 · `docs/N42-62_DESIGN.md` · `docs/N42_STORAGE_V2.md` |
 | Tài liệu tái chạy đi kèm | `N42-CICD/N42-83_RUNBOOK.md` |
-| Bên nhận bàn giao | Thành (BE2 — xác nhận raw-first) · **N42-84** · **N42-85** · **QA N42-79** |
+| Bên nhận bàn giao | **Thành** (BE2 / N42-84) · **Minh** (BE3 / N42-85) · **Kiệt** (QA / N42-79) |
+| Thư mục bằng chứng log | `N42-CICD/evidence/n42-83/` |
 
 > [!NOTE]
 > **Phạm vi tách bạch:** Tài liệu này chỉ kiểm chứng và bàn giao **ranh giới tiếp nhận (ingest boundary) của PR #51** theo ticket **N42-83** (ưu tiên mẫu Cisco IOS XR UP/DOWN cho demo, hồi quy REST và nhập tệp). Thẻ **N42-51** (luồng cập nhật cảnh báo / SSE) là phạm vi riêng, không gộp vào đây.
@@ -20,12 +21,12 @@
 
 ## 1. Đối chiếu tiêu chí nghiệm thu Jira (N42-83)
 
-| Tiêu chí nghiệm thu | Trạng thái | Tóm tắt bằng chứng trên SHA `910f15e` |
+| Tiêu chí nghiệm thu | Trạng thái | Tóm tắt bằng chứng (SHA `ee9a2e2` / baseline `910f15e`) |
 | --- | --- | --- |
-| Kiểm tra UDP, REST và nhập tệp chuyển đúng raw, nguồn, giờ nhận, scope và mã biên nhận đến writer; writer ghi raw trước chuẩn hóa theo Storage v2 | **ĐẠT** | Đã đối chiếu trực tiếp mã nguồn (Mục 2–3) và kiểm chứng bằng `test_normalization_api.py`, `test_normalization_runtime.py`, `test_normalization_store_integration.py` (8/8 PASS trên TimescaleDB thật) và kịch bản E2E PR #51 trên DB `n42_83_pr51` (`raw_committed=4` qua đủ 3 tuyến `udp`, `api`, `file`, xác nhận `append_raw < parse < finalize`). |
-| Mẫu Cisco UP/DOWN đi qua UDP cho demo; REST và tệp kiểm tra hồi quy theo hợp đồng hiện hành | **ĐẠT** | Giai đoạn 1: **261/261 passed** (`test_udp_ingestion.py` 44, `test_api_ingest.py` 10, `test_file_tailer.py` 35, `test_normalization_runtime.py` 7, `test_normalization_api.py` 6, `test_event_raws_api.py` 6, `test_event_contract.py` 83, `tests/parsers/test_cisco.py` 70). Giai đoạn 2: `test_n42_35_udp_to_db.py` (**7/7 passed**) với cặp Cisco IOS XR `XR-001`/`XR-002` + kịch bản E2E PR #51 với cặp Cisco XRv `GigabitEthernet0/0/0/0` DOWN/UP. |
-| Xác nhận ý nghĩa ACK theo từng tuyến, hành vi khi queue đầy và retry; phân biệt nhận vào RAM với commit DB; có test và expected/actual trên cùng SHA | **ĐẠT** | Phân tách tường minh RAM ACK vs DB commit (Mục 4). Queue đầy: REST trả `503` (không trả ID), HTTP Import ghi vào `failed`/`error_lines` & bật `coverage.gap=True`, UDP tăng `udp_queue_full_drops`/`udp_handoff_drops`, FileTailer backpressure/drop. Retry DB backoff giữ nguyên `raw_id`, `finalize` idempotent, shutdown khi DB lỗi báo rõ `shutdown_uncommitted`. Bảng Expected vs Actual trên SHA `910f15e` tại Mục 6. |
-| Bàn giao locator raw, cấu hình và bằng chứng cho N42-84, N42-85 và QA N42-79 | **ĐẠT** | Chi tiết locator bảng `raw_syslogs` / `events` / API `GET /api/v1/events/{event_id}/raws`, bảng biến môi trường PR #51 (Mục 5), trích xuất dữ liệu thực thi (Mục 6.4) và danh mục bàn giao theo từng đầu mối (Mục 7). |
+| Kiểm tra UDP, REST và nhập tệp chuyển đúng raw, nguồn, giờ nhận, scope và mã biên nhận đến writer; writer ghi raw trước chuẩn hóa theo Storage v2 | **ĐẠT** | Đã đối chiếu trực tiếp mã nguồn (Mục 2–3) và kiểm chứng bằng `test_normalization_api.py`, `test_normalization_runtime.py`, `test_normalization_store_integration.py` (8/8 PASS trên TimescaleDB thật) và kịch bản E2E PR #51 trên DB `n42_83_pr51` (`raw_committed=4`, `normalized_success=4`, `normalized_partial=0`, `normalized_failed=0` qua đủ 3 tuyến `udp`, `api`, `file`, xác nhận `append_raw < parse < finalize`). |
+| Mẫu Cisco UP/DOWN đi qua UDP cho demo; REST và tệp kiểm tra hồi quy theo hợp đồng hiện hành | **ĐẠT** | Giai đoạn 1 trên `ee9a2e2`: **261/261 passed** (`N42-CICD/evidence/n42-83/n42-83-stage1.log`). Giai đoạn 2: `test_n42_35_udp_to_db.py` (**7/7 passed**) với cặp Cisco IOS XR `XR-001`/`XR-002` + kịch bản E2E PR #51 trên `ee9a2e2` chứng minh đủ 4/4 event `normalization_status='success'` với `interface_name` / `interface_state` khớp 100% (`GigabitEthernet0/0/0/0` DOWN/UP qua UDP, `GigabitEthernet0/0/0/1` DOWN qua REST và UP qua File Import). |
+| Xác nhận ý nghĩa ACK theo từng tuyến, hành vi khi queue đầy và retry; phân biệt nhận vào RAM với commit DB; có test và expected/actual trên cùng SHA | **ĐẠT** | Phân tách tường minh RAM ACK vs DB commit (Mục 4). Queue đầy: REST trả `503` (không trả ID), HTTP Import ghi vào `failed`/`error_lines` & bật `coverage.gap=True`, UDP tăng `udp_queue_full_drops`/`udp_handoff_drops`, FileTailer backpressure/drop. Retry DB backoff giữ nguyên `raw_id`, `finalize` idempotent, shutdown khi DB lỗi báo rõ `shutdown_uncommitted`. Chứng minh **coverage recovery** từ `unsafe` → `safe` (`pipeline_runtime_status.status='running'`, `unresolved_gap=false`). Bảng Expected vs Actual tại Mục 6. |
+| Bàn giao locator raw, cấu hình và bằng chứng cho N42-84, N42-85 và QA N42-79 | **ĐẠT** | Chi tiết locator bảng `raw_syslogs` / `events` / API `GET /api/v1/events/{event_id}/raws`, bộ log trong `N42-CICD/evidence/n42-83/`, cấu hình biến môi trường PR #51 (Mục 5) và danh mục bàn giao cho **Thành (BE2/N42-84)**, **Minh (BE3/N42-85)**, **Kiệt (QA/N42-79)** tại Mục 7. |
 
 ---
 
@@ -131,25 +132,17 @@ flowchart LR
 
 ---
 
-## 6. Bằng chứng kiểm thử chi tiết & Expected vs Actual (trên cùng SHA `910f15e`)
+## 6. Bằng chứng kiểm thử chi tiết & Expected vs Actual
 
 ### 6.1. Tổng hợp 277 tests tự động + 1 kịch bản E2E PR #51
 
-| Giai đoạn | Tệp / Kịch bản | Số ca | Kết quả | Thời gian | Tệp log cục bộ (`.gitignore`) |
-| --- | --- | ---: | --- | ---: | --- |
-| **Giai đoạn 1** | `tests/test_udp_ingestion.py` | 44 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/test_api_ingest.py` | 10 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/test_file_tailer.py` | 35 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/test_normalization_runtime.py` | 7 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/test_normalization_api.py` | 6 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/test_event_raws_api.py` | 6 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/test_event_contract.py` | 83 | **PASS** | — | `logs/n42-83-stage1.log` |
-| **Giai đoạn 1** | `tests/parsers/test_cisco.py` | 70 | **PASS** | — | `logs/n42-83-stage1.log` |
-| *Tổng GĐ 1* | *8 file test Unit & Contract* | **261** | **261 passed, 0 failed, 0 skipped** | **12.55s** | `logs/n42-83-stage1.log` |
-| **Giai đoạn 2a** | `tests/test_normalization_store_integration.py` (TimescaleDB thật) | 8 | **8 passed, 0 failed, 0 skipped** | **5.02s** | `logs/n42-83-stage2-store.log` |
-| **Giai đoạn 2b** | `tests/test_n42_35_udp_to_db.py` (TimescaleDB thật `n42_83_qa`) | 7 | **7 passed, 0 failed, 0 skipped** | **9.55s** | `logs/n42-83-stage2-udp-db.log` |
-| **Giai đoạn 2c** | `tests/test_event_raws_postgres_integration.py` (TimescaleDB thật `n42_83_qa`) | 1 | **1 passed, 0 failed, 0 skipped** | **1.00s** | `logs/n42-83-stage2-raws-api.log` |
-| **Giai đoạn 2d** | Kịch bản E2E PR #51 (`N42_ENABLE_NORMALIZATION=true` trên DB sạch `n42_83_pr51`) | 1 kịch bản (4 bản tin) | **PASS** | **<1s** | `logs/n42-83-stage2-pr51-e2e.log` |
+| Giai đoạn | Tệp / Kịch bản | SHA thực thi | Số ca | Kết quả | Thời gian | Tệp bằng chứng (`N42-CICD/evidence/n42-83/`) |
+| --- | --- | --- | ---: | --- | ---: | --- |
+| **Giai đoạn 1** | 8 file test Unit & Contract (`test_udp_ingestion.py` 44, `test_api_ingest.py` 10, `test_file_tailer.py` 35, `test_normalization_runtime.py` 7, `test_normalization_api.py` 6, `test_event_raws_api.py` 6, `test_event_contract.py` 83, `tests/parsers/test_cisco.py` 70) | `ee9a2e2` | **261** | **261 passed, 0 failed, 0 skipped** | **13.12s** | `n42-83-stage1.log` |
+| **Giai đoạn 2a** | `tests/test_normalization_store_integration.py` (TimescaleDB thật) | `910f15e` | 8 | **8 passed, 0 failed, 0 skipped** | **5.02s** | `n42-83-stage2-store.log` |
+| **Giai đoạn 2b** | `tests/test_n42_35_udp_to_db.py` (TimescaleDB thật `n42_83_qa`) | `910f15e` | 7 | **7 passed, 0 failed, 0 skipped** | **9.55s** | `n42-83-stage2-udp-db.log` |
+| **Giai đoạn 2c** | `tests/test_event_raws_postgres_integration.py` (TimescaleDB thật `n42_83_qa`) | `910f15e` | 1 | **1 passed, 0 failed, 0 skipped** | **1.00s** | `n42-83-stage2-raws-api.log` |
+| **Giai đoạn 2d** | Kịch bản E2E PR #51 (`N42_ENABLE_NORMALIZATION=true` trên DB sạch `n42_83_pr51`, có đăng ký `n42-11-xrv`, kiểm chứng `interface_name`/`interface_state` & coverage recovery) | `ee9a2e2` | 1 kịch bản (4 bản tin) | **PASS (`normalized_success=4`, `coverage_state=safe`)** | **~1.1s** | `n42-83-stage2-pr51-e2e.log` |
 
 ### 6.2. Bảng đối chiếu Expected vs Actual — Ranh giới tiếp nhận, Queue, Retry & Storage v2
 
@@ -174,36 +167,41 @@ Xác nhận môi trường DB thực tế: `PostgreSQL 16.15`, `TimescaleDB 2.31
 | **`empty_set` & `late_datagram`** | `empty_set`: mọi bộ đếm bằng `0`; `late_datagram`: gói gửi sát cuối cửa sổ (`0.148s` trước khi đóng) vẫn flush đủ `2/2` | Khớp 100% cả hai ca | **PASS** |
 | **`restart_tc_int_003`** | Sau restart app, đọc lại scope giữ nguyên đúng 2 raw & 2 event locators, `received_after_restart=0` | Khớp 100%: giữ nguyên 2 locators (`3c523612-...` & `c04e70d9-...`), `received_after_restart=0` | **PASS** |
 
-### 6.4. Trích xuất bằng chứng thực tế — Kịch bản E2E PR #51 (`N42_ENABLE_NORMALIZATION=true`, DB `n42_83_pr51`)
+### 6.4. Trích xuất bằng chứng thực tế — Kịch bản E2E PR #51 (`N42_ENABLE_NORMALIZATION=true`, SHA `ee9a2e2`, DB `n42_83_pr51`)
 
-- **Cấu hình chạy:** `N42_ENABLE_NORMALIZATION=true`, `N42_ENABLE_BATCH_WRITER=false`, `N42_ENABLE_UDP_RECEIVER=true` (`127.0.0.1:51617`, `actual_SO_RCVBUF=4194304`), `N42_ENABLE_RAW_READ_API=true`, `N42_CORRELATION_SCOPE=live`, `N42_SOURCE_TIMEZONE=UTC`.
-- **Trạng thái `/api/pipeline/health` sau khi xả xong:** `state="running"`, `raw_committed=4`, `normalized_partial=4`, `normalized_failed=0`, `queue_depth=0`, `in_flight=false`, `coverage_gap=false`, `db_retries=0`, `shutdown_uncommitted=0`.
-- **Đối soát 4 bản ghi thực tế trong `public.raw_syslogs` & `public.events`:**
+- **Giải thích xử lý 3 sai lệch từ vòng review PR #68:**
+  1. `iface`/`state` ở lượt cũ hiện `null` do câu SQL gõ nhầm key; trong `app/pipeline/storage_mapping.py`, hệ thống ánh xạ vào `events.attributes->>'interface_name'`, `events.attributes->>'interface_state'` và `events.attributes->>'interface_layer'`.
+  2. `normalized_partial=4` ở lượt cũ do DB sạch chưa đăng ký thiết bị `n42-11-xrv` trong `public.devices` (`MISSING_DEVICE` + `UNKNOWN_EVENT_TIME`). Sau khi đăng ký `n42-11-xrv` qua `POST /api/v1/devices` (`allowed_ips=["127.0.0.1"]`, `channels=["udp","api","file"]`, `clock_verified=true`, `reference_year=2026`, `device_id=1af43bf0-0f0b-45ed-8891-34f25aa3dd13`, `token_prefix=n42_dev_ZrrZ`) và bật `N42_UDP_ALLOWLIST_ENABLED=true`, `N42_REQUIRE_REST_DEVICE_AUTH=true`, cả 4/4 bản tin đạt **`normalized_success=4`, `normalized_partial=0`, `normalized_failed=0`**.
+  3. **Coverage recovery:** Sau khi xả sạch queue và qua chu kỳ `_publish()` (1 giây), `coverage_state` tự hồi phục từ **`"unsafe"` → `"safe"`**, đồng thời bảng `public.pipeline_runtime_status` xác nhận `status="running"`, `gap_epoch=1`, `gap_pending=false`, `unresolved_gap=false`, `clock_verified=true`, `backlog_at_or_before_cutoff=false`, `safe_since=2026-12-23T05:43:01.346009+00:00`, `safe_received_through=2026-12-23T05:43:02.295321+00:00`.
+- **Trạng thái `/api/pipeline/health` sau khi hồi phục:** `state="running"`, `coverage_state="safe"`, `raw_committed=4`, `normalized_success=4`, `normalized_partial=0`, `normalized_failed=0`, `queue_depth=0`, `in_flight=false`, `coverage_gap=false`, `db_retries=0`, `shutdown_uncommitted=0`, `udp_auth.allowlist_enabled=true`, `rejected_unregistered_ip=0`.
+- **Kết quả SQL đối chiếu `interface_name` / `interface_state` của cả 4 event (`public.events JOIN public.raw_syslogs`):**
 
-| Tuyến (`ingest_source`) | `raw_id` = `events.id` = `creator_raw_id` | `received_at` (UTC) | `scope` | `vendor` / `hostname` | `mnemonic` | Ghi chú đối soát |
-| --- | --- | --- | --- | --- | --- | --- |
-| `udp` (Cisco XRv DOWN) | `1fac3040-5f21-4f9e-8e4a-34dab8dccda8` | `2026-12-22T09:45:20.401872Z` | `live` | `cisco` / `n42-11-xrv` | `PKT_INFRA-LINK-5-CHANGED` | Gửi qua UDP socket thật |
-| `udp` (Cisco XRv UP) | `748e04c8-95f8-4c25-affe-6ecf32f74aa7` | `2026-12-22T09:45:20.402646Z` | `live` | `cisco` / `n42-11-xrv` | `PKT_INFRA-LINK-3-UPDOWN` | Gửi qua UDP socket thật |
-| `api` (REST `201`) | **`720f5168-bb2b-4396-a08b-51d909b172f8`** | **`2026-12-22T09:45:20.415329Z`** | `live` | `cisco` / `n42-11-xrv` | `PKT_INFRA-LINK-3-UPDOWN` | Khớp 100% `rest_ack.event_id` & `rest_ack.received_at` |
-| `file` (HTTP Import `200`) | `6cc02632-f3c6-46bb-a0df-27e94f1f1ae5` | `2026-12-22T09:45:20.455838Z` | `live` | `cisco` / `n42-11-xrv` | `PKT_INFRA-LINK-3-UPDOWN` | `file_ack`: `total=1, success=1, failed=0` |
+| Tuyến (`ingest_source`) | `raw_id` = `events.id` = `creator_raw_id` | `received_at` (UTC) | `event_type` | `normalization_status` / `time_status` | `interface_name` | `interface_state` | `interface_layer` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `udp` (Cisco XRv DOWN) | `9c2ae64d-3c20-48ea-952c-ddd07563a7f5` | `2026-12-23T05:43:01.348446Z` | `interface_state_change` | `success` / `inferred` | **`GigabitEthernet0/0/0/0`** | **`DOWN`** | `physical` |
+| `udp` (Cisco XRv UP) | `66a46eba-47d9-469c-b808-7f57aa394001` | `2026-12-23T05:43:01.348913Z` | `interface_state_change` | `success` / `inferred` | **`GigabitEthernet0/0/0/0`** | **`UP`** | `physical` |
+| `api` (REST `201`, `device_token`) | **`17db3e2a-36c5-42d0-8530-e3061063274d`** | **`2026-12-23T05:43:01.355163Z`** | `interface_state_change` | `success` / `inferred` | **`GigabitEthernet0/0/0/1`** | **`DOWN`** | `physical` |
+| `file` (HTTP Import `200`) | `7acb4c42-17e6-43bc-8936-ec34c00e0872` | `2026-12-23T05:43:01.392488Z` | `interface_state_change` | `success` / `inferred` | **`GigabitEthernet0/0/0/1`** | **`UP`** | `physical` |
 
-- **Kiểm chứng API Drill-down (`GET /api/v1/events/720f5168-bb2b-4396-a08b-51d909b172f8/raws?received_at=2026-12-22T09:45:20.415329+00:00`):**
-  - Trả **HTTP `200 OK`**, `total: 1`, `has_more: false`, `items[0].raw_id == "720f5168-bb2b-4396-a08b-51d909b172f8"`, `items[0].is_creator == true`, `items[0].ingest_source == "api"`, `items[0].payload_encoding == "utf-8"`, `items[0].payload_truncated == false`, và `raw_payload` / `payload_text` giữ nguyên vẹn chuỗi Cisco IOS XR đã gửi.
+- **Kiểm chứng REST ACK & API Drill-down (`GET /api/v1/events/17db3e2a-36c5-42d0-8530-e3061063274d/raws?received_at=2026-12-23T05:43:01.355163+00:00`):**
+  - `rest_ack.event_id == "17db3e2a-36c5-42d0-8530-e3061063274d"` và `rest_ack.received_at == "2026-12-23T05:43:01.355163Z"` khớp 100% `raw_syslogs.raw_id`, `raw_syslogs.event_id`, `events.id`, `events.creator_raw_id`.
+  - API drill-down trả **HTTP `200 OK`**, `total: 1`, `has_more: false`, `items[0].is_creator == true`, `items[0].parse_status == "success"`, `items[0].auth_method == "device_token"`, `items[0].payload_encoding == "utf-8"`, nguyên vẹn `raw_payload`.
+  - Log đầy đủ (đã khử token thô): `N42-CICD/evidence/n42-83/n42-83-stage2-pr51-e2e.log`.
 
 ---
 
-## 7. Danh mục bàn giao & Các điểm cần thống nhất theo từng đầu mối
+## 7. Danh mục bàn giao & Xác nhận liên module
 
-### 7.1. Bàn giao cho Thành (BE2) & N42-84
-1. **Xác nhận luồng raw-first PR #51:** Đã kiểm chứng đầu cuối trên TimescaleDB thật (`append_raw` commit trước `parse` và `finalize`, idempotent khi retry, giữ nguyên `raw_id` từ REST `IngressEnvelope`).
+### 7.1. Bàn giao cho Thành (BE2 / N42-84)
+1. **Xác nhận luồng raw-first, mapping & schema Storage v2:** Đã kiểm chứng đầu cuối trên TimescaleDB thật (`append_raw` commit trước `parse` và `finalize`, idempotent khi retry, giữ nguyên `raw_id` từ REST `IngressEnvelope`, `events.attributes` dùng đúng cặp key `interface_name` / `interface_state` / `interface_layer`).
 2. **Thống nhất Locator Storage v2:** Sử dụng **`raw_syslogs.raw_id`** + **`events.(id, received_at)`** (và API `GET /api/v1/events/{event_id}/raws?received_at=...`), thay cho đề xuất cũ `(id, event_timestamp)` ghi ở Mục 4.5 `docs/N42-62_DESIGN.md`.
-3. **Lưu ý trường `source` trên `IngestRequest`:** `app/api/ingest.py` hiện dùng `request.client.host` làm `RawEvent.source_ip` và `channel="api"`; trường `payload.source` (mặc định `"REST_CLIENT"`) chưa được chuyển xuống `RawEvent`. Nếu BE2 cần lưu nhãn `source` này vào `source_metadata`, cần thống nhất mở rộng `RawEvent` ở ticket riêng.
-4. **Trạng thái `partial` khi chưa seed `devices`:** Trên DB sạch chưa có bản ghi trong `public.devices` và log XRv thiếu năm, `NormalizationRuntime` ghi `parse_status='partial'` — khi demo cần seed bảng `devices` (hoặc `N42_SOURCE_INVENTORY`) nếu kỳ vọng `parse_status='success'`.
+3. **Lưu ý trường `source` trên `IngestRequest`:** `app/api/ingest.py` hiện dùng `request.client.host` làm `RawEvent.source_ip` và `channel="api"`; trường `payload.source` (mặc định `"REST_CLIENT"`) chưa được chuyển xuống `RawEvent`.
 
-### 7.2. Bàn giao cho N42-85 (Tích hợp / Đóng PR #51)
-1. **Cấu hình env chuẩn PR #51:** Dùng bộ biến tại Mục 5.2; tuyệt đối **không bật đồng thời** `N42_ENABLE_NORMALIZATION=true` và `N42_ENABLE_BATCH_WRITER=true` (ứng dụng sẽ từ chối khởi động bằng `ValueError`).
-2. **Kiểm soát bảo mật mặc định:** Khi bật `N42_ENABLE_NORMALIZATION=true` với `DeviceRegistryCache`, mặc định `N42_UDP_ALLOWLIST_ENABLED=true`, `N42_REQUIRE_REST_DEVICE_AUTH=true` và `N42_LAB_ALLOW_PROTOTYPE_ADMIN` tắt — môi trường demo cần đăng ký IP/token thiết bị trước hoặc cấu hình rõ cờ lab khi tổng duyệt.
+### 7.2. Bàn giao cho Minh (BE3 / N42-85)
+1. **Xác nhận `NormalizationRuntime` nhận đúng dữ liệu, scope & trạng thái sau chuẩn hóa:** Đã xác nhận đủ 4/4 `normalization_status='success'`, `event_type='interface_state_change'`, `correlation_scope='live'`, và coverage recovery `unsafe` → `safe` (`pipeline_runtime_status.status='running'`, `unresolved_gap=false`, `backlog_at_or_before_cutoff=false`).
+2. **Cấu hình env chuẩn PR #51:** Dùng bộ biến tại Mục 5.2; tuyệt đối **không bật đồng thời** `N42_ENABLE_NORMALIZATION=true` và `N42_ENABLE_BATCH_WRITER=true`.
+3. **Kiểm soát bảo mật mặc định:** Khi bật `N42_ENABLE_NORMALIZATION=true` với `DeviceRegistryCache`, mặc định `N42_UDP_ALLOWLIST_ENABLED=true`, `N42_REQUIRE_REST_DEVICE_AUTH=true` — cần đăng ký thiết bị qua `POST /api/v1/devices` trước khi chạy demo.
 
-### 7.3. Bàn giao cho QA (N42-79)
-1. **Tái chạy độc lập trên cùng SHA `910f15e`:** Thực hiện theo từng bước PowerShell trong `N42-CICD/N42-83_RUNBOOK.md` (dùng container tạm `n42-83-test-db` cổng `127.0.0.1:25432`, không đụng DB lab).
-2. **Không suy diễn HTTP `201`/`200` là DB commit:** Route REST hiện hành là `POST /api/v1/events/ingest` (`201` = RAM ACK) và File Import là `POST /api/v1/events/import-file` (`200` = RAM ACK từng dòng); chưa expose route đích `POST /api/v1/events` hay `POST /api/v1/imports`. Khi nghiệm thu DB, luôn đối soát trực tiếp trên `public.raw_syslogs`, `public.events` và `GET /api/v1/events/{event_id}/raws?received_at=...`.
+### 7.3. Bàn giao cho Kiệt (QA / N42-79)
+1. **Tái chạy độc lập trên SHA `ee9a2e2`:** Thực hiện theo từng bước PowerShell trong `N42-CICD/N42-83_RUNBOOK.md` (dùng container tạm `n42-83-test-db` cổng `127.0.0.1:25432`, không đụng DB lab) và đối chiếu với 5 tệp log trong `N42-CICD/evidence/n42-83/`.
+2. **Không suy diễn HTTP `201`/`200` là DB commit:** Route REST hiện hành là `POST /api/v1/events/ingest` (`201` = RAM ACK) và File Import là `POST /api/v1/events/import-file` (`200` = RAM ACK từng dòng); khi nghiệm thu DB, luôn đối soát trực tiếp trên `public.raw_syslogs`, `public.events` (`interface_name`/`interface_state`), `public.pipeline_runtime_status` và `GET /api/v1/events/{event_id}/raws?received_at=...`.

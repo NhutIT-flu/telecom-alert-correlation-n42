@@ -4,7 +4,7 @@
 | --- | --- |
 | Ticket | [N42-83](https://nhutp2945-1793259952237.atlassian.net/browse/N42-83) — [BE1] [Tích hợp] - Bàn giao luồng UDP, REST và nhập tệp vào hàng đợi chuẩn hóa |
 | Tài liệu bằng chứng đi kèm | `N42-CICD/N42-83_INGEST_HANDOFF.md` |
-| Nhánh & SHA kiểm chứng gốc | `feature/N42-83-ingest-handoff` · `910f15e51479c2b4c2f7a554d067a5156bb415fd` (`910f15e`) |
+| Nhánh & SHA kiểm chứng mới nhất | `feature/N42-83-ingest-handoff` · `ee9a2e2b60664da4f4dd25ff48e0bdd4b6f7711f` (`ee9a2e2`) |
 | Shell hỗ trợ | Windows PowerShell 5.1 tại thư mục gốc repo `D:\hkdn` |
 
 > [!NOTE]
@@ -120,7 +120,7 @@ docker exec -i n42-83-test-db psql -U n42 -d n42_test_admin -c "CREATE DATABASE 
 Get-Content -Raw -Encoding UTF8 .\docker\migrations\20261201_n42_storage_v2_fresh.sql | docker exec -i n42-83-test-db psql -U n42 -d n42_83_pr51 -v ON_ERROR_STOP=1
 ```
 
-### Bước 3.2: Chạy kịch bản E2E 3 tuyến → `NormalizationRuntime` → TimescaleDB → Raw Locator API
+### Bước 3.2: Chạy kịch bản E2E 3 tuyến → `NormalizationRuntime` → TimescaleDB → Coverage Recovery → Raw Locator API
 ```powershell
 $env:N42_DATABASE_DSN = "postgresql://n42:$dbPass@127.0.0.1:25432/n42_83_pr51"
 $env:N42_ENABLE_NORMALIZATION = "true"
@@ -128,8 +128,8 @@ $env:N42_ENABLE_BATCH_WRITER = "false"
 $env:N42_ENABLE_UDP_RECEIVER = "true"
 $env:N42_UDP_HOST = "127.0.0.1"
 $env:N42_UDP_PORT = "0"
-$env:N42_UDP_ALLOWLIST_ENABLED = "false"
-$env:N42_REQUIRE_REST_DEVICE_AUTH = "false"
+$env:N42_UDP_ALLOWLIST_ENABLED = "true"
+$env:N42_REQUIRE_REST_DEVICE_AUTH = "true"
 $env:N42_LAB_ALLOW_PROTOTYPE_ADMIN = "true"
 $env:N42_ENABLE_RAW_READ_API = "true"
 $env:N42_CORRELATION_SCOPE = "live"
@@ -148,38 +148,94 @@ REST_MSG   = "<187>46: n42-11-xrv RP/0/0/CPU0:Dec 22 07:42:00.100 : ifmgr[228]: 
 FILE_MSG   = "<187>47: n42-11-xrv RP/0/0/CPU0:Dec 22 07:42:05.200 : ifmgr[228]: %PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/1, changed state to Up"
 
 with TestClient(create_app(), client=("127.0.0.1", 12345)) as client:
+    health_initial = client.get("/api/pipeline/health").json()
+    assert health_initial["coverage_state"] == "unsafe", health_initial
+
+    r_dev = client.post("/api/v1/devices", json={
+        "hostname": "n42-11-xrv",
+        "vendor": "cisco",
+        "status": "active",
+        "allowed_ips": ["127.0.0.1"],
+        "channels": ["udp", "api", "file"],
+        "timezone_name": "UTC",
+        "reference_year": 2026,
+        "clock_verified": True,
+        "clock_margin_ms": 500,
+    })
+    assert r_dev.status_code == 201, r_dev.text
+    dev = r_dev.json()
+    device_token = dev["device_token"]
+
     udp_port = client.app.state.syslog_receiver.bound_port
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.sendto(CISCO_DOWN.encode("utf-8"), ("127.0.0.1", udp_port))
         s.sendto(CISCO_UP.encode("utf-8"), ("127.0.0.1", udp_port))
 
-    r_rest = client.post("/api/v1/events/ingest", json={"raw_message": REST_MSG})
+    r_rest = client.post(
+        "/api/v1/events/ingest",
+        json={"raw_message": REST_MSG},
+        headers={"X-Device-Token": device_token},
+    )
     assert r_rest.status_code == 201, r_rest.text
     rest_ack = r_rest.json()
 
-    r_file = client.post("/api/v1/events/import-file", files={"file": ("n42_83.log", (FILE_MSG + "\n").encode("utf-8"))})
+    r_file = client.post(
+        "/api/v1/events/import-file",
+        files={"file": ("n42_83.log", (FILE_MSG + "\n").encode("utf-8"))},
+    )
     assert r_file.status_code == 200, r_file.text
     file_ack = r_file.json()
     assert file_ack["success"] == 1 and file_ack["failed"] == 0
 
+    health_recovered = None
     for _ in range(200):
         h = client.get("/api/pipeline/health").json()
-        if h.get("raw_committed", 0) >= 4 and h.get("queue_depth", 0) == 0 and not h.get("in_flight", True):
+        if (
+            h.get("raw_committed", 0) >= 4
+            and h.get("queue_depth", 0) == 0
+            and not h.get("in_flight", True)
+            and h.get("coverage_state") == "safe"
+        ):
+            health_recovered = h
             break
         time.sleep(0.05)
 
+    assert health_recovered is not None, f"Coverage did not recover to safe: {h}"
+    assert health_recovered["normalized_success"] == 4, health_recovered
+    assert health_recovered["normalized_partial"] == 0, health_recovered
+    assert health_recovered["normalized_failed"] == 0, health_recovered
+
     with psycopg2.connect(os.environ["N42_DATABASE_DSN"]) as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT raw_id, ingest_source, correlation_scope, parse_status, event_id, event_received_at FROM public.raw_syslogs ORDER BY received_at, raw_id")
+            cur.execute("SELECT raw_id, ingest_source, correlation_scope, parse_status, parse_error, event_id, event_received_at FROM public.raw_syslogs ORDER BY received_at, raw_id")
             raws = [dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT id, received_at, creator_raw_id, vendor, hostname, mnemonic FROM public.events ORDER BY received_at, id")
+            cur.execute("""
+                SELECT e.id, e.received_at, e.creator_raw_id, e.device_id, r.ingest_source,
+                       e.event_type, e.normalization_status, e.time_status, e.vendor, e.hostname, e.mnemonic,
+                       e.attributes->>'interface_name' AS interface_name,
+                       e.attributes->>'interface_state' AS interface_state,
+                       e.attributes->>'interface_layer' AS interface_layer
+                FROM public.events e
+                JOIN public.raw_syslogs r ON r.raw_id = e.creator_raw_id
+                ORDER BY e.received_at, e.id
+            """)
             events = [dict(e) for e in cur.fetchall()]
+            cur.execute("SELECT component, correlation_scope, status, heartbeat_at, details FROM public.pipeline_runtime_status WHERE component = 'normalizer' AND correlation_scope = 'live'")
+            runtime_status = [dict(s) for s in cur.fetchall()]
 
     assert len(raws) == 4 and len(events) == 4
-    assert sorted(r["ingest_source"] for r in raws) == ["api", "file", "udp", "udp"]
+    expected_pairs = [
+        ("udp", "GigabitEthernet0/0/0/0", "DOWN"),
+        ("udp", "GigabitEthernet0/0/0/0", "UP"),
+        ("api", "GigabitEthernet0/0/0/1", "DOWN"),
+        ("file", "GigabitEthernet0/0/0/1", "UP"),
+    ]
+    assert sorted((e["ingest_source"], e["interface_name"], e["interface_state"]) for e in events) == sorted(expected_pairs)
+    assert all(e["normalization_status"] == "success" for e in events)
+    assert runtime_status and runtime_status[0]["status"] == "running" and runtime_status[0]["details"]["unresolved_gap"] is False
+
     api_raw = next(r for r in raws if r["ingest_source"] == "api")
-    assert str(api_raw["raw_id"]) == rest_ack["event_id"]
-    assert str(api_raw["event_id"]) == rest_ack["event_id"]
+    assert str(api_raw["raw_id"]) == rest_ack["event_id"] and str(api_raw["event_id"]) == rest_ack["event_id"]
 
     r_drill = client.get(
         f"/api/v1/events/{api_raw['event_id']}/raws",
@@ -187,10 +243,13 @@ with TestClient(create_app(), client=("127.0.0.1", 12345)) as client:
     )
     assert r_drill.status_code == 200, r_drill.text
     drill = r_drill.json()
-    assert drill["total"] == 1 and drill["items"][0]["is_creator"] is True and drill["items"][0]["ingest_source"] == "api"
+    assert drill["total"] == 1 and drill["items"][0]["is_creator"] is True and drill["items"][0]["parse_status"] == "success"
 
     print(json.dumps({
-        "pipeline_health": h,
+        "registered_device": {"device_id": dev["device_id"], "hostname": dev["hostname"], "channels": dev["channels"], "allowed_ips": dev["allowed_ips"], "token_prefix": dev["token_prefix"]},
+        "coverage_transition": {"initial": health_initial["coverage_state"], "recovered": health_recovered["coverage_state"]},
+        "pipeline_health_recovered": health_recovered,
+        "pipeline_runtime_status_db": runtime_status,
         "rest_ack": rest_ack,
         "file_ack": file_ack,
         "raws": raws,
@@ -199,7 +258,7 @@ with TestClient(create_app(), client=("127.0.0.1", 12345)) as client:
     }, indent=2, default=str))
 '@ | .\.venv\Scripts\python.exe -u - 2>&1 | Tee-Object -FilePath ".\logs\n42-83-stage2-pr51-e2e.log"
 ```
-- **Kỳ vọng:** In JSON hoàn chỉnh gồm `raw_committed: 4`, đủ 4 bản ghi (`api`, `file`, `udp`, `udp`), `rest_ack.event_id` khớp `raw_id` & `events.id`, và `raw_drilldown` trả `200 OK` với `is_creator: true`.
+- **Kỳ vọng:** `coverage_transition`: `"unsafe"` → `"safe"`, `normalized_success: 4`, `normalized_partial: 0`, `pipeline_runtime_status.status: "running"`, đủ 4/4 `interface_name` & `interface_state` khớp kỳ vọng, `rest_ack.event_id` khớp `raw_id` & `events.id`, và `raw_drilldown` trả `200 OK` (`parse_status: "success"`, `auth_method: "device_token"`).
 
 ---
 

@@ -1,0 +1,222 @@
+.\.venv\Scripts\python.exe : D:\hkdn\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using 
+`httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+At line:142 char:6
++ '@ | .\.venv\Scripts\python.exe -u - 2>&1 | Tee-Object -FilePath ".\l ...
++      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (D:\hkdn\.venv\L...ttpx2` instead.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  from starlette.testclient import TestClient as TestClient  # noqa
+2026-12-23 12:43:01,286 INFO app.receiver.server: Syslog UDP Receiver listening on 127.0.0.1:59818 (queue_size=10000, 
+requested_SO_RCVBUF=4194304, actual_SO_RCVBUF=4194304)
+{
+  "registered_device": {
+    "device_id": "1af43bf0-0f0b-45ed-8891-34f25aa3dd13",
+    "hostname": "n42-11-xrv",
+    "channels": [
+      "udp",
+      "api",
+      "file"
+    ],
+    "allowed_ips": [
+      "127.0.0.1"
+    ],
+    "token_prefix": "n42_dev_ZrrZ"
+  },
+  "coverage_transition": {
+    "initial": "unsafe",
+    "recovered": "safe"
+  },
+  "pipeline_health_recovered": {
+    "state": "running",
+    "queue_depth": 0,
+    "in_flight": false,
+    "recovery_complete": true,
+    "coverage_gap": false,
+    "last_error": null,
+    "coverage_state": "safe",
+    "raw_committed": 4,
+    "normalized_success": 4,
+    "normalized_partial": 0,
+    "normalized_failed": 0,
+    "db_retries": 0,
+    "shutdown_uncommitted": 0,
+    "device_registry": {
+      "active_devices": 1,
+      "disabled_devices": 0,
+      "active_udp_ips": 1,
+      "last_refreshed_at": "2026-12-23T05:43:01.346009+00:00",
+      "snapshot_age_seconds": 1.00492469999881,
+      "max_stale_seconds": 30.0,
+      "status": "fresh",
+      "last_refresh_error_at": null,
+      "refresh_errors": 0
+    },
+    "udp_auth": {
+      "allowlist_enabled": true,
+      "rejected_unregistered_ip": 0,
+      "rejected_disabled_device": 0,
+      "recent_rejected_sources": []
+    }
+  },
+  "pipeline_runtime_status_db": [
+    {
+      "component": "normalizer",
+      "correlation_scope": "live",
+      "status": "running",
+      "heartbeat_at": "2026-12-23 05:43:02.295321+00:00",
+      "details": {
+        "gap_epoch": 1,
+        "safe_since": "2026-12-23T05:43:01.346009+00:00",
+        "gap_pending": false,
+        "clock_verified": true,
+        "unresolved_gap": false,
+        "clock_margin_ms": 500,
+        "gap_observed_at": "2026-12-23T05:43:01.273341+00:00",
+        "safe_since_floor": "2026-12-23T05:43:01.346009+00:00",
+        "safe_received_through": "2026-12-23T05:43:02.295321+00:00",
+        "backlog_at_or_before_cutoff": false
+      }
+    }
+  ],
+  "rest_ack": {
+    "status": "SUCCESS",
+    "event_id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+    "received_at": "2026-12-23T05:43:01.355163Z"
+  },
+  "file_ack": {
+    "total": 1,
+    "success": 1,
+    "failed": 0,
+    "error_lines": []
+  },
+  "raws": [
+    {
+      "raw_id": "9c2ae64d-3c20-48ea-952c-ddd07563a7f5",
+      "ingest_source": "udp",
+      "correlation_scope": "live",
+      "parse_status": "success",
+      "parse_error": null,
+      "event_id": "9c2ae64d-3c20-48ea-952c-ddd07563a7f5",
+      "event_received_at": "2026-12-23 05:43:01.348446+00:00"
+    },
+    {
+      "raw_id": "66a46eba-47d9-469c-b808-7f57aa394001",
+      "ingest_source": "udp",
+      "correlation_scope": "live",
+      "parse_status": "success",
+      "parse_error": null,
+      "event_id": "66a46eba-47d9-469c-b808-7f57aa394001",
+      "event_received_at": "2026-12-23 05:43:01.348913+00:00"
+    },
+    {
+      "raw_id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+      "ingest_source": "api",
+      "correlation_scope": "live",
+      "parse_status": "success",
+      "parse_error": null,
+      "event_id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+      "event_received_at": "2026-12-23 05:43:01.355163+00:00"
+    },
+    {
+      "raw_id": "7acb4c42-17e6-43bc-8936-ec34c00e0872",
+      "ingest_source": "file",
+      "correlation_scope": "live",
+      "parse_status": "success",
+      "parse_error": null,
+      "event_id": "7acb4c42-17e6-43bc-8936-ec34c00e0872",
+      "event_received_at": "2026-12-23 05:43:01.392488+00:00"
+    }
+  ],
+  "events": [
+    {
+      "id": "9c2ae64d-3c20-48ea-952c-ddd07563a7f5",
+      "received_at": "2026-12-23 05:43:01.348446+00:00",
+      "creator_raw_id": "9c2ae64d-3c20-48ea-952c-ddd07563a7f5",
+      "device_id": "1af43bf0-0f0b-45ed-8891-34f25aa3dd13",
+      "ingest_source": "udp",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "time_status": "inferred",
+      "vendor": "cisco",
+      "hostname": "n42-11-xrv",
+      "mnemonic": "PKT_INFRA-LINK-5-CHANGED",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "DOWN",
+2026-12-23 12:43:02,423 INFO app.receiver.server: Syslog UDP Receiver stopped on 127.0.0.1:0
+      "interface_layer": "physical"
+    },
+    {
+      "id": "66a46eba-47d9-469c-b808-7f57aa394001",
+      "received_at": "2026-12-23 05:43:01.348913+00:00",
+      "creator_raw_id": "66a46eba-47d9-469c-b808-7f57aa394001",
+      "device_id": "1af43bf0-0f0b-45ed-8891-34f25aa3dd13",
+      "ingest_source": "udp",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "time_status": "inferred",
+      "vendor": "cisco",
+      "hostname": "n42-11-xrv",
+      "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "UP",
+      "interface_layer": "physical"
+    },
+    {
+      "id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+      "received_at": "2026-12-23 05:43:01.355163+00:00",
+      "creator_raw_id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+      "device_id": "1af43bf0-0f0b-45ed-8891-34f25aa3dd13",
+      "ingest_source": "api",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "time_status": "inferred",
+      "vendor": "cisco",
+      "hostname": "n42-11-xrv",
+      "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+      "interface_name": "GigabitEthernet0/0/0/1",
+      "interface_state": "DOWN",
+      "interface_layer": "physical"
+    },
+    {
+      "id": "7acb4c42-17e6-43bc-8936-ec34c00e0872",
+      "received_at": "2026-12-23 05:43:01.392488+00:00",
+      "creator_raw_id": "7acb4c42-17e6-43bc-8936-ec34c00e0872",
+      "device_id": "1af43bf0-0f0b-45ed-8891-34f25aa3dd13",
+      "ingest_source": "file",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "time_status": "inferred",
+      "vendor": "cisco",
+      "hostname": "n42-11-xrv",
+      "mnemonic": "PKT_INFRA-LINK-3-UPDOWN",
+      "interface_name": "GigabitEthernet0/0/0/1",
+      "interface_state": "UP",
+      "interface_layer": "physical"
+    }
+  ],
+  "raw_drilldown": {
+    "event_id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+    "event_received_at": "2026-12-23T05:43:01.355163Z",
+    "total": 1,
+    "items": [
+      {
+        "raw_id": "17db3e2a-36c5-42d0-8530-e3061063274d",
+        "received_at": "2026-12-23T05:43:01.355163Z",
+        "ingest_source": "api",
+        "parse_status": "success",
+        "parse_error": null,
+        "is_creator": true,
+        "source_ip": "127.0.0.1",
+        "auth_method": "device_token",
+        "payload_encoding": "utf-8",
+        "raw_payload": "<187>46: n42-11-xrv RP/0/0/CPU0:Dec 22 07:42:00.100 : ifmgr[228]: %PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/1, changed state to Down",
+        "payload_text": "<187>46: n42-11-xrv RP/0/0/CPU0:Dec 22 07:42:00.100 : ifmgr[228]: %PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/1, changed state to Down",
+        "payload_truncated": false,
+        "original_payload_size": null
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}
