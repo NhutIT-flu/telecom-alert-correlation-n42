@@ -114,7 +114,7 @@ export interface EventListResponse {
 
 /** Trạng thái sức khỏe Backend (GET /api/health) */
 export interface ApiHealthResponse {
-  status: 'UP' | 'DOWN' | 'MOCK' | string;
+  status: 'UP' | 'DOWN' | string;
   service: string;
   version: string;
 }

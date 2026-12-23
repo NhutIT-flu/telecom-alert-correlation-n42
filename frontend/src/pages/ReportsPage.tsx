@@ -38,7 +38,6 @@ async function fetchAllEventsInRange(
       },
       limit: 500,
       cursor,
-      forceMock: false,
     });
     all.push(...res.items);
     if (!res.hasMore || !res.nextCursor) {

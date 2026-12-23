@@ -5,7 +5,6 @@ import {
   Gauge,
   CheckCircle2,
   RefreshCw,
-  Radio,
   ChevronRight,
   AlertTriangle,
   FolderOpen,
@@ -22,7 +21,6 @@ import type { StatisticsQuery } from '../types/statistics';
 import { SEVERITY_COLOR_GROUP } from '../types';
 import { useAlertEvents } from '../hooks';
 import { useAlertStatistics } from '../hooks/useAlertStatistics';
-import type { DataSourceMode } from '../hooks';
 import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
@@ -38,7 +36,6 @@ export const DashboardOverviewPage: React.FC = () => {
       loading,
       error,
       sourceMode,
-      activeSource,
       filterCriteria,
       appliedCriteria,
       pageNumber,
@@ -56,7 +53,6 @@ export const DashboardOverviewPage: React.FC = () => {
       setPageSize,
       goToNextPage,
       goToPrevPage,
-      setSourceMode,
       retry,
       toggleSsePaused,
     },
@@ -90,11 +86,6 @@ export const DashboardOverviewPage: React.FC = () => {
     );
   }, [appliedCriteria]);
 
-  const handleModeChange = (mode: DataSourceMode) => {
-    setSelectedEventForDrawer(null);
-    setSourceMode(mode);
-  };
-
   // Xử lý phím tắt mở chi tiết dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
   const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -104,8 +95,7 @@ export const DashboardOverviewPage: React.FC = () => {
   };
 
   // Tổng số sự kiện đã nhận từ trước đến nay (không phụ thuộc pageSize của trang 1)
-  const totalReceivedEvents =
-    sourceMode === 'api' ? (allTimeStats?.summary.total ?? null) : totalMatched;
+  const totalReceivedEvents = allTimeStats?.summary.total ?? null;
   const totalEventsDisplay = totalReceivedEvents !== null ? totalReceivedEvents : '—';
   const systemStatus = error ? 'DEGRADED' : 'HEALTHY';
 
@@ -133,11 +123,11 @@ export const DashboardOverviewPage: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-white flex items-center space-x-2">
             <span>Dòng thời gian cảnh báo mạng viễn thông</span>
-            {sourceMode === 'api' && error ? (
+            {error ? (
               <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
                 <Server className="w-3 h-3 mr-1" /> API Lab (Lỗi kết nối)
               </span>
-            ) : activeSource === 'api' && !error ? (
+            ) : (
               <span className="inline-flex items-center gap-1.5">
                 <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   <Server className="w-3 h-3 mr-1" /> API Lab
@@ -166,10 +156,6 @@ export const DashboardOverviewPage: React.FC = () => {
                   </span>
                 )}
               </span>
-            ) : (
-              <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-slate-700/50 text-slate-400 border border-slate-600/40">
-                <Radio className="w-3 h-3 mr-1" /> Dữ liệu mẫu
-              </span>
             )}
           </h2>
           <p className="text-sm text-slate-400">
@@ -177,82 +163,38 @@ export const DashboardOverviewPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Thanh công cụ chuyển đổi nguồn & kiểm thử trạng thái */}
+        {/* Thanh điều khiển SSE realtime */}
         <div
           role="toolbar"
-          aria-label="Bộ chuyển đổi nguồn dữ liệu và kiểm thử"
+          aria-label="Điều khiển luồng dữ liệu trực tiếp"
           className="flex flex-wrap items-center gap-1.5 bg-[#141619] p-1.5 rounded-lg border border-white/10 text-xs"
         >
-          <span className="text-slate-400 px-2 font-medium">Nguồn:</span>
-          <button
-            type="button"
-            onClick={() => handleModeChange('api')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'api'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
+          <span className="inline-flex items-center px-2 py-1 rounded font-medium bg-emerald-600 text-white shadow">
             API Lab
-          </button>
+          </span>
           <button
             type="button"
-            onClick={() => handleModeChange('mock')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'mock'
-                ? 'bg-cyan-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
+            onClick={toggleSsePaused}
+            aria-pressed={ssePaused}
+            className={`flex items-center space-x-1 px-2.5 py-1 rounded border ml-1 transition ${
+              ssePaused
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 hover:bg-amber-500/30'
+                : 'bg-zinc-900 hover:bg-slate-700 text-slate-200 border-white/15'
             }`}
+            title="Tạm dừng hoặc tiếp tục luồng SSE realtime"
           >
-            Dữ liệu mẫu
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeChange('empty')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'empty'
-                ? 'bg-cyan-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Dữ liệu rỗng
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeChange('error')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'error'
-                ? 'bg-red-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Giả lập lỗi
-          </button>
-          {sourceMode === 'api' && (
-            <button
-              type="button"
-              onClick={toggleSsePaused}
-              aria-pressed={ssePaused}
-              className={`flex items-center space-x-1 px-2.5 py-1 rounded border ml-1 transition ${
-                ssePaused
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 hover:bg-amber-500/30'
-                  : 'bg-zinc-900 hover:bg-slate-700 text-slate-200 border-white/15'
-              }`}
-              title="Tạm dừng hoặc tiếp tục luồng SSE realtime"
-            >
-              {ssePaused ? (
-                <>
-                  <Play className="w-3.5 h-3.5" />
-                  <span>Tiếp tục SSE</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="w-3.5 h-3.5" />
+            {ssePaused ? (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                <span>Tiếp tục SSE</span>
+              </>
+            ) : (
+              <>
+                <Pause className="w-3.5 h-3.5" />
                   <span>Tạm dừng SSE</span>
                 </>
               )}
             </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -281,13 +223,7 @@ export const DashboardOverviewPage: React.FC = () => {
             {error ? '—' : totalEventsDisplay}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            {error
-              ? 'Lỗi kết nối API'
-              : sourceMode === 'api'
-                ? 'Tổng số sự kiện đã nhận'
-                : totalMatched !== null
-                  ? 'Tổng bản ghi khớp bộ lọc'
-                  : 'Chưa có số liệu tổng'}
+            {error ? 'Lỗi kết nối API' : 'Tổng số sự kiện đã nhận'}
           </div>
         </div>
 
@@ -333,7 +269,7 @@ export const DashboardOverviewPage: React.FC = () => {
             {systemStatus}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            {activeSource === 'api' ? 'Đang kết nối Query API' : 'Chế độ kiểm thử dữ liệu mẫu'}
+            Đang kết nối Query API
           </div>
         </div>
       </div>
@@ -426,16 +362,6 @@ export const DashboardOverviewPage: React.FC = () => {
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Thử lại kết nối (Retry)</span>
                 </button>
-                {sourceMode === 'api' && (
-                  <button
-                    type="button"
-                    onClick={() => handleModeChange('mock')}
-                    className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 text-xs font-medium transition"
-                  >
-                    <Radio className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Chuyển sang Dữ liệu mẫu</span>
-                  </button>
-                )}
               </div>
             </div>
           ) : events.length === 0 && hasActiveFilters ? (
@@ -506,10 +432,11 @@ export const DashboardOverviewPage: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => handleModeChange('mock')}
+                onClick={retry}
                 className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition"
               >
-                <span>Nạp Dữ liệu mẫu</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Tải lại dữ liệu</span>
               </button>
             </div>
           ) : (
@@ -675,7 +602,6 @@ export const DashboardOverviewPage: React.FC = () => {
         <AlertDetailDrawer
           event={selectedEventForDrawer}
           isOpen={Boolean(selectedEventForDrawer)}
-          source={activeSource}
           onClose={() => setSelectedEventForDrawer(null)}
         />
       </div>

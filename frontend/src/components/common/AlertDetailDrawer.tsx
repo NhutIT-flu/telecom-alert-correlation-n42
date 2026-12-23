@@ -17,7 +17,6 @@ import { SeverityBadge } from '../common/SeverityBadge';
 export interface AlertDetailDrawerProps {
   event: AlertEvent | null;
   isOpen: boolean;
-  source?: 'api' | 'mock';
   onClose: () => void;
 }
 
@@ -84,7 +83,6 @@ function formatRawReceivedAt(iso: string): string {
 export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   event,
   isOpen,
-  source = 'api',
   onClose,
 }) => {
   const [copiedState, setCopiedState] = React.useState<{ scope: string; id: string } | null>(null);
@@ -112,7 +110,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   const loadMoreControllerRef = React.useRef<AbortController | null>(null);
 
   const eventKey = event ? `${event.id}:${event.received_at}` : '';
-  const requestKey = isOpen && event && source === 'api' ? eventKey : null;
+  const requestKey = isOpen && event ? eventKey : null;
   const isCurrentRaw = requestKey !== null && rawState.key === requestKey;
   const rawItems = isCurrentRaw ? rawState.items : [];
   const rawTotal = isCurrentRaw ? rawState.total : 0;
@@ -137,7 +135,6 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
       .getEventRaws(event.id, event.received_at, {
         limit: 50,
         signal: controller.signal,
-        forceMock: false,
       })
       .then((res) => {
         if (controller.signal.aborted) return;
@@ -174,7 +171,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   }, [requestKey, event]);
 
   const handleLoadMoreRaws = () => {
-    if (!event || !requestKey || !rawNextCursor || rawLoadingMore || source === 'mock') return;
+    if (!event || !requestKey || !rawNextCursor || rawLoadingMore) return;
     const controller = new AbortController();
     loadMoreControllerRef.current = controller;
     setRawLoadingMore(true);
@@ -184,7 +181,6 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
         limit: 50,
         cursor: rawNextCursor,
         signal: controller.signal,
-        forceMock: false,
       })
       .then((res) => {
         if (controller.signal.aborted) return;
@@ -389,10 +385,10 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
               <Terminal className="w-3.5 h-3.5 text-cyan-400" />
               <span>
                 Bản tin thô gốc (Raw Syslog)
-                {source === 'api' && rawTotal > 0 ? ` · ${rawTotal}` : ''}
+                {rawTotal > 0 ? ` · ${rawTotal}` : ''}
               </span>
             </label>
-            {source === 'api' && rawItems.length > 0 && (
+            {rawItems.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -417,33 +413,9 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
                 )}
               </button>
             )}
-            {source === 'mock' && event.raw_payload && (
-              <button
-                type="button"
-                onClick={() => handleCopyText('mock', event.raw_payload)}
-                className="inline-flex items-center space-x-1 text-xs text-cyan-400 hover:text-cyan-300 transition"
-                title="Sao chép bản tin thô"
-              >
-                {copiedId === 'mock' ? (
-                  <>
-                    <Check className="w-3 h-3 text-emerald-400" />
-                    <span className="text-emerald-400">Đã chép</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" />
-                    <span>Sao chép</span>
-                  </>
-                )}
-              </button>
-            )}
           </div>
 
-          {source === 'mock' ? (
-            <div className="p-3 rounded-lg bg-[#050507] border border-white/10 font-mono text-[11px] text-slate-200 break-all leading-relaxed whitespace-pre-wrap select-all max-h-48 overflow-y-auto">
-              {event.raw_payload || '—'}
-            </div>
-          ) : rawLoading ? (
+          {rawLoading ? (
             <div className="p-4 rounded-xl bg-[#0d1017] border border-white/10 flex items-center justify-center space-x-2 text-xs text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
               <span>Đang tải bản tin raw syslog...</span>

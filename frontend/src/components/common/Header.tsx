@@ -17,7 +17,7 @@ export const Header: React.FC = () => {
   const { mode, user, logout } = useAuth();
   const [timeIct, setTimeIct] = useState<string>('');
   const [timeUtc, setTimeUtc] = useState<string>('');
-  const [backendStatus, setBackendStatus] = useState<'UP' | 'DOWN' | 'MOCK' | 'CHECKING'>('CHECKING');
+  const [backendStatus, setBackendStatus] = useState<'UP' | 'DOWN' | 'CHECKING'>('CHECKING');
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [changePwOpen, setChangePwOpen] = useState<boolean>(false);
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
@@ -39,7 +39,6 @@ export const Header: React.FC = () => {
       .then((res) => {
         if (!ignore) {
           if (res.status === 'UP') setBackendStatus('UP');
-          else if (res.status === 'MOCK') setBackendStatus('MOCK');
           else setBackendStatus('DOWN');
         }
       })
@@ -105,12 +104,10 @@ export const Header: React.FC = () => {
           <span
             className={`font-mono font-medium px-2 py-0.5 rounded text-[11px] ${backendStatus === 'UP'
                 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                : backendStatus === 'MOCK'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
               }`}
           >
-            {backendStatus === 'UP' ? 'ONLINE' : backendStatus === 'MOCK' ? 'DEV MOCK' : 'STANDBY'}
+            {backendStatus === 'UP' ? 'ONLINE' : 'STANDBY'}
           </span>
         </div>
 

@@ -5,7 +5,7 @@
 
 export const MIN_PASSWORD_LENGTH = 15;
 
-export type AuthMode = 'checking' | 'local' | 'prototype' | 'mock';
+export type AuthMode = 'checking' | 'local' | 'prototype';
 
 export type AuthStatus =
   | 'checking'

@@ -46,7 +46,12 @@ export const AlertSearchPage: React.FC = () => {
 
   const abortRef = useRef<AbortController | null>(null);
   const appliedRef = useRef<{ criteria: FilterCriteria; sourceIp: string } | null>(null);
-  const ipResultsRef = useRef<AlertEvent[] | null>(null);
+  const ipResultsRef = useRef<{
+    matches: AlertEvent[];
+    cursor: string | null;
+    done: boolean;
+    seenCursors: Set<string>;
+  } | null>(null);
 
   const buildCriteria = useCallback((): FilterCriteria => {
     const now = Date.now();
@@ -78,33 +83,32 @@ export const AlertSearchPage: React.FC = () => {
       setError(null);
       try {
         if (applied.sourceIp) {
-          let matches = ipResultsRef.current;
-          if (!matches) {
-            matches = [];
-            let apiCursor: string | null = null;
-            const seenCursors = new Set<string>();
-            do {
-              const page = await alertService.queryEvents({
-                criteria: applied.criteria, limit: 500, cursor: apiCursor,
-                signal: controller.signal, forceMock: false,
-              });
-              if (controller.signal.aborted) return;
-              matches.push(...page.items.filter((event) =>
-                (event.source_ip || '').toLowerCase().includes(applied.sourceIp)
-              ));
-              if (!page.hasMore) break;
-              if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
-                throw new Error('Con trỏ phân trang API không hợp lệ.');
-              }
-              seenCursors.add(page.nextCursor);
-              apiCursor = page.nextCursor;
-            } while (apiCursor);
-            ipResultsRef.current = matches;
-          }
           const offset = cursor ? Number(cursor) : 0;
-          setEvents(matches.slice(offset, offset + 25));
-          setHasMore(offset + 25 < matches.length);
-          setNextCursor(offset + 25 < matches.length ? String(offset + 25) : null);
+          const cache = ipResultsRef.current ?? {
+            matches: [], cursor: null, done: false, seenCursors: new Set<string>(),
+          };
+          // Đọc thêm đến khi biết có trang kết quả tiếp theo hay không.
+          while (!cache.done && cache.matches.length <= offset + 25) {
+            const page = await alertService.queryEvents({
+              criteria: applied.criteria, limit: 500, cursor: cache.cursor,
+              signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+            if (page.hasMore && (!page.nextCursor || cache.seenCursors.has(page.nextCursor))) {
+              throw new Error('Con trỏ phân trang API không hợp lệ.');
+            }
+            cache.matches.push(...page.items.filter((event) =>
+              (event.source_ip || '').trim().toLowerCase() === applied.sourceIp
+            ));
+            cache.done = !page.hasMore;
+            cache.cursor = page.nextCursor;
+            if (page.nextCursor) cache.seenCursors.add(page.nextCursor);
+          }
+          ipResultsRef.current = cache;
+          setEvents(cache.matches.slice(offset, offset + 25));
+          const moreMatches = offset + 25 < cache.matches.length;
+          setHasMore(moreMatches);
+          setNextCursor(moreMatches ? String(offset + 25) : null);
           return;
         }
         const res = await alertService.queryEvents({
@@ -112,7 +116,6 @@ export const AlertSearchPage: React.FC = () => {
           limit: 25,
           cursor,
           signal: controller.signal,
-          forceMock: false,
         });
         if (controller.signal.aborted) return;
         setEvents(res.items);
@@ -402,7 +405,6 @@ export const AlertSearchPage: React.FC = () => {
       <AlertDetailDrawer
         event={selectedEvent}
         isOpen={Boolean(selectedEvent)}
-        source="api"
         onClose={() => setSelectedEvent(null)}
       />
     </div>

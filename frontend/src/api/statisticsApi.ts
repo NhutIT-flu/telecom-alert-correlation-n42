@@ -4,13 +4,9 @@ import type {
   AlertStatisticsResponse,
   StatisticsQuery,
 } from '../types/statistics';
-import { buildMockStatistics } from './mockStatistics';
 
 const RAW_API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 const API_BASE_URL = RAW_API_BASE_URL.replace(/\/api\/?$/, '');
-const USE_MOCK_STATISTICS =
-  import.meta.env.VITE_USE_MOCK_STATISTICS === 'true' ||
-  import.meta.env.VITE_USE_MOCK === 'true';
 const STATISTICS_REQUEST_TIMEOUT_MS = 25_000;
 
 /**
@@ -20,49 +16,9 @@ const STATISTICS_REQUEST_TIMEOUT_MS = 25_000;
 export async function fetchAlertStatistics(
   query: StatisticsQuery,
   signal?: AbortSignal,
-  sourceMode?: DataSourceMode,
+  _sourceMode?: DataSourceMode,
 ): Promise<AlertStatisticsResponse> {
-  const effectiveMode: DataSourceMode =
-    sourceMode ?? (USE_MOCK_STATISTICS ? 'mock' : 'api');
-
-  if (effectiveMode === 'error') {
-    throw new Error('Mô phỏng lỗi tải dữ liệu thống kê (Error mode).');
-  }
-
-  if (effectiveMode === 'empty') {
-    return {
-      from: query.from,
-      to: query.to,
-      bucket: query.bucket,
-      points: [],
-      summary: {
-        total: 0,
-        CRITICAL: 0,
-        MAJOR: 0,
-        WARNING: 0,
-        INFO: 0,
-        DEBUG: 0,
-        UNKNOWN: 0,
-      },
-    };
-  }
-
-  if (effectiveMode === 'mock') {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, 250);
-      if (signal) {
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            reject(new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true },
-        );
-      }
-    });
-    return buildMockStatistics(query);
-  }
+  void _sourceMode;
 
   try {
     const response = await axios.get<AlertStatisticsResponse>(

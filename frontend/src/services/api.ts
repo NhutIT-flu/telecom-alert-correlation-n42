@@ -94,7 +94,7 @@ apiClient.interceptors.response.use(
       notifyUnauthorized(code || 'LOGIN_REQUIRED');
     }
 
-    // Chỉ log lỗi trong production; dev dùng mock mode (VITE_USE_MOCK=true) nên không cần log
+    // Chỉ log lỗi trong production
     if (import.meta.env.PROD) {
       console.error('[API Service Error]:', {
         status,

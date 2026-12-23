@@ -12,11 +12,9 @@ import { setUnauthorizedHandler } from '../services/api';
 import { authService, parseApiError } from '../services/authService';
 import { AuthContext, type AuthContextValue } from './useAuth';
 
-const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
-
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [mode, setMode] = useState<AuthMode>(USE_MOCK ? 'mock' : 'checking');
-  const [status, setStatus] = useState<AuthStatus>(USE_MOCK ? 'disabled' : 'checking');
+  const [mode, setMode] = useState<AuthMode>('checking');
+  const [status, setStatus] = useState<AuthStatus>('checking');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -39,10 +37,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    if (
-      parsed.status === 404 &&
-      (parsed.code === 'USER_AUTH_DISABLED' || parsed.code === 'HTTP_404')
-    ) {
+    if (parsed.status === 404 && parsed.code === 'USER_AUTH_DISABLED') {
       setMode('prototype');
       setUser(null);
       setStatus('disabled');
@@ -56,14 +51,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const refreshSession = useCallback(async () => {
-    if (USE_MOCK) {
-      setMode('mock');
-      setStatus('disabled');
-      setUser(null);
-      setError(null);
-      return;
-    }
-
     setStatus('checking');
     setError(null);
 
@@ -79,7 +66,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Kiểm tra phiên khi khởi động / refresh trang (gọi bất đồng bộ để tránh setState đồng bộ trong effect)
   useEffect(() => {
-    if (USE_MOCK) return;
     const controller = new AbortController();
 
     authService
@@ -140,15 +126,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return false;
         }
 
-        if (
-          parsed.status === 404 &&
-          (parsed.code === 'USER_AUTH_DISABLED' || parsed.code === 'HTTP_404')
-        ) {
-          setMode('prototype');
-          setStatus('disabled');
-          return false;
-        }
-
+        // Sau khi POST /api/auth/login thành công, mọi lỗi khác (kể cả 404) từ /api/auth/me
+        // đều không được phép chuyển sang chế độ prototype.
         setMode('local');
         setStatus('unavailable');
         setError(parsed.message);

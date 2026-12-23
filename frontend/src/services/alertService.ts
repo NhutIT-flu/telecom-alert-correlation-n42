@@ -1,7 +1,6 @@
 import { AxiosError } from 'axios';
 import { apiClient } from './api';
 import { filterService } from './filterService';
-import { FIXTURE_EVENTS_V1 } from '../fixtures';
 import type {
   AlertEvent,
   ApiHealthResponse,
@@ -13,9 +12,7 @@ import type {
 } from '../types';
 
 /**
- * Điều khiển chế độ dữ liệu Frontend:
- * - Khi VITE_USE_MOCK=true: Hoạt động trên dữ liệu giả lập chuẩn, không gửi HTTP thừa
- * - Khi VITE_USE_MOCK=false: Kết nối Backend FastAPI (Base URL: /api)
+ * Kết nối trực tiếp Backend FastAPI (Base URL: /api)
  *
  * Hợp đồng đối chiếu:
  * - Baseline W1: GET /api/health
@@ -23,15 +20,20 @@ import type {
  *   + GET /api/v1/events (from, to bắt buộc ISO-8601 UTC; cursor-based pagination)
  *   + GET /api/v1/events/{id}?event_timestamp=...
  */
-const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 const DEFAULT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function toUtcTimestamp(date: Date, original?: string): string {
+  const fraction = original?.match(/\.(\d{4,9})(?=Z|[+-]\d{2}:\d{2}$)/i)?.[1];
+  const iso = date.toISOString();
+  return fraction ? iso.replace(/\.\d{3}Z$/, `.${fraction}Z`) : iso;
+}
 
 export interface QueryEventsResult {
   items: AlertEvent[];
   nextCursor: string | null;
   hasMore: boolean;
   totalMatched: number | null;
-  source: 'api' | 'mock';
+  source: 'api';
   streamCursor?: string | null;
 }
 
@@ -40,7 +42,6 @@ export interface QueryEventsOptions {
   limit?: number;
   cursor?: string | null;
   signal?: AbortSignal;
-  forceMock?: boolean;
 }
 
 /**
@@ -103,8 +104,8 @@ export function buildEventQueryParams(
   }
 
   const params: EventQueryParams = {
-    from: fromDate.toISOString(),
-    to: toDate.toISOString(),
+    from: toUtcTimestamp(fromDate, rawStart),
+    to: toUtcTimestamp(toDate, rawEnd),
     limit: Math.min(500, Math.max(1, limit)),
   };
 
@@ -142,11 +143,11 @@ export function buildEventStreamUrl(
     : new Date(Date.now() - DEFAULT_LOOKBACK_MS);
 
   const searchParams = new URLSearchParams();
-  searchParams.set('from', fromDate.toISOString());
+  searchParams.set('from', toUtcTimestamp(fromDate, rawStart));
 
   const rawEnd = criteria.endTime?.trim();
   if (rawEnd) {
-    searchParams.set('to', new Date(rawEnd).toISOString());
+    searchParams.set('to', toUtcTimestamp(new Date(rawEnd), rawEnd));
   }
   if (criteria.hostname && criteria.hostname.trim() !== '') {
     searchParams.set('hostname', criteria.hostname.trim());
@@ -191,7 +192,7 @@ function formatApiErrorMessage(err: unknown): string {
       return `Máy chủ gặp sự cố xử lý (HTTP ${status}). Vui lòng thử lại sau.`;
     }
     if (!err.response) {
-      return 'Không thể kết nối tới máy chủ API. Vui lòng kiểm tra trạng thái Backend hoặc chuyển sang chế độ Dữ liệu mẫu.';
+      return 'Không thể kết nối tới máy chủ API. Vui lòng kiểm tra trạng thái Backend và thử lại.';
     }
     return `Yêu cầu truy vấn thất bại (HTTP ${status}).`;
   }
@@ -201,37 +202,11 @@ function formatApiErrorMessage(err: unknown): string {
   return 'Đã xảy ra lỗi không xác định khi truy vấn danh sách sự kiện.';
 }
 
-/**
- * Thực thi truy vấn trên dữ liệu mẫu (Mock / Offline fallback) có hỗ trợ phân trang cursor giả lập
- */
-function queryMockEvents(
-  criteria: FilterCriteria,
-  limit: number,
-  cursor?: string | null
-): QueryEventsResult {
-  const filtered = filterService.applyFilters(FIXTURE_EVENTS_V1, criteria);
-  const offset = cursor ? Math.max(0, Number.parseInt(cursor, 10) || 0) : 0;
-  const sliced = filtered.slice(offset, offset + limit);
-  const nextOffset = offset + sliced.length;
-  const hasMore = nextOffset < filtered.length;
-
-  return {
-    items: sliced,
-    nextCursor: hasMore ? String(nextOffset) : null,
-    hasMore,
-    totalMatched: filtered.length,
-    source: 'mock',
-  };
-}
-
 export const alertService = {
   /**
    * Kiểm tra tình trạng liveness của Backend (GET /api/health)
    */
   async getHealth(): Promise<ApiHealthResponse> {
-    if (USE_MOCK) {
-      return { status: 'MOCK', service: 'n42-api (dev mock)', version: '1.0.0' };
-    }
     try {
       const response = await apiClient.get<ApiHealthResponse>('/health');
       return response.data;
@@ -246,17 +221,7 @@ export const alertService = {
    * Khi gọi API thật bị lỗi, ném Error có thông điệp chuẩn tiếng Việt để UI hiển thị trạng thái Retry.
    */
   async queryEvents(options: QueryEventsOptions): Promise<QueryEventsResult> {
-    const {
-      criteria,
-      limit = 50,
-      cursor = null,
-      signal,
-      forceMock,
-    } = options;
-
-    if (forceMock ?? USE_MOCK) {
-      return queryMockEvents(criteria, limit, cursor);
-    }
+    const { criteria, limit = 50, cursor = null, signal } = options;
 
     const params = buildEventQueryParams(criteria, limit, cursor);
 
@@ -297,16 +262,6 @@ export const alertService = {
     receivedAt?: string | null,
     signal?: AbortSignal
   ): Promise<AlertEvent> {
-    if (USE_MOCK) {
-      const found = FIXTURE_EVENTS_V1.find(
-        (e) => e.id === id && (!receivedAt || e.received_at === receivedAt)
-      );
-      if (!found) {
-        throw new Error('Không tìm thấy sự kiện trong dữ liệu mẫu.');
-      }
-      return found;
-    }
-
     const params: Record<string, string> = { event_timestamp: eventTimestamp };
     if (receivedAt) {
       params.received_at = receivedAt;
@@ -337,21 +292,9 @@ export const alertService = {
       limit?: number;
       cursor?: string | null;
       signal?: AbortSignal;
-      forceMock?: boolean;
     } = {}
   ): Promise<EventRawListResponse> {
-    const { limit = 50, cursor = null, signal, forceMock } = options;
-
-    if (forceMock ?? USE_MOCK) {
-      return {
-        event_id: eventId,
-        event_received_at: receivedAt,
-        total: 0,
-        items: [],
-        has_more: false,
-        next_cursor: null,
-      };
-    }
+    const { limit = 50, cursor = null, signal } = options;
 
     const params: Record<string, string | number> = {
       received_at: receivedAt,

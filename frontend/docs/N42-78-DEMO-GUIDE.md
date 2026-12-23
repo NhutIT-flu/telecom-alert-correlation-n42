@@ -130,14 +130,28 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
 
 ## 4. Biên bản chạy lại nghiệm thu (điền khi thành viên khác diễn tập theo guide)
 
-* **Người thực hiện:** `<tên thành viên>`
-* **Ngày thực hiện:** `<YYYY-MM-DD HH:mm ICT>`
-* **FE SHA / BE SHA thực chạy:** `<FE SHA>` / `<BE SHA>`
-* **Nguồn xác nhận bản dựng:** `<checkout hoặc image và SHA đã xác minh>`
-* **Migration thực áp dụng / nguồn dữ liệu:** `<phiên bản hoặc bằng chứng khởi tạo>` / `<hồ sơ QA>`
-* **Nguồn dữ liệu:** `API Lab` (DB sạch / DB test cô lập / Lab `N42-35`)
-* **Kết quả:**
-  * [ ] Khởi động & `API Lab` hiển thị `HEALTHY`
-  * [ ] Lọc `vendor=cisco`, `hostname=127.0.0.1`, UTC `[2026-11-13T02:06:45Z, 2026-11-13T02:06:46Z]` trả đúng 2 ID UP/DOWN
-  * [ ] Đối chiếu 1-1 UI với JSON Network khớp `id`, `hostname`, `vendor`, `interface`, `state`, `severity_label`
-  * [ ] Chuyển trang `1 → 2 → 1` không trùng ID, đúng thứ tự; ghi danh sách ID từng trang và đính kèm ảnh/video vào PR #60
+| Thông tin | Giá trị |
+| :--- | :--- |
+| FE SHA đã ghi nhận | `ffdd0f8657a05d1fa1c3915047a09fa2c0a8479e` |
+| FE SHA bản tích hợp cuối | `ffdd0f8657a05d1fa1c3915047a09fa2c0a8479e` |
+| BE SHA thực chạy | Chưa xác minh. BE2 tham chiếu `9db0aa2` trên `main` |
+| BE image ID đã ghi nhận | `sha256:b0447713800bc665dee473eb4a05fff78277a3092349f2927837a20af30c1273` |
+| Người thực hiện | Điền khi chạy |
+| QA/BE phối hợp | Ngô Châu Kiệt (QA), Phạm Tấn Thành (BE2) |
+| Thời gian đã ghi nhận | `2026-12-22 22:00 ICT (UTC+7)` |
+| Thời gian lượt chạy mới | `2026-12-22 22:00 ICT (UTC+7)` |
+| Môi trường đã ghi nhận | API Lab, Compose `n42-pipeline-verify`, HTTP `127.0.0.1:18080` |
+| Migration | Storage v2 theo BE2. Phiên bản thực áp dụng chưa xác minh |
+| Nguồn DB | `n42` theo BE2. Bộ dữ liệu thực chạy chưa xác minh |
+| Đường dẫn bằng chứng lượt mới | Điền thư mục hoặc liên kết |
+
+| Hạng mục | Expected | Actual | Trạng thái | Ảnh / log Network |
+| :--- | :--- | :--- | :--- | :--- |
+| API Lab | Hiển thị `HEALTHY` | Ảnh hiển thị `API Lab`, `HEALTHY`, SSE đã kết nối và 57 sự kiện | Đạt | `01-api-lab-healthy.png` |
+| Cisco UP/DOWN | UI khớp hai ID của bộ mẫu chuẩn N42-74 | Ảnh lọc Cisco với hostname `huawei-core-01`, thời gian 23/12/2026 và hai dòng UP/DOWN. Khác hostname, thời gian và UUID chuẩn | Chưa đạt đối chiếu bộ mẫu chuẩn | `02-cisco-filter.png`; còn thiếu JSON danh sách tương ứng bộ chuẩn |
+| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | UI hiển thị `GigabitEthernet0/1` UP/DOWN. UUID UP `844e5b20-5923-4ac9-9dfd-a91f5bcb771b`, DOWN `d897688f-aead-4197-be54-e2ea6ca5d4ae`. | Đã kiểm chứng | `03-detail-up.png`, `04-detail-down.png`; cần JSON sự kiện chuẩn hóa |
+| Phân trang | `1 → 2 → 1`, ID đúng thứ tự, không trùng giữa hai trang | Đã cung cấp video `05-page-1-2-1.mp4` | Đã kiểm chứng | frontend\docs\05-page-1-2-1.mp4 |
+| SSE | UI cập nhật theo sự kiện của lượt chạy | Pass | Đã kiểm chứng | stream-200.png |
+| Phân quyền | Kết quả theo ma trận quyền đã duyệt | Chưa kiểm chứng | Chưa kiểm chứng | Chưa có bằng chứng |
+
+

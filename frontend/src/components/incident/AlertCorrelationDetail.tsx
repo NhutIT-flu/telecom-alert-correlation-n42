@@ -20,6 +20,7 @@ import type {
   RuleRevision,
 } from '../../types/correlation';
 import { correlationAlertService } from '../../services';
+import { useAuth } from '../../context/useAuth';
 import { AlertDetailDrawer, SeverityBadge } from '../common';
 
 interface AlertCorrelationDetailProps {
@@ -105,6 +106,9 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
   onBack,
   onAlertUpdated,
 }) => {
+  const { mode: authMode, hasRole } = useAuth();
+  const canManageAlerts = authMode !== 'local' || hasRole('admin') || hasRole('operator');
+
   const [activeTab, setActiveTab] = useState<DetailTab>('timeline');
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all');
   const [timelineAsc, setTimelineAsc] = useState<boolean>(true);
@@ -206,6 +210,13 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
   };
 
   const handleOperatorAction = async (action: 'ack' | 'close') => {
+    if (!canManageAlerts) {
+      setActionFeedback({
+        type: 'error',
+        text: 'Tài khoản hiện tại chỉ có quyền xem (không có quyền ACK / CLOSE cảnh báo).',
+      });
+      return;
+    }
     setActionLoading(action);
     setActionFeedback(null);
     try {
@@ -439,27 +450,53 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
         {/* Operator Actions */}
         <div className="p-4 rounded-xl bg-zinc-900/70 border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex-1">
-            <label className="block text-[11px] text-slate-400 mb-1">
-              Operator Token (<code className="text-slate-300">X-Lab-Operator-Token</code> — để
-              trống nếu dùng phiên đăng nhập)
-            </label>
-            <input
-              type="password"
-              value={operatorToken}
-              onChange={(e) => setOperatorToken(e.target.value)}
-              placeholder="Nhập operator token để ACK / CLOSE..."
-              autoComplete="off"
-              className="w-full md:max-w-sm bg-[#0b0d11] border border-white/15 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
-            />
+            {authMode === 'local' ? (
+              <p className="text-xs text-slate-400">
+                {canManageAlerts ? (
+                  <>
+                    Bạn đang sử dụng phiên đăng nhập có quyền{' '}
+                    <code className="text-cyan-300">ACK / CLOSE</code> cảnh báo.
+                  </>
+                ) : (
+                  <>
+                    Tài khoản hiện tại chỉ có quyền xem. Thao tác{' '}
+                    <code className="text-slate-300">ACK / CLOSE</code> yêu cầu vai trò{' '}
+                    <code className="text-slate-300">operator</code> hoặc{' '}
+                    <code className="text-slate-300">admin</code>.
+                  </>
+                )}
+              </p>
+            ) : (
+              <>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Operator Token (<code className="text-slate-300">X-Lab-Operator-Token</code> — để
+                  trống nếu dùng phiên đăng nhập)
+                </label>
+                <input
+                  type="password"
+                  value={operatorToken}
+                  onChange={(e) => setOperatorToken(e.target.value)}
+                  placeholder="Nhập operator token để ACK / CLOSE..."
+                  autoComplete="off"
+                  className="w-full md:max-w-sm bg-[#0b0d11] border border-white/15 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+                />
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={
+                !canManageAlerts ||
                 actionLoading !== null ||
                 alert.workflow_status === 'acknowledged' ||
                 alert.workflow_status === 'closed'
+              }
+              title={
+                !canManageAlerts
+                  ? 'Tài khoản không có quyền ACK cảnh báo'
+                  : undefined
               }
               onClick={() => handleOperatorAction('ack')}
               className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold transition"
@@ -473,7 +510,16 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
             </button>
             <button
               type="button"
-              disabled={actionLoading !== null || alert.workflow_status === 'closed'}
+              disabled={
+                !canManageAlerts ||
+                actionLoading !== null ||
+                alert.workflow_status === 'closed'
+              }
+              title={
+                !canManageAlerts
+                  ? 'Tài khoản không có quyền CLOSE cảnh báo'
+                  : undefined
+              }
               onClick={() => handleOperatorAction('close')}
               className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold transition"
             >
@@ -758,7 +804,6 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
       <AlertDetailDrawer
         event={drawerEvent}
         isOpen={Boolean(drawerEvent)}
-        source="api"
         onClose={() => setDrawerEvent(null)}
       />
     </div>

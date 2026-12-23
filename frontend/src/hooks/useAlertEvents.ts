@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AxiosError } from 'axios';
-import { alertService, buildEventStreamUrl, fixtureAdapter, mapEventViewToAlertEvent, notifyUnauthorized } from '../services';
+import { alertService, buildEventStreamUrl, mapEventViewToAlertEvent, notifyUnauthorized } from '../services';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
 import type { AlertEvent, EventView, FilterCriteria } from '../types';
 
-export type DataSourceMode = 'api' | 'mock' | 'empty' | 'error';
+export type DataSourceMode = 'api';
 
 export type SseConnectionStatus =
   | 'idle'
@@ -19,7 +19,7 @@ export interface UseAlertEventsState {
   loading: boolean;
   error: string | null;
   sourceMode: DataSourceMode;
-  activeSource: 'api' | 'mock';
+  activeSource: 'api';
   /** Bộ lọc đang chỉnh sửa trên UI */
   filterCriteria: FilterCriteria;
   /** Bộ lọc đang được áp dụng để truy vấn */
@@ -48,14 +48,22 @@ export interface UseAlertEventsActions {
 
 const DEFAULT_PAGE_SIZE = 5;
 
-function compareEventsByN4267(a: AlertEvent, b: AlertEvent): number {
-  const aEff = Date.parse(a.event_timestamp || a.received_at) || 0;
-  const bEff = Date.parse(b.event_timestamp || b.received_at) || 0;
-  if (bEff !== aEff) return bEff - aEff;
+function timestampNanoseconds(value: string): bigint | null {
+  const fraction = /\.(\d{1,9})(?=Z|[+-]\d{2}:\d{2}$)/i.exec(value);
+  const whole = fraction ? value.replace(fraction[0], '') : value;
+  const ms = Date.parse(whole);
+  if (!Number.isFinite(ms)) return null;
+  return BigInt(ms) * 1_000_000n + BigInt((fraction?.[1] ?? '').padEnd(9, '0'));
+}
 
-  const aRec = Date.parse(a.received_at) || 0;
-  const bRec = Date.parse(b.received_at) || 0;
-  if (bRec !== aRec) return bRec - aRec;
+function compareEventsByN4267(a: AlertEvent, b: AlertEvent): number {
+  const aEff = timestampNanoseconds(a.event_timestamp || a.received_at) ?? 0n;
+  const bEff = timestampNanoseconds(b.event_timestamp || b.received_at) ?? 0n;
+  if (bEff !== aEff) return bEff > aEff ? 1 : -1;
+
+  const aRec = timestampNanoseconds(a.received_at) ?? 0n;
+  const bRec = timestampNanoseconds(b.received_at) ?? 0n;
+  if (bRec !== aRec) return bRec > aRec ? 1 : -1;
 
   return b.id.localeCompare(a.id);
 }
@@ -95,15 +103,13 @@ function isCursorFilterMismatchError(err: unknown): boolean {
  * - Giữ nguyên bộ lọc hiện hành khi nhấn Retry.
  */
 export function useAlertEvents(
-  initialMode: DataSourceMode = import.meta.env.VITE_USE_MOCK === 'true' ? 'mock' : 'api'
+  initialMode: DataSourceMode = 'api'
 ): [UseAlertEventsState, UseAlertEventsActions] {
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [sourceMode, setSourceModeState] = useState<DataSourceMode>(initialMode);
-  const [activeSource, setActiveSource] = useState<'api' | 'mock'>(
-    initialMode === 'api' ? 'api' : 'mock'
-  );
+  const [activeSource, setActiveSource] = useState<'api'>('api');
 
   const [filterCriteria, setFilterCriteria] = useState<FilterCriteria>(DEFAULT_FILTER_CRITERIA);
   const [appliedCriteria, setAppliedCriteria] = useState<FilterCriteria>(DEFAULT_FILTER_CRITERIA);
@@ -190,7 +196,6 @@ export function useAlertEvents(
             limit: pageSize,
             cursor: null,
             signal: syncController.signal,
-            forceMock: false,
           });
           if (syncController.signal.aborted) {
             return { ok: false, nextCursor: null };
@@ -384,7 +389,7 @@ export function useAlertEvents(
                   let result;
                   for (let page = 0; page <= cursorStack.length; page++) {
                     result = await alertService.queryEvents({
-                      criteria, limit: pageSize, cursor, signal: syncController.signal, forceMock: false,
+                      criteria, limit: pageSize, cursor, signal: syncController.signal,
                     });
                     if (syncController.signal.aborted || controller.signal.aborted) return;
                     if (page < cursorStack.length) {
@@ -479,28 +484,11 @@ export function useAlertEvents(
 
     const runQuery = async () => {
       try {
-        if (sourceMode === 'empty' || sourceMode === 'error') {
-          const fixtureData = await fixtureAdapter.getEvents({
-            mode: sourceMode,
-            delayMs: 300,
-          });
-          if (controller.signal.aborted || currentId !== requestIdRef.current) return;
-          setEvents(fixtureData);
-          setNextCursor(null);
-          setHasNextPage(false);
-          setTotalMatched(fixtureData.length);
-          setActiveSource('mock');
-          setError(null);
-          setLoading(false);
-          return;
-        }
-
         const result = await alertService.queryEvents({
           criteria: lockedCriteriaRef.current,
           limit: pageSize,
           cursor: currentCursor,
           signal: controller.signal,
-          forceMock: sourceMode === 'mock',
         });
 
         if (controller.signal.aborted || currentId !== requestIdRef.current) return;
