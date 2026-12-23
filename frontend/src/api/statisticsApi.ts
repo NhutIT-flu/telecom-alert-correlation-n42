@@ -11,6 +11,7 @@ const API_BASE_URL = RAW_API_BASE_URL.replace(/\/api\/?$/, '');
 const USE_MOCK_STATISTICS =
   import.meta.env.VITE_USE_MOCK_STATISTICS === 'true' ||
   import.meta.env.VITE_USE_MOCK === 'true';
+const STATISTICS_REQUEST_TIMEOUT_MS = 25_000;
 
 /**
  * Gọi API thống kê cảnh báo theo hợp đồng OpenAPI review.2:
@@ -63,17 +64,27 @@ export async function fetchAlertStatistics(
     return buildMockStatistics(query);
   }
 
-  const response = await axios.get<AlertStatisticsResponse>(
-    `${API_BASE_URL}/api/v1/statistics/events`,
-    {
-      params: {
-        from: query.from,
-        to: query.to,
-        bucket: query.bucket,
+  try {
+    const response = await axios.get<AlertStatisticsResponse>(
+      `${API_BASE_URL}/api/v1/statistics/events`,
+      {
+        params: {
+          from: query.from,
+          to: query.to,
+          bucket: query.bucket,
+        },
+        signal,
+        timeout: STATISTICS_REQUEST_TIMEOUT_MS,
       },
-      signal,
-    },
-  );
+    );
 
-  return response.data;
+    return response.data;
+  } catch (err) {
+    if (axios.isAxiosError(err) && err.code === 'ECONNABORTED') {
+      throw new Error('Yêu cầu thống kê quá thời gian chờ (25 giây). Vui lòng thử lại.', {
+        cause: err,
+      });
+    }
+    throw err;
+  }
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, PieChart, RefreshCw, Server } from 'lucide-react';
+import { BarChart3, Globe, PieChart, RefreshCw, Server } from 'lucide-react';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
+import { Topology3DCanvas, type Node3DInput } from '../components/Topology3DCanvas';
 import { fetchAlertStatistics } from '../api/statisticsApi';
 import { alertService, deviceService, pipelineService } from '../services';
 import type { AlertStatisticsResponse } from '../types/statistics';
@@ -17,6 +18,7 @@ export const DeviceStatsPage: React.FC = () => {
   const [eventsError, setEventsError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedHost, setSelectedHost] = useState<string | null>(null);
 
   const fetchAllEvents24h = useCallback(
     async (from: string, to: string, signal?: AbortSignal) => {
@@ -111,6 +113,7 @@ export const DeviceStatsPage: React.FC = () => {
         void loadStats(controller.signal);
       }
     });
+
     return () => controller.abort();
   }, [loadStats]);
 
@@ -129,6 +132,46 @@ export const DeviceStatsPage: React.FC = () => {
       }))
       .sort((a, b) => b.count - a.count);
   }, [recentEvents]);
+
+  const topologyNodes: Node3DInput[] = useMemo(() => {
+    const eventStatsByHost = new Map<string, { count: number; hasCritical: boolean; hasMajor: boolean }>();
+    for (const ev of recentEvents) {
+      const key = (ev.hostname || ev.source_ip || '').toLowerCase();
+      if (!key) continue;
+      const cur = eventStatsByHost.get(key) ?? { count: 0, hasCritical: false, hasMajor: false };
+      cur.count += 1;
+      const sev = String(ev.severity ?? '').toUpperCase();
+      if (sev === 'CRITICAL' || sev === '1' || sev === '0') cur.hasCritical = true;
+      if (sev === 'MAJOR' || sev === '2' || sev === '3') cur.hasMajor = true;
+      eventStatsByHost.set(key, cur);
+    }
+
+    if (devices.length === 0) {
+      return [
+        { hostname: 'CORE-RTR-01', vendor: 'CISCO', sourceIp: '10.10.0.1', status: 'healthy', eventCount: 4 },
+        { hostname: 'AGG-SW-02', vendor: 'JUNIPER', sourceIp: '10.10.1.12', status: 'warning', eventCount: 18 },
+        { hostname: 'EDGE-GW-03', vendor: 'HUAWEI', sourceIp: '10.10.2.25', status: 'critical', eventCount: 42 },
+        { hostname: 'OLT-NODE-04', vendor: 'NOKIA', sourceIp: '10.10.3.8', status: 'healthy', eventCount: 2 },
+        { hostname: 'BRAS-PE-05', vendor: 'CISCO', sourceIp: '10.10.4.19', status: 'warning', eventCount: 11 },
+      ];
+    }
+
+    return devices.slice(0, 24).map((d) => {
+      const hostKey = (d.hostname || d.device_id || '').toLowerCase();
+      const st = eventStatsByHost.get(hostKey);
+      let status: Node3DInput['status'] = 'healthy';
+      if (st?.hasCritical) status = 'critical';
+      else if (st?.hasMajor || (st?.count ?? 0) > 10) status = 'warning';
+
+      return {
+        hostname: d.hostname || d.device_id,
+        vendor: (d.vendor || 'UNKNOWN').toUpperCase(),
+        sourceIp: d.device_id,
+        status,
+        eventCount: st?.count ?? 0,
+      };
+    });
+  }, [devices, recentEvents]);
 
   return (
     <div className="space-y-6">
@@ -238,6 +281,30 @@ export const DeviceStatsPage: React.FC = () => {
               </div>
             </div>
           </div>
+        </div>
+      </div>
+      {/* 3D Network Topology Visualization */}
+      <div className="p-5 rounded-xl bg-[#111316] border border-white/[0.08] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-zinc-100 font-medium text-sm">
+            <Globe className="w-4 h-4 text-cyan-400" />
+            <span>Mô hình Topology 3D mạng viễn thông</span>
+            <span className="text-xs font-mono text-zinc-400 tabular-nums">
+              ({topologyNodes.length} node)
+            </span>
+          </div>
+          {selectedHost && (
+            <div className="text-xs font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-2.5 py-1 rounded-lg">
+              Đang chọn: {selectedHost}
+            </div>
+          )}
+        </div>
+        <div className="h-[380px] w-full rounded-lg overflow-hidden border border-white/[0.06]">
+          <Topology3DCanvas
+            nodes={topologyNodes}
+            selectedHost={selectedHost}
+            onSelectHost={setSelectedHost}
+          />
         </div>
       </div>
     </div>
