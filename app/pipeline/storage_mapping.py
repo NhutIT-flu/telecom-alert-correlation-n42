@@ -105,14 +105,34 @@ def map_normalized_event(
             diagnostics.append("AMBIGUOUS_INTERFACE_LAYER")
         if "interface_name" not in fields or "interface_state" not in fields:
             diagnostics.append("MISSING_GROUP_FIELD")
-    elif event.vendor == "cisco" and event.mnemonic == "BGP-5-ADJCHANGE":
+    elif event.vendor == "cisco" and event.mnemonic in ("BGP-5-ADJCHANGE", "ROUTING-BGP-5-ADJCHANGE"):
+        from app.services.bgp_profile import profile_allowed
+
+        event_type = "bgp_session_observation"
+        profile = "cisco-xrv-adjchange-v1" if event.mnemonic == "ROUTING-BGP-5-ADJCHANGE" else "lab-adjchange-v1"
+        metadata["bgp_profile"] = profile
         observation = map_bgp_observation(event)
+        metadata["bgp_profile_verified"] = bool(identity_known and profile_allowed(profile, device_id))
         if observation is None:
             diagnostics.append("BGP_PROFILE_UNSUPPORTED")
+            # Preserve only an unambiguous identity; missing identity widens the guard.
+            import ipaddress
+
+            peers = re.findall(r"\bneighbor (\S+)", event.message)
+            instances = re.findall(r"(?:^VRF |\(VRF: )([A-Za-z0-9_.:-]{1,255})(?= neighbor|\))", event.message)
+            if len(peers) == 1:
+                try:
+                    fields["peer_ip"] = str(ipaddress.ip_address(peers[0]))
+                except ValueError:
+                    pass
+            if len(instances) == 1:
+                fields["routing_instance"] = instances[0]
         else:
-            event_type = "bgp_session_observation"
             fields.update(observation)
-            metadata["bgp_profile"] = "lab-adjchange-v1"
+        if not metadata["bgp_profile_verified"]:
+            diagnostics.append("BGP_PROFILE_UNVERIFIED")
+        if observation is None or not metadata["bgp_profile_verified"]:
+            fields.pop("session_state", None)
     if event.parse_error:
         diagnostics.append(event.parse_error)
     status = "partial" if diagnostics or event.parse_status == "partial" else "success"
