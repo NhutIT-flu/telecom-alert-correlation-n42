@@ -1,0 +1,703 @@
+"""N42-110: Multi-vendor (Cisco IOS XR + Juniper vMX/vJunos) source runner & reconciler.
+
+Supports two reproducible modes:
+1. ``fixture``: Registers/syncs Cisco + Juniper sources on a running N42 server,
+   replays deterministic seeded UP/DOWN + same-port + missing-metadata + malformed +
+   unregistered-source batches concurrently over UDP, waits for queue/DB drain,
+   reconciles Storage v2 ``raw_syslogs`` and ``events`` by locator ``(id, received_at)``,
+   and exits non-zero if any verification check fails.
+2. ``pnetlab``: Syncs real PNETLab router sources (default timezone ``UTC``), queries
+   Storage v2 using ``--since-utc`` or ``--lookback-seconds`` (default 300s), verifies
+   raw/event locators and drill-down API, and exits non-zero if zero records are found
+   or any verification check fails.
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import hashlib
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import psycopg2
+from psycopg2.extras import RealDictCursor
+
+DEFAULT_SEED = "n42-110-seed-20261223"
+SHARED_INTERFACE = "GigabitEthernet0/0/0/0"
+
+FIXTURE_CORPUS_DIR = Path(__file__).resolve().parents[1] / "tests" / "parsers" / "fixtures"
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _count_nonempty_lines(path: Path) -> int:
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+
+
+def _parse_iso_utc(raw: str) -> datetime:
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+class ApiClient:
+    """Thin HTTP JSON client supporting both prototype-admin and PR #66 local auth."""
+
+    def __init__(self, api_base: str, *, origin: str | None = None) -> None:
+        self.api_base = api_base.rstrip("/")
+        self.origin = origin
+        self.cookies = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
+        self.csrf_token: str | None = None
+
+    def login_local(self, username: str, password: str) -> None:
+        if not self.origin:
+            raise RuntimeError("--auth-origin is required when using --auth-username (PR #66 local auth)")
+        status, body = self.request("POST", "/api/auth/login", {"username": username, "password": password})
+        if status != 200:
+            raise RuntimeError(f"Local auth login failed: HTTP {status} {body}")
+        for cookie in self.cookies:
+            if cookie.name == "n42_csrf":
+                self.csrf_token = cookie.value
+                break
+
+    def request(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+        url = f"{self.api_base}{path}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"}
+        if self.origin:
+            headers["Origin"] = self.origin
+        if self.csrf_token and method in ("POST", "PATCH", "PUT", "DELETE"):
+            headers["X-CSRF-Token"] = self.csrf_token
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                return exc.code, json.loads(body)
+            except json.JSONDecodeError:
+                return exc.code, {"detail": body}
+
+
+def _send_udp(source_ip: str, target_host: str, target_port: int, payload: bytes) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind((source_ip, 0))
+        sock.sendto(payload, (target_host, target_port))
+
+
+def _parse_ip_list(raw: str) -> list[str]:
+    ips = [part.strip() for part in raw.split(",") if part.strip()]
+    if not ips:
+        raise ValueError("at least one IP address is required")
+    return list(dict.fromkeys(ips))
+
+
+def _device_diff_patch(existing: dict, spec: dict) -> dict:
+    """Return PATCH fields required so an existing device matches ``spec`` without dropping existing IPs."""
+    patch: dict = {}
+    if existing.get("status") != spec.get("status", "active"):
+        patch["status"] = spec.get("status", "active")
+    if existing.get("vendor") != spec.get("vendor"):
+        patch["vendor"] = spec.get("vendor")
+    existing_ips = list(existing.get("allowed_ips") or [])
+    merged_ips = list(dict.fromkeys([*existing_ips, *(spec.get("allowed_ips") or [])]))
+    if merged_ips != existing_ips:
+        patch["allowed_ips"] = merged_ips
+    existing_channels = list(existing.get("channels") or [])
+    merged_channels = list(dict.fromkeys([*existing_channels, *(spec.get("channels") or [])]))
+    if merged_channels != existing_channels:
+        patch["channels"] = merged_channels
+    if existing.get("interface_layer") != spec.get("interface_layer"):
+        patch["interface_layer"] = spec.get("interface_layer")
+    existing_tp = existing.get("time_policy") or {}
+    for key in ("timezone_name", "reference_year", "clock_verified"):
+        if key in spec and existing_tp.get(key) != spec[key]:
+            patch[key] = spec[key]
+    return patch
+
+
+def _ensure_device(client: ApiClient, spec: dict) -> dict:
+    status, body = client.request("POST", "/api/v1/devices", spec)
+    if status == 201:
+        body.pop("device_token", None)
+        return body
+    if status == 409:
+        q = urllib.parse.quote(spec["hostname"])
+        list_status, listed = client.request("GET", f"/api/v1/devices?q={q}")
+        if list_status != 200:
+            raise RuntimeError(f"Failed to query existing device {spec['hostname']}: HTTP {list_status} {listed}")
+        for item in listed.get("items", []):
+            if item["hostname"] == spec["hostname"]:
+                patch = _device_diff_patch(item, spec)
+                if not patch:
+                    return item
+                p_status, updated = client.request("PATCH", f"/api/v1/devices/{item['device_id']}", patch)
+                if p_status != 200:
+                    raise RuntimeError(
+                        f"Existing device {spec['hostname']} drifted ({patch}) and PATCH failed: "
+                        f"HTTP {p_status} {updated}"
+                    )
+                return updated
+    raise RuntimeError(f"Failed to register device {spec['hostname']}: HTTP {status} {body}")
+
+
+def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str) -> list[dict]:
+    """Deterministic seeded cases covering all N42-110 Acceptance Criteria."""
+    return [
+        {
+            "case_id": "N42-110-CISCO-01",
+            "group": "valid_concurrent_shared_port",
+            "source_type": "fixture",
+            "vendor": "cisco",
+            "source_key": "cisco_primary",
+            "expected_status": "success",
+            "payload": (
+                f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:00:01.100 +07: ifmgr[193]: "
+                f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Down"
+            ),
+        },
+        {
+            "case_id": "N42-110-CISCO-02",
+            "group": "valid_concurrent_shared_port",
+            "source_type": "fixture",
+            "vendor": "cisco",
+            "source_key": "cisco_primary",
+            "expected_status": "success",
+            "payload": (
+                f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:00:05.200 +07: ifmgr[193]: "
+                f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Up"
+            ),
+        },
+        {
+            "case_id": "N42-110-JUNIPER-01",
+            "group": "valid_concurrent_jvrr_em1",
+            "source_type": "fixture",
+            "vendor": "juniper",
+            "source_key": "juniper_primary",
+            "expected_status": "success",
+            "payload": (
+                f"<132>Dec 23 14:00:02.150 2026 +07:00 {juniper_host} mib2d[11256]: "
+                "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 501, ifAdminStatus up(1), ifOperStatus down(2), ifName em1"
+            ),
+        },
+        {
+            "case_id": "N42-110-JUNIPER-02",
+            "group": "valid_concurrent_jvrr_em1",
+            "source_type": "fixture",
+            "vendor": "juniper",
+            "source_key": "juniper_primary",
+            "expected_status": "success",
+            "payload": (
+                f"<133>Dec 23 14:00:06.250 2026 +07:00 {juniper_host} mib2d[11256]: "
+                "%DAEMON-5-SNMP_TRAP_LINK_UP: ifIndex 501, ifAdminStatus up(1), ifOperStatus up(1), ifName em1"
+            ),
+        },
+        {
+            "case_id": "N42-110-JUNIPER-03",
+            "group": "valid_concurrent_shared_port",
+            "source_type": "fixture",
+            "vendor": "juniper",
+            "source_key": "juniper_primary",
+            "expected_status": "success",
+            "payload": (
+                f"<132>Dec 23 14:00:03.300 2026 +07:00 {juniper_host} mib2d[11256]: "
+                "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 502, ifAdminStatus down(2), ifOperStatus down(2), "
+                f"ifName {SHARED_INTERFACE}"
+            ),
+        },
+        {
+            "case_id": "N42-110-JUNIPER-04",
+            "group": "valid_concurrent_shared_port",
+            "source_type": "fixture",
+            "vendor": "juniper",
+            "source_key": "juniper_primary",
+            "expected_status": "success",
+            "payload": (
+                f"<133>Dec 23 14:00:07.400 2026 +07:00 {juniper_host} mib2d[11256]: "
+                "%DAEMON-5-SNMP_TRAP_LINK_UP: ifIndex 502, ifAdminStatus up(1), ifOperStatus up(1), "
+                f"ifName {SHARED_INTERFACE}"
+            ),
+        },
+        {
+            "case_id": "N42-110-META-01",
+            "group": "missing_metadata",
+            "source_type": "fixture",
+            "vendor": "juniper",
+            "source_key": "juniper_primary",
+            "expected_status": "partial",
+            "payload": (
+                f"<132>Dec 23 14:01:00.000 2026 +07:00 {juniper_host} mib2d[11256]: "
+                "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 503, ifAdminStatus up(1), ifOperStatus down(2)"
+            ),
+        },
+        {
+            "case_id": "N42-110-META-02",
+            "group": "missing_metadata",
+            "source_type": "fixture",
+            "vendor": "cisco",
+            "source_key": "cisco_unverified",
+            "expected_status": "partial",
+            "payload": (
+                f"{unverified_host} LC/0/0/CPU0:Dec 23 14:01:05.000 : ifmgr[193]: "
+                "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/1, changed state to Down"
+            ),
+        },
+        {
+            "case_id": "N42-110-ERR-01",
+            "group": "malformed_log",
+            "source_type": "fixture",
+            "vendor": "cisco",
+            "source_key": "cisco_primary",
+            "expected_status": "failed",
+            "payload": (
+                f"<199>{cisco_host} LC/0/0/CPU0:Dec 23 14:02:00.000 +07: ifmgr[193]: "
+                f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Down"
+            ),
+        },
+        {
+            "case_id": "N42-110-ERR-02",
+            "group": "malformed_log",
+            "source_type": "fixture",
+            "vendor": "unknown",
+            "source_key": "cisco_primary",
+            "expected_status": "failed",
+            "payload": "<<<not-a-valid-syslog-payload>>>",
+        },
+        {
+            "case_id": "N42-110-UNREG-01",
+            "group": "unregistered_source",
+            "source_type": "fixture",
+            "vendor": "cisco",
+            "source_key": "unregistered",
+            "expected_status": "rejected_unregistered_ip",
+            "payload": (
+                f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:03:00.000 +07: ifmgr[193]: "
+                f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Down"
+            ),
+        },
+    ]
+
+
+def _wait_for_drain(
+    dsn: str,
+    client: ApiClient,
+    since_utc: datetime,
+    *,
+    target_ips: list[str],
+    timeout_s: float,
+    min_finalized: int = 0,
+) -> tuple[int, dict]:
+    """Poll pipeline health and DB until queue is drained and no target raw rows remain pending."""
+    deadline = time.monotonic() + max(0.5, timeout_s)
+    health_status, health = 0, {}
+    while True:
+        health_status, health = client.request("GET", "/api/pipeline/health")
+        conn = psycopg2.connect(dsn)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT count(*) FILTER (WHERE parse_status = 'pending'),
+                           count(*) FILTER (WHERE parse_status <> 'pending')
+                    FROM public.raw_syslogs
+                    WHERE received_at >= %s
+                      AND source_metadata->>'source_ip' = ANY(%s)
+                    """,
+                    (since_utc, target_ips),
+                )
+                pending_cnt, finalized_cnt = cur.fetchone()
+        finally:
+            conn.close()
+        drained = (
+            health_status == 200
+            and health.get("queue_depth", 1) == 0
+            and not health.get("in_flight", True)
+            and pending_cnt == 0
+            and finalized_cnt >= min_finalized
+        )
+        if drained or time.monotonic() >= deadline:
+            return health_status, health
+        time.sleep(0.1)
+
+
+def reconcile_storage_v2(
+    dsn: str,
+    client: ApiClient,
+    since_utc: datetime,
+    *,
+    target_ips: list[str],
+    target_device_ids: list[str],
+) -> dict:
+    """Query Storage v2 raw_syslogs + events scoped to target devices and verify locator drill-down API."""
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT r.raw_id::text AS raw_id,
+                       r.raw_payload,
+                       r.parse_status,
+                       r.parse_error,
+                       r.ingest_source,
+                       r.source_metadata->>'source_ip' AS raw_source_ip,
+                       r.received_at AS raw_received_at,
+                       r.correlation_scope AS raw_scope,
+                       r.event_id::text AS event_id,
+                       r.event_received_at,
+                       e.id::text AS ev_id,
+                       e.received_at AS ev_received_at,
+                       e.creator_raw_id::text AS creator_raw_id,
+                       e.event_time,
+                       e.time_status,
+                       e.device_id::text AS device_id,
+                       e.source_ip AS ev_source_ip,
+                       e.hostname,
+                       e.vendor,
+                       e.event_type,
+                       e.correlation_scope AS ev_scope,
+                       e.normalization_status,
+                       e.attributes,
+                       e.source_metadata->'diagnostics' AS diagnostics
+                FROM public.raw_syslogs r
+                LEFT JOIN public.events e
+                  ON e.id = r.event_id
+                 AND e.received_at = r.event_received_at
+                WHERE r.received_at >= %s
+                  AND (
+                      (e.device_id IS NOT NULL AND e.device_id::text = ANY(%s))
+                      OR (e.device_id IS NULL AND r.source_metadata->>'source_ip' = ANY(%s))
+                  )
+                ORDER BY r.received_at ASC
+                """,
+                (since_utc, target_device_ids, target_ips),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    records = []
+    counts = {
+        "raw_total": len(rows),
+        "pending": 0,
+        "success": 0,
+        "partial": 0,
+        "failed": 0,
+        "events_total": 0,
+        "raw_api_verified": 0,
+    }
+    for row in rows:
+        if row["parse_status"] == "pending":
+            counts["pending"] += 1
+        else:
+            status = row["normalization_status"] or row["parse_status"]
+            if status in counts:
+                counts[status] += 1
+        drill_ok = None
+        if row["ev_id"] and row["ev_received_at"]:
+            counts["events_total"] += 1
+            q = urllib.parse.urlencode({"received_at": row["ev_received_at"].isoformat()})
+            code, body = client.request("GET", f"/api/v1/events/{row['ev_id']}/raws?{q}")
+            drill_ok = (
+                code == 200
+                and body.get("total", 0) >= 1
+                and any(item["raw_id"] == row["raw_id"] and item["is_creator"] for item in body.get("items", []))
+            )
+            if drill_ok:
+                counts["raw_api_verified"] += 1
+        records.append(
+            {
+                "raw_id": row["raw_id"],
+                "raw_sha256": hashlib.sha256(row["raw_payload"].encode("utf-8")).hexdigest(),
+                "raw_source_ip": row["raw_source_ip"],
+                "parse_status": row["parse_status"],
+                "parse_error": row["parse_error"],
+                "event_locator": (
+                    {"id": row["ev_id"], "received_at": row["ev_received_at"].isoformat()} if row["ev_id"] else None
+                ),
+                "creator_raw_id_matches": (row["creator_raw_id"] == row["raw_id"]) if row["ev_id"] else None,
+                "event_time": row["event_time"].isoformat() if row["event_time"] else None,
+                "time_status": row["time_status"],
+                "device_id": row["device_id"],
+                "hostname": row["hostname"],
+                "vendor": row["vendor"],
+                "event_type": row["event_type"],
+                "correlation_scope": row["ev_scope"] or row["raw_scope"],
+                "normalization_status": row["normalization_status"],
+                "interface_name": (row["attributes"] or {}).get("interface_name"),
+                "interface_state": (row["attributes"] or {}).get("interface_state"),
+                "interface_layer": (row["attributes"] or {}).get("interface_layer"),
+                "diagnostics": row["diagnostics"],
+                "raw_api_drilldown_ok": drill_ok,
+            }
+        )
+    return {"counts": counts, "records": records}
+
+
+def verify_reconciliation(mode: str, health_status: int, health: dict, reconciled: dict) -> list[str]:
+    """Return a list of verification error messages; empty list means PASS."""
+    errors: list[str] = []
+    counts = reconciled["counts"]
+    if health_status != 200:
+        errors.append(f"pipeline health returned HTTP {health_status} (expected 200)")
+    if counts["pending"] > 0:
+        errors.append(f"{counts['pending']} raw_syslogs rows are still pending")
+    if counts["raw_api_verified"] != counts["events_total"]:
+        errors.append(
+            f"raw drill-down API verified {counts['raw_api_verified']}/{counts['events_total']} events "
+            "(ensure N42_ENABLE_RAW_READ_API=true)"
+        )
+    bad_creators = [r["raw_id"] for r in reconciled["records"] if r["creator_raw_id_matches"] is False]
+    if bad_creators:
+        errors.append(f"creator_raw_id mismatch on {len(bad_creators)} events")
+
+    if mode == "fixture":
+        if counts["raw_total"] < 10:
+            errors.append(f"fixture mode expected raw_total>=10, got {counts['raw_total']}")
+        if counts["success"] < 6:
+            errors.append(f"fixture mode expected success>=6, got {counts['success']}")
+        if counts["partial"] < 2:
+            errors.append(f"fixture mode expected partial>=2, got {counts['partial']}")
+        if counts["failed"] < 2:
+            errors.append(f"fixture mode expected failed>=2, got {counts['failed']}")
+        rejected = (health.get("udp_auth") or {}).get("rejected_unregistered_ip", 0)
+        if rejected < 1:
+            errors.append(f"fixture mode expected rejected_unregistered_ip>=1, got {rejected}")
+    elif mode == "pnetlab":
+        if counts["raw_total"] == 0:
+            errors.append(
+                "pnetlab mode found 0 raw_syslogs rows in query window (check --since-utc / --lookback-seconds)"
+            )
+    return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="N42-110 Multi-vendor Syslog runner & Storage v2 reconciler")
+    parser.add_argument("--mode", choices=("fixture", "pnetlab"), default="fixture")
+    parser.add_argument("--api-base", default="http://127.0.0.1:8000")
+    parser.add_argument("--db-dsn", required=True, help="PostgreSQL/TimescaleDB Storage v2 DSN")
+    parser.add_argument("--udp-host", default="127.0.0.1")
+    parser.add_argument("--udp-port", type=int, default=5514)
+    parser.add_argument("--cisco-host", default="xrv")
+    parser.add_argument("--cisco-ip", default="127.0.0.1")
+    parser.add_argument("--juniper-host", default="JVRR")
+    parser.add_argument("--juniper-ip", default="127.0.0.2")
+    parser.add_argument("--unverified-ip", default="127.0.0.4")
+    parser.add_argument("--unregistered-ip", default="127.0.0.3")
+    parser.add_argument(
+        "--timezone", default=None, help="Device timezone (default: +07:00 for fixture, UTC for pnetlab)"
+    )
+    parser.add_argument("--since-utc", default=None, help="Explicit ISO-8601 UTC start window for DB reconciliation")
+    parser.add_argument(
+        "--lookback-seconds",
+        type=float,
+        default=None,
+        help="Lookback window in seconds when --since-utc is omitted (default: 0 for fixture, 300 for pnetlab)",
+    )
+    parser.add_argument("--wait-seconds", type=float, default=10.0, help="Max wait time for queue/DB drain")
+    parser.add_argument("--auth-username", default=None, help="Optional local admin username (PR #66 auth mode)")
+    parser.add_argument(
+        "--auth-password-env",
+        default="N42_ADMIN_PASSWORD",
+        help="Env var holding local admin password when --auth-username is set",
+    )
+    parser.add_argument("--auth-origin", default=None, help="Origin header required for PR #66 local auth")
+    parser.add_argument("--seed", default=DEFAULT_SEED)
+    parser.add_argument("--output", required=True, help="Path to write JSON manifest & reconciliation report")
+    args = parser.parse_args()
+
+    tz_name = args.timezone or ("UTC" if args.mode == "pnetlab" else "+07:00")
+    now_utc = datetime.now(timezone.utc)
+    if args.since_utc:
+        query_since = _parse_iso_utc(args.since_utc)
+    else:
+        lookback = (
+            args.lookback_seconds if args.lookback_seconds is not None else (300.0 if args.mode == "pnetlab" else 0.0)
+        )
+        query_since = now_utc - timedelta(seconds=max(0.0, lookback))
+
+    client = ApiClient(args.api_base, origin=args.auth_origin)
+    if args.auth_username:
+        password = os.environ.get(args.auth_password_env)
+        if not password:
+            raise RuntimeError(f"Environment variable {args.auth_password_env} is empty or unset")
+        client.login_local(args.auth_username, password)
+
+    cisco_ips = _parse_ip_list(args.cisco_ip)
+    juniper_ips = _parse_ip_list(args.juniper_ip)
+
+    devices = {
+        "cisco_primary": _ensure_device(
+            client,
+            {
+                "hostname": args.cisco_host,
+                "vendor": "cisco",
+                "allowed_ips": cisco_ips,
+                "channels": ["udp"],
+                "timezone_name": tz_name,
+                "reference_year": 2026,
+                "clock_verified": True,
+                "interface_layer": "physical",
+            },
+        ),
+        "juniper_primary": _ensure_device(
+            client,
+            {
+                "hostname": args.juniper_host,
+                "vendor": "juniper",
+                "allowed_ips": juniper_ips,
+                "channels": ["udp"],
+                "timezone_name": tz_name,
+                "reference_year": 2026,
+                "clock_verified": True,
+                "interface_layer": "physical",
+            },
+        ),
+    }
+
+    sent_cases = []
+    min_finalized = 0
+    if args.mode == "fixture":
+        unverified_host = f"{args.cisco_host}-unverified"
+        devices["cisco_unverified"] = _ensure_device(
+            client,
+            {
+                "hostname": unverified_host,
+                "vendor": "cisco",
+                "allowed_ips": [args.unverified_ip],
+                "channels": ["udp"],
+                "timezone_name": tz_name,
+                "reference_year": 2026,
+                "clock_verified": False,
+                "interface_layer": "physical",
+            },
+        )
+        ip_map = {
+            "cisco_primary": cisco_ips[0],
+            "juniper_primary": juniper_ips[0],
+            "cisco_unverified": args.unverified_ip,
+            "unregistered": args.unregistered_ip,
+        }
+        cases = build_fixture_cases(args.cisco_host, args.juniper_host, unverified_host)
+        cisco_cases = [c for c in cases if c["source_key"] in ("cisco_primary", "cisco_unverified", "unregistered")]
+        juniper_cases = [c for c in cases if c["source_key"] == "juniper_primary"]
+
+        def send_group(group_cases: list[dict]) -> None:
+            for item in group_cases:
+                _send_udp(ip_map[item["source_key"]], args.udp_host, args.udp_port, item["payload"].encode("utf-8"))
+                time.sleep(0.02)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(send_group, cisco_cases)
+            f2 = pool.submit(send_group, juniper_cases)
+            f1.result()
+            f2.result()
+
+        min_finalized = 10
+        sent_cases = [
+            {
+                "case_id": c["case_id"],
+                "group": c["group"],
+                "source_type": c["source_type"],
+                "vendor": c["vendor"],
+                "source_ip": ip_map[c["source_key"]],
+                "expected_status": c["expected_status"],
+                "payload_sha256": hashlib.sha256(c["payload"].encode("utf-8")).hexdigest(),
+            }
+            for c in cases
+        ]
+
+    target_ips = list(dict.fromkeys(ip for dev in devices.values() for ip in (dev.get("allowed_ips") or [])))
+    target_device_ids = [dev["device_id"] for dev in devices.values()]
+
+    health_status, health = _wait_for_drain(
+        args.db_dsn,
+        client,
+        query_since,
+        target_ips=target_ips,
+        timeout_s=args.wait_seconds,
+        min_finalized=min_finalized,
+    )
+    reconciled = reconcile_storage_v2(
+        args.db_dsn,
+        client,
+        query_since,
+        target_ips=target_ips,
+        target_device_ids=target_device_ids,
+    )
+    verification_errors = verify_reconciliation(args.mode, health_status, health, reconciled)
+
+    cisco_corpus = FIXTURE_CORPUS_DIR / "cisco_ios_xr.jsonl"
+    juniper_corpus = FIXTURE_CORPUS_DIR / "juniper_vmx_vjunos.jsonl"
+
+    report = {
+        "ticket": "N42-110",
+        "mode": args.mode,
+        "seed": args.seed,
+        "executed_at_utc": now_utc.isoformat(),
+        "query_since_utc": query_since.isoformat(),
+        "device_timezone": tz_name,
+        "correlation_scope": "live",
+        "verification_passed": len(verification_errors) == 0,
+        "verification_errors": verification_errors,
+        "devices": {
+            key: {
+                "device_id": dev["device_id"],
+                "hostname": dev["hostname"],
+                "vendor": dev["vendor"],
+                "allowed_ips": dev["allowed_ips"],
+                "channels": dev["channels"],
+                "interface_layer": dev["interface_layer"],
+                "time_policy": dev["time_policy"],
+            }
+            for key, dev in devices.items()
+        },
+        "corpus_references_for_n42_88": {
+            "cisco_ios_xr": {
+                "path": "tests/parsers/fixtures/cisco_ios_xr.jsonl",
+                "count": _count_nonempty_lines(cisco_corpus) if cisco_corpus.exists() else 0,
+                "sha256": _sha256_file(cisco_corpus) if cisco_corpus.exists() else None,
+            },
+            "juniper_vmx_vjunos": {
+                "path": "tests/parsers/fixtures/juniper_vmx_vjunos.jsonl",
+                "count": _count_nonempty_lines(juniper_corpus) if juniper_corpus.exists() else 0,
+                "sha256": _sha256_file(juniper_corpus) if juniper_corpus.exists() else None,
+            },
+        },
+        "pipeline_health_status": health_status,
+        "pipeline_health": health,
+        "sent_cases": sent_cases,
+        "reconciliation": reconciled,
+    }
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    summary = {
+        "output": str(out_path),
+        "verification_passed": report["verification_passed"],
+        "counts": reconciled["counts"],
+        "errors": verification_errors,
+    }
+    print(json.dumps(summary, ensure_ascii=False))
+    if verification_errors:
+        print(f"VERIFICATION FAILED: {verification_errors}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

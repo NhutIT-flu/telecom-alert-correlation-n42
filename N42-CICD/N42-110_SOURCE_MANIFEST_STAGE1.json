@@ -1,0 +1,487 @@
+{
+  "ticket": "N42-110",
+  "mode": "fixture",
+  "seed": "n42-110-seed-20261223",
+  "executed_at_utc": "2026-12-23T10:55:10.344886+00:00",
+  "query_since_utc": "2026-12-23T10:55:10.344886+00:00",
+  "device_timezone": "+07:00",
+  "correlation_scope": "live",
+  "verification_passed": true,
+  "verification_errors": [],
+  "devices": {
+    "cisco_primary": {
+      "device_id": "dd3deb17-2723-4aeb-b5a2-9de3b0128aaa",
+      "hostname": "xrv",
+      "vendor": "cisco",
+      "allowed_ips": [
+        "127.0.0.1"
+      ],
+      "channels": [
+        "udp"
+      ],
+      "interface_layer": "physical",
+      "time_policy": {
+        "timezone_name": "+07:00",
+        "reference_year": 2026,
+        "clock_margin_ms": 500,
+        "clock_verified": true,
+        "verified_until": null
+      }
+    },
+    "juniper_primary": {
+      "device_id": "fb0b78ae-c02d-4522-8d82-da7df2e60f01",
+      "hostname": "JVRR",
+      "vendor": "juniper",
+      "allowed_ips": [
+        "127.0.0.2"
+      ],
+      "channels": [
+        "udp"
+      ],
+      "interface_layer": "physical",
+      "time_policy": {
+        "timezone_name": "+07:00",
+        "reference_year": 2026,
+        "clock_margin_ms": 500,
+        "clock_verified": true,
+        "verified_until": null
+      }
+    },
+    "cisco_unverified": {
+      "device_id": "01e27e6e-74da-4db5-a197-474def51d3ee",
+      "hostname": "xrv-unverified",
+      "vendor": "cisco",
+      "allowed_ips": [
+        "127.0.0.4"
+      ],
+      "channels": [
+        "udp"
+      ],
+      "interface_layer": "physical",
+      "time_policy": {
+        "timezone_name": "+07:00",
+        "reference_year": 2026,
+        "clock_margin_ms": 500,
+        "clock_verified": false,
+        "verified_until": null
+      }
+    }
+  },
+  "corpus_references_for_n42_88": {
+    "cisco_ios_xr": {
+      "path": "tests/parsers/fixtures/cisco_ios_xr.jsonl",
+      "count": 210,
+      "sha256": "6f4efe07c6e236c22e75f79a279b07146f945e656d4b508aa15f2bdd3109ba2e"
+    },
+    "juniper_vmx_vjunos": {
+      "path": "tests/parsers/fixtures/juniper_vmx_vjunos.jsonl",
+      "count": 210,
+      "sha256": "8e46a5d2ea85983e2e4d2a12e18dad8fae0d3fc08030b96b89e5c91c262d4659"
+    }
+  },
+  "pipeline_health_status": 200,
+  "pipeline_health": {
+    "state": "running",
+    "queue_depth": 0,
+    "in_flight": false,
+    "recovery_complete": true,
+    "coverage_gap": true,
+    "last_error": null,
+    "coverage_state": "unsafe",
+    "raw_committed": 10,
+    "normalized_success": 6,
+    "normalized_partial": 2,
+    "normalized_failed": 2,
+    "db_retries": 0,
+    "shutdown_uncommitted": 0,
+    "device_registry": {
+      "active_devices": 3,
+      "disabled_devices": 0,
+      "active_udp_ips": 3,
+      "last_refreshed_at": "2026-12-23T10:55:10.578561+00:00",
+      "snapshot_age_seconds": 0.2562688999896636,
+      "max_stale_seconds": 30.0,
+      "status": "fresh",
+      "last_refresh_error_at": null,
+      "refresh_errors": 0
+    },
+    "udp_auth": {
+      "allowlist_enabled": true,
+      "rejected_unregistered_ip": 1,
+      "rejected_disabled_device": 0,
+      "recent_rejected_sources": [
+        {
+          "source_ip": "127.0.0.3",
+          "reason": "unregistered_ip",
+          "first_seen_at": "2026-12-23T10:55:10.685451+00:00",
+          "rejected_count": 1,
+          "last_seen_at": "2026-12-23T10:55:10.685451+00:00"
+        }
+      ]
+    }
+  },
+  "sent_cases": [
+    {
+      "case_id": "N42-110-CISCO-01",
+      "group": "valid_concurrent_shared_port",
+      "source_type": "fixture",
+      "vendor": "cisco",
+      "source_ip": "127.0.0.1",
+      "expected_status": "success",
+      "payload_sha256": "a808f85843bed220d1e088e5a797c8d94e4296dfe720c78e209abf2116827eaa"
+    },
+    {
+      "case_id": "N42-110-CISCO-02",
+      "group": "valid_concurrent_shared_port",
+      "source_type": "fixture",
+      "vendor": "cisco",
+      "source_ip": "127.0.0.1",
+      "expected_status": "success",
+      "payload_sha256": "2051c4913147cced40fdd63d515d2044dffbd0f8c0a4bbbaf5fc3892e85e14f1"
+    },
+    {
+      "case_id": "N42-110-JUNIPER-01",
+      "group": "valid_concurrent_jvrr_em1",
+      "source_type": "fixture",
+      "vendor": "juniper",
+      "source_ip": "127.0.0.2",
+      "expected_status": "success",
+      "payload_sha256": "ad668b7cfb8383a39258ed93c8c54ba1a15ef427a5a44648af7bcf3de95be472"
+    },
+    {
+      "case_id": "N42-110-JUNIPER-02",
+      "group": "valid_concurrent_jvrr_em1",
+      "source_type": "fixture",
+      "vendor": "juniper",
+      "source_ip": "127.0.0.2",
+      "expected_status": "success",
+      "payload_sha256": "674819d2097f3cfe8a7569b400d9e89d4bb5080c8affea228be03bc6499a4ece"
+    },
+    {
+      "case_id": "N42-110-JUNIPER-03",
+      "group": "valid_concurrent_shared_port",
+      "source_type": "fixture",
+      "vendor": "juniper",
+      "source_ip": "127.0.0.2",
+      "expected_status": "success",
+      "payload_sha256": "8530e74a269b517f1ffdd3fc0da1d19bb379fa609044f69ebeac993df0f929af"
+    },
+    {
+      "case_id": "N42-110-JUNIPER-04",
+      "group": "valid_concurrent_shared_port",
+      "source_type": "fixture",
+      "vendor": "juniper",
+      "source_ip": "127.0.0.2",
+      "expected_status": "success",
+      "payload_sha256": "4bb628a6ec3cb9d3a5fd51352e564149af516f67c4b09a5c2a80e5ab9a4427f1"
+    },
+    {
+      "case_id": "N42-110-META-01",
+      "group": "missing_metadata",
+      "source_type": "fixture",
+      "vendor": "juniper",
+      "source_ip": "127.0.0.2",
+      "expected_status": "partial",
+      "payload_sha256": "d48eaf8fdc7de68533aca877d95c5ad267c98593652a593db61fdbc5543bef13"
+    },
+    {
+      "case_id": "N42-110-META-02",
+      "group": "missing_metadata",
+      "source_type": "fixture",
+      "vendor": "cisco",
+      "source_ip": "127.0.0.4",
+      "expected_status": "partial",
+      "payload_sha256": "7658232a80c474ba2cf5390f41d1e3e97f8681e45664c4dc1e78cb819eba28ac"
+    },
+    {
+      "case_id": "N42-110-ERR-01",
+      "group": "malformed_log",
+      "source_type": "fixture",
+      "vendor": "cisco",
+      "source_ip": "127.0.0.1",
+      "expected_status": "failed",
+      "payload_sha256": "23d4fa14ad76979ffcba8774072ca537c156338ebf3bcc4582854637efeb96ce"
+    },
+    {
+      "case_id": "N42-110-ERR-02",
+      "group": "malformed_log",
+      "source_type": "fixture",
+      "vendor": "unknown",
+      "source_ip": "127.0.0.1",
+      "expected_status": "failed",
+      "payload_sha256": "dd49e9eeda6e16eb8d3a1b3e14549e088010c34686ccd7d1b52d54906b01b7f1"
+    },
+    {
+      "case_id": "N42-110-UNREG-01",
+      "group": "unregistered_source",
+      "source_type": "fixture",
+      "vendor": "cisco",
+      "source_ip": "127.0.0.3",
+      "expected_status": "rejected_unregistered_ip",
+      "payload_sha256": "4ed1ef05a32e0575855e63eb577d152693cd02839d68bf988a6e00f2ae59c017"
+    }
+  ],
+  "reconciliation": {
+    "counts": {
+      "raw_total": 10,
+      "pending": 0,
+      "success": 6,
+      "partial": 2,
+      "failed": 2,
+      "events_total": 8,
+      "raw_api_verified": 8
+    },
+    "records": [
+      {
+        "raw_id": "baba1bfa-e3b3-4835-838c-e9e56af61105",
+        "raw_sha256": "a808f85843bed220d1e088e5a797c8d94e4296dfe720c78e209abf2116827eaa",
+        "raw_source_ip": "127.0.0.1",
+        "parse_status": "success",
+        "parse_error": null,
+        "event_locator": {
+          "id": "baba1bfa-e3b3-4835-838c-e9e56af61105",
+          "received_at": "2026-12-23T10:55:10.580757+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:00:01.100000+00:00",
+        "time_status": "inferred",
+        "device_id": "dd3deb17-2723-4aeb-b5a2-9de3b0128aaa",
+        "hostname": "xrv",
+        "vendor": "cisco",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "success",
+        "interface_name": "GigabitEthernet0/0/0/0",
+        "interface_state": "DOWN",
+        "interface_layer": "physical",
+        "diagnostics": [],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "11b6896a-6e8b-4aa7-b9b7-79836efcb608",
+        "raw_sha256": "ad668b7cfb8383a39258ed93c8c54ba1a15ef427a5a44648af7bcf3de95be472",
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "success",
+        "parse_error": null,
+        "event_locator": {
+          "id": "11b6896a-6e8b-4aa7-b9b7-79836efcb608",
+          "received_at": "2026-12-23T10:55:10.581073+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:00:02.150000+00:00",
+        "time_status": "parsed",
+        "device_id": "fb0b78ae-c02d-4522-8d82-da7df2e60f01",
+        "hostname": "JVRR",
+        "vendor": "juniper",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "success",
+        "interface_name": "em1",
+        "interface_state": "DOWN",
+        "interface_layer": "physical",
+        "diagnostics": [],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "a59da902-b47c-4fe8-b0f9-be7b7807b707",
+        "raw_sha256": "2051c4913147cced40fdd63d515d2044dffbd0f8c0a4bbbaf5fc3892e85e14f1",
+        "raw_source_ip": "127.0.0.1",
+        "parse_status": "success",
+        "parse_error": null,
+        "event_locator": {
+          "id": "a59da902-b47c-4fe8-b0f9-be7b7807b707",
+          "received_at": "2026-12-23T10:55:10.601704+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:00:05.200000+00:00",
+        "time_status": "inferred",
+        "device_id": "dd3deb17-2723-4aeb-b5a2-9de3b0128aaa",
+        "hostname": "xrv",
+        "vendor": "cisco",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "success",
+        "interface_name": "GigabitEthernet0/0/0/0",
+        "interface_state": "UP",
+        "interface_layer": "physical",
+        "diagnostics": [],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "06f8d2e4-1fb6-4699-a2b7-5dff8d4f0e90",
+        "raw_sha256": "674819d2097f3cfe8a7569b400d9e89d4bb5080c8affea228be03bc6499a4ece",
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "success",
+        "parse_error": null,
+        "event_locator": {
+          "id": "06f8d2e4-1fb6-4699-a2b7-5dff8d4f0e90",
+          "received_at": "2026-12-23T10:55:10.601905+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:00:06.250000+00:00",
+        "time_status": "parsed",
+        "device_id": "fb0b78ae-c02d-4522-8d82-da7df2e60f01",
+        "hostname": "JVRR",
+        "vendor": "juniper",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "success",
+        "interface_name": "em1",
+        "interface_state": "UP",
+        "interface_layer": "physical",
+        "diagnostics": [],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "a876cc4a-bb44-40a0-8822-85774869cc00",
+        "raw_sha256": "8530e74a269b517f1ffdd3fc0da1d19bb379fa609044f69ebeac993df0f929af",
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "success",
+        "parse_error": null,
+        "event_locator": {
+          "id": "a876cc4a-bb44-40a0-8822-85774869cc00",
+          "received_at": "2026-12-23T10:55:10.622660+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:00:03.300000+00:00",
+        "time_status": "parsed",
+        "device_id": "fb0b78ae-c02d-4522-8d82-da7df2e60f01",
+        "hostname": "JVRR",
+        "vendor": "juniper",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "success",
+        "interface_name": "GigabitEthernet0/0/0/0",
+        "interface_state": "DOWN",
+        "interface_layer": "physical",
+        "diagnostics": [],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "9fc1fcc3-0edf-4f0f-a286-5eb90ae3ec93",
+        "raw_sha256": "7658232a80c474ba2cf5390f41d1e3e97f8681e45664c4dc1e78cb819eba28ac",
+        "raw_source_ip": "127.0.0.4",
+        "parse_status": "partial",
+        "parse_error": null,
+        "event_locator": {
+          "id": "9fc1fcc3-0edf-4f0f-a286-5eb90ae3ec93",
+          "received_at": "2026-12-23T10:55:10.622881+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": null,
+        "time_status": "unknown",
+        "device_id": "01e27e6e-74da-4db5-a197-474def51d3ee",
+        "hostname": "xrv-unverified",
+        "vendor": "cisco",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "partial",
+        "interface_name": "GigabitEthernet0/0/0/1",
+        "interface_state": "DOWN",
+        "interface_layer": "physical",
+        "diagnostics": [
+          "UNVERIFIED_DEVICE_CLOCK",
+          "UNKNOWN_EVENT_TIME"
+        ],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "5b4f5448-59c3-4a7f-9fff-9704e093b43b",
+        "raw_sha256": "23d4fa14ad76979ffcba8774072ca537c156338ebf3bcc4582854637efeb96ce",
+        "raw_source_ip": "127.0.0.1",
+        "parse_status": "failed",
+        "parse_error": "invalid_pri",
+        "event_locator": null,
+        "creator_raw_id_matches": null,
+        "event_time": null,
+        "time_status": null,
+        "device_id": null,
+        "hostname": null,
+        "vendor": null,
+        "event_type": null,
+        "correlation_scope": "live",
+        "normalization_status": null,
+        "interface_name": null,
+        "interface_state": null,
+        "interface_layer": null,
+        "diagnostics": null,
+        "raw_api_drilldown_ok": null
+      },
+      {
+        "raw_id": "4e5a1085-f397-46f2-9f1e-42ed44cbd915",
+        "raw_sha256": "4bb628a6ec3cb9d3a5fd51352e564149af516f67c4b09a5c2a80e5ab9a4427f1",
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "success",
+        "parse_error": null,
+        "event_locator": {
+          "id": "4e5a1085-f397-46f2-9f1e-42ed44cbd915",
+          "received_at": "2026-12-23T10:55:10.643771+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:00:07.400000+00:00",
+        "time_status": "parsed",
+        "device_id": "fb0b78ae-c02d-4522-8d82-da7df2e60f01",
+        "hostname": "JVRR",
+        "vendor": "juniper",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "success",
+        "interface_name": "GigabitEthernet0/0/0/0",
+        "interface_state": "UP",
+        "interface_layer": "physical",
+        "diagnostics": [],
+        "raw_api_drilldown_ok": true
+      },
+      {
+        "raw_id": "245a2d66-6260-435e-86c4-9408f37b7013",
+        "raw_sha256": "dd49e9eeda6e16eb8d3a1b3e14549e088010c34686ccd7d1b52d54906b01b7f1",
+        "raw_source_ip": "127.0.0.1",
+        "parse_status": "failed",
+        "parse_error": "invalid_pri",
+        "event_locator": null,
+        "creator_raw_id_matches": null,
+        "event_time": null,
+        "time_status": null,
+        "device_id": null,
+        "hostname": null,
+        "vendor": null,
+        "event_type": null,
+        "correlation_scope": "live",
+        "normalization_status": null,
+        "interface_name": null,
+        "interface_state": null,
+        "interface_layer": null,
+        "diagnostics": null,
+        "raw_api_drilldown_ok": null
+      },
+      {
+        "raw_id": "2224bf08-ca27-4118-881c-56a80818a629",
+        "raw_sha256": "d48eaf8fdc7de68533aca877d95c5ad267c98593652a593db61fdbc5543bef13",
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "partial",
+        "parse_error": "missing_interface_or_state",
+        "event_locator": {
+          "id": "2224bf08-ca27-4118-881c-56a80818a629",
+          "received_at": "2026-12-23T10:55:10.664567+00:00"
+        },
+        "creator_raw_id_matches": true,
+        "event_time": "2026-12-23T07:01:00+00:00",
+        "time_status": "parsed",
+        "device_id": "fb0b78ae-c02d-4522-8d82-da7df2e60f01",
+        "hostname": "JVRR",
+        "vendor": "juniper",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "normalization_status": "partial",
+        "interface_name": null,
+        "interface_state": null,
+        "interface_layer": "physical",
+        "diagnostics": [
+          "MISSING_GROUP_FIELD",
+          "missing_interface_or_state"
+        ],
+        "raw_api_drilldown_ok": true
+      }
+    ]
+  }
+}
