@@ -82,9 +82,13 @@ export const DashboardOverviewPage: React.FC = () => {
 
   useEffect(() => {
     let stopped = false;
+    let pollingTimer: number | null = null;
+    let loadRunning = false;
     const controller = new AbortController();
 
     const loadKpis = async () => {
+      if (stopped || loadRunning) return;
+      loadRunning = true;
       try {
         const alertPages: Array<{ items?: unknown[]; has_more?: boolean; next_cursor?: string | null }> =
           [];
@@ -130,15 +134,19 @@ export const DashboardOverviewPage: React.FC = () => {
         }
       } catch {
         if (!stopped) setMessageRate(null);
+      } finally {
+        loadRunning = false;
+        if (!stopped) {
+          pollingTimer = window.setTimeout(() => void loadKpis(), 5_000);
+        }
       }
     };
 
     void loadKpis();
-    const timer = window.setInterval(() => void loadKpis(), 5_000);
     return () => {
       stopped = true;
       controller.abort();
-      window.clearInterval(timer);
+      if (pollingTimer !== null) window.clearTimeout(pollingTimer);
     };
   }, []);
 
