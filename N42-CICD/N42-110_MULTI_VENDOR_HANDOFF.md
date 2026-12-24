@@ -4,9 +4,9 @@
 | --- | --- |
 | Ticket | [N42-110](https://nhutp2945-1793259952237.atlassian.net/browse/N42-110) — `[BE1] [Tích hợp] - Tích hợp đồng thời nguồn Syslog Cisco IOS XR và Juniper vMX/vJunos` |
 | Người thực hiện | Phạm Hoàng Long (BE1) |
-| Ngày thực hiện | 23/12/2026 |
+| Ngày thực hiện | 24/12/2026 (cập nhật theo review PR #72) |
 | Nhánh làm việc | `feature/N42-110-multi-vendor-source-integration` |
-| Git Commit SHA cơ sở | `e773ffd` (`Merge pull request #70 from NhutIT-flu/feature/N42-65-bgp-peer-down`, đã gồm PR #68 `N42-83`) |
+| Git Commit SHA cơ sở | `ce221e7` (`Merge pull request #69 from NhutIT-flu/feature/N42-55-db-failover-integrity`, đã gồm PR #70 và PR #68 `N42-83`) |
 | Môi trường kiểm chứng | Windows (PowerShell 5.1) · `Python 3.14.7` · `pytest 9.2.0` · Docker · PostgreSQL `16.15` / TimescaleDB `2.31.0` · PNETLab (`xrv` + `JVRR`) |
 | Schema DB đối chiếu | `docker/migrations/20261201_n42_storage_v2_fresh.sql` (`PRIMARY KEY (id, received_at)`, `fk_event_creator_v2`) |
 | Phụ thuộc & truy vết | `N42-83` · `N42-68` · `N42-25` · `FR-01/04/06` · `KB-01` |
@@ -20,8 +20,8 @@
 
 | Tiêu chí nghiệm thu | Trạng thái | Tóm tắt bằng chứng |
 | --- | :---: | --- |
-| Hai nguồn có `source_ip`, `device/scope` và `received_at` đúng; **cùng tên cổng trên hai thiết bị không bị trộn** | **ĐẠT** | **Giai đoạn 1 (Fixture / TimescaleDB thật):** `test_n42_110_multi_vendor_integration.py` (4/4 PASS) + runner `N42-110_SOURCE_MANIFEST_STAGE1.json` chứng minh phát đồng thời `xrv` (`127.0.0.1`) & `JVRR` (`127.0.0.2`), cùng cổng `GigabitEthernet0/0/0/0` tách bạch 100% theo `device_id`, `source_ip`, `vendor`, `correlation_scope='live'`. **Giai đoạn 2 (PNETLab thật trên `e773ffd`):** thu đồng thời từ 2 router thật `n42-11-xrv` (`127.0.0.1`, 8 raw) và `n42-11-jvrr` (`127.0.0.2`, 541 raw) tách biệt hoàn toàn theo `device_id`. |
-| Đối soát từng `raw` và `event` theo locator `(id, received_at)`, `event_time` là thời điểm từ log; mỗi bản tin có trạng thái xử lý rõ | **ĐẠT** | Toàn bộ event `success` và `partial` ở cả 2 giai đoạn đều khớp `raw_id == events.id == creator_raw_id`, `raw_syslogs.received_at == events.received_at`, `event_time` trích từ log (không lấy giờ máy), và truy xuất `GET /api/v1/events/{id}/raws?received_at=...` trả `200 OK`, `is_creator=true` (**8/8** ở Giai đoạn 1 và **5/5** sự kiện link thật của `n42-11-xrv` ở Giai đoạn 2). |
+| Hai nguồn có `source_ip`, `device/scope` và `received_at` đúng; **cùng tên cổng trên hai thiết bị không bị trộn** | **ĐẠT** | **Giai đoạn 1 (Fixture / TimescaleDB thật):** `test_n42_110_multi_vendor_integration.py` (8/8 PASS, gồm 2 ca TimescaleDB thật không skip) + runner `N42-110_SOURCE_MANIFEST_STAGE1.json` đối soát 1-1 từng `sent_cases` chứng minh phát đồng thời `xrv` (`127.0.0.1`) & `JVRR` (`127.0.0.2`), cùng cổng `GigabitEthernet0/0/0/0` tách bạch 100% theo `device_id`, `source_ip`, `vendor`, `correlation_scope='live'`. **Giai đoạn 2 (PNETLab thật):** thu đồng thời từ 2 router thật `n42-11-xrv` (`127.0.0.1`, 19 raw, 10 sự kiện Link UP/DOWN) và `n42-11-jvrr` (`127.0.0.2`, 158 raw), tách biệt 100% theo `device_id` (`device_mapping_mismatches=0`). |
+| Đối soát từng `raw` và `event` theo locator `(id, received_at)`, `event_time` là thời điểm từ log; mỗi bản tin có trạng thái xử lý rõ | **ĐẠT** | Toàn bộ event `success` và `partial` ở cả 2 giai đoạn đều khớp `raw_id == events.id == creator_raw_id`, `raw_syslogs.received_at == events.received_at`, `event_time` trích từ log (không lấy giờ máy), và truy xuất `GET /api/v1/events/{id}/raws?received_at=...` trả `200 OK`, `is_creator=true` (**8/8** ở Giai đoạn 1 và **23/23** — trong đó có **10/10** sự kiện link thật của `n42-11-xrv` — ở Giai đoạn 2). |
 | Chạy mẫu hợp lệ, thiếu metadata, log lỗi và nguồn chưa đăng ký theo hợp đồng; ghi `expected/actual`, `counts`, loại log thật/fixture | **ĐẠT** | Bảng `Expected vs Actual` và `counts` đầy đủ tại Mục 4, phân tách rõ `source_type="real_pnetlab"` (Giai đoạn 2) và `source_type="fixture"` (Giai đoạn 1). |
 | Bàn giao cấu hình lab, script phát và log có thể tái hiện; ca Juniper không có router thật ghi rõ fixture và giới hạn | **ĐẠT** | Đầy đủ cấu hình PNETLab (`xrv` + `JVRR`), script tái hiện `tools/n42_110_multi_vendor_runner.py`, runbook `N42-CICD/N42-110_RUNBOOK.md`, và ghi rõ **giới hạn thực nghiệm của node `JVRR`** tại Mục 3. |
 | Đồng bộ Sprint 5–10: Long bàn giao manifest nguồn, seed, ID và nhóm scope/thiết bị cho Kiệt (`N42-116`, `N42-88`) trước `08/01` | **ĐẠT** | Đóng gói tại Mục 5 + `N42-CICD/N42-110_SOURCE_MANIFEST_STAGE1.json` + `N42-CICD/N42-110_PNETLAB_LIVE_EVIDENCE.json`, phân biệt rõ `raw_id` với locator `events.(id, received_at)`, `correlation_scope`, trạng thái xử lý và SHA-256 corpus 210 mẫu/hãng cho `N42-88`. |
@@ -78,35 +78,34 @@
 ## 4. Kết quả kiểm thử & Đối chiếu `Expected vs Actual`
 
 ### 4.1. Kiểm thử tự động (Pytest + Lint + Security)
-- `pytest tests/test_n42_110_multi_vendor_integration.py tests/test_normalization_runtime.py tests/test_normalization_api.py tests/parsers/test_cisco.py tests/parsers/test_juniper.py -v` trên TimescaleDB 16 thật: **126 passed, 0 failed, 0 skipped** (`N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`).
+- `pytest tests/test_n42_110_multi_vendor_integration.py tests/test_normalization_runtime.py tests/test_normalization_api.py tests/parsers/test_cisco.py tests/parsers/test_juniper.py -v` trên TimescaleDB 16 thật: **130 passed, 0 failed, 0 skipped** (`N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`, đã gồm 4 unit test guardrail mới cho các ca FAIL của runner và xác nhận 2 ca TimescaleDB thật chạy PASS).
 - `flake8`: **0 lỗi** · `black --check`: **0 lỗi** · `tools/check_sensitive.py`: **AN TOÀN (0 rò rỉ)**.
 
 ### 4.2. Giai đoạn 1 — Fixture tái hiện đầy đủ 4 nhóm ca (`source_type="fixture"`, seed `n42-110-seed-20261223`)
-Bằng chứng chi tiết: `N42-CICD/N42-110_SOURCE_MANIFEST_STAGE1.json` (`raw_total=10`, `success=6`, `partial=2`, `failed=2`, `raw_api_verified=8/8`, `rejected_unregistered_ip=1`).
+Bằng chứng chi tiết: `N42-CICD/N42-110_SOURCE_MANIFEST_STAGE1.json` (`verification_passed=true`, đối soát 1-1 từng `sent_cases` trong `case_reconciliation`, `raw_total=10`, `success=6`, `partial=2`, `failed=2`, `raw_api_verified=8/8`, `rejected_unregistered_delta=1`, `unregistered_raw_rows=0`, `unregistered_event_rows=0`).
 
 | Nhóm ca | Số bản tin gửi | Loại log | Expected | Actual (TimescaleDB Storage v2) | Kết quả |
 | --- | ---: | --- | --- | --- | :---: |
-| Hợp lệ đồng thời Cisco + Juniper (`em1` + cùng cổng `GigabitEthernet0/0/0/0`) | 6 | `fixture` | `raw_committed=6`, `normalized_success=6`; cùng tên cổng tách riêng theo `device_id`/`source_ip`/`vendor`; Juniper tách `ifAdminStatus`; drill-down `200 OK` | Khớp 100%: `6/6 success`, `2` Cisco (`b4c6f7ad-...`, `127.0.0.1`) và `2` Juniper (`0d158da3-...`, `127.0.0.2`) cùng `GigabitEthernet0/0/0/0` không trộn; `2` Juniper `em1` có `interface_layer='physical'`; `6/6` API `/raws` `200 OK` | **ĐẠT** |
+| Hợp lệ đồng thời Cisco + Juniper (`em1` + cùng cổng `GigabitEthernet0/0/0/0`) | 6 | `fixture` | `raw_committed=6`, `normalized_success=6`; cùng tên cổng tách riêng theo `device_id`/`source_ip`/`vendor`; Juniper tách `ifAdminStatus`; drill-down `200 OK` | Khớp 100% từng bản tin (`case_reconciliation`): `6/6 success`, `2` Cisco (`0590f988-...`, `127.0.0.1`) và `2` Juniper (`c33d9d60-...`, `127.0.0.2`) cùng `GigabitEthernet0/0/0/0` không trộn; `2` Juniper `em1` có `interface_layer='physical'`; `6/6` API `/raws` `200 OK` | **ĐẠT** |
 | Thiếu metadata (Juniper thiếu `ifName`; Cisco thiết bị `clock_verified=false`) | 2 | `fixture` | `normalized_partial=2`, diagnostics `MISSING_GROUP_FIELD`/`missing_interface_or_state` và `UNKNOWN_EVENT_TIME`/`UNVERIFIED_DEVICE_CLOCK` (`event_time IS NULL`) | Khớp 100%: `2/2 partial`, đủ diagnostics, `2/2` API `/raws` `200 OK` | **ĐẠT** |
 | Log lỗi (`<199>` `invalid_pri`, payload rác) | 2 | `fixture` | `raw_syslogs.parse_status='failed'`, `event_id=NULL`, không chặn gói hợp lệ tiếp theo | Khớp 100%: `2/2 failed`, `event_id=NULL`, `invalid_pri` ghi nhận rõ | **ĐẠT** |
-| Nguồn chưa đăng ký (`127.0.0.3`) | 1 | `fixture` | Bị UDP allowlist chặn, `rejected_unregistered_ip=1`, 0 bản ghi DB | Khớp 100%: `rejected_unregistered_ip=1`, `reason='unregistered_ip'`, 0 dòng `127.0.0.3` trong DB | **ĐẠT** |
+| Nguồn chưa đăng ký (`127.0.0.3`) | 1 | `fixture` | Bị UDP allowlist chặn, `rejected_unregistered_delta=1`, 0 bản ghi DB | Khớp 100%: `rejected_unregistered_delta=1` (`before=0`, `after=1`), `reason='unregistered_ip'`, `unregistered_raw_rows=0`, `unregistered_event_rows=0` | **ĐẠT** |
 
-### 4.3. Giai đoạn 2 — Thực nghiệm PNETLab thật (`source_type="real_pnetlab"`, SHA `e773ffd`)
-Bằng chứng chi tiết: `N42-CICD/N42-110_PNETLAB_LIVE_EVIDENCE.json` · Đối soát trực tiếp từ runner (`--mode pnetlab`, `verification_passed=true`, `exit 0`): `N42-CICD/N42-110_PNETLAB_RECONCILED.json` (`raw_total=549`, `pending=0`, `events_total=109`, `raw_api_verified=109/109`) · Log server: `N42-CICD/evidence/n42-110/n42-110-stage2-server.txt`.
+### 4.3. Giai đoạn 2 — Thực nghiệm PNETLab thật (`source_type="real_pnetlab"`, chạy lại ngày 24/12/2026)
+Bằng chứng chi tiết: Đối soát trực tiếp từ runner mới (`--mode pnetlab`, `verification_passed=true`, `exit 0`) tại `N42-CICD/N42-110_PNETLAB_RECONCILED.json` (`raw_total=177`, `pending=0`, `events_total=23`, `raw_api_verified=23/23`, `device_mapping_mismatches=0`) · Snapshot gốc lượt trước: `N42-CICD/N42-110_PNETLAB_LIVE_EVIDENCE.json` · Log server: `N42-CICD/evidence/n42-110/n42-110-stage2-server.txt`.
 
-- **Tổng hợp `raw_syslogs` theo nguồn thật:**
-  - `127.0.0.1` (`n42-11-xrv`, `device_id=d091ae59-c5b3-4152-9650-4b15ba9a1c7b`, `allowed_ips=["127.0.0.1", "192.168.79.171"]`): **8 raw** (`8 success`, `0 failed`), gồm **5 sự kiện `interface_state_change`** (`GigabitEthernet0/0/0/0` DOWN/UP) và 3 bản tin hệ thống (`AUTHEN_SUCCESS`, `DB_COMMIT`, `CONFIG_I`).
-  - `127.0.0.2` (`n42-11-jvrr`, `device_id=0eecb813-41f2-4eac-be66-a96f36a5a4c2`, `allowed_ips=["127.0.0.2", "192.168.79.172"]`): **541 raw thật** (`101 success`, `440 failed`/`unsupported_format` cho log quản trị `mgd`/`UI_CMDLINE`).
-    - *Làm rõ 101 bản tin `success` của `n42-11-jvrr`:* Đây là các bản tin nền hệ điều hành FreeBSD/Linux (như `/usr/sbin/cron`, mẫu đính kèm trong `real_pnetlab_jvrr_rfc3164_success_samples`) không có tag `%DAEMON-` nên rơi xuống parser dự phòng RFC3164 (`vendor="unknown"`/`"linux"`, `category="unknown"`, `event_type=NULL`, `normalization_status="success"`), **không phải** sự kiện trạng thái cổng `SNMP_TRAP_LINK_DOWN/UP`. Số sự kiện `interface_state_change` thật từ `n42-11-jvrr` là **0** do giới hạn nút vRR không có PFE đã nêu ở Mục 3.
-- **Đối soát 5 sự kiện `interface_state_change` thật của `n42-11-xrv`:**
+- **Tổng hợp tách riêng 3 hạng mục trong `pnetlab_summary`:**
+  1. **Cisco Link UP/DOWN thực tế (`real_pnetlab`):** `n42-11-xrv` (`127.0.0.1`, `device_id=3da3ac22-4eff-42e6-9b80-9f2188e47af8`, `allowed_ips=["127.0.0.1", "192.168.79.180"]`) thu được **19 raw** (`19 success`, `0 failed`), gồm **10 sự kiện `interface_state_change`** (`GigabitEthernet0/0/0/0` DOWN/UP, `correlation_scope="live"`, `interface_layer="physical"`, `10/10` API `/raws` `200 OK`) và 9 bản tin hệ thống.
+  2. **Juniper raw thực tế (`real_pnetlab`):** `n42-11-jvrr` (`127.0.0.2`, `device_id=9f82d3f5-6b94-43ea-8aa3-9e9beba98344`, `allowed_ips=["127.0.0.2", "192.168.79.172"]`) thu được **158 raw thật** (`4 success` nền FreeBSD/RFC3164, `154 failed`/`unsupported_format` cho log quản trị `mgd`/`UI_CMDLINE`, **0** sự kiện `interface_state_change` do giới hạn nút vRR không có PFE đã nêu ở Mục 3).
+  3. **Juniper Link UP/DOWN bằng fixture (`fixture`):** tham chiếu trực tiếp trong `pnetlab_summary.juniper_fixture_link_up_down` tới `N42-CICD/N42-110_SOURCE_MANIFEST_STAGE1.json` (seed `n42-110-seed-20261223`, các case `N42-110-JUNIPER-01..04`, `fixture_verification_passed=true`).
+- **Mẫu đối soát sự kiện `interface_state_change` thật của `n42-11-xrv` (lượt 24/12/2026, đầy đủ 10 sự kiện trong `N42-110_PNETLAB_RECONCILED.json`):**
 
 | `raw_id` = `events.id` = `creator_raw_id` | `received_at` (UTC) | `event_time` (từ log, UTC) | `interface_name` | `interface_state` | `interface_layer` | API `/raws` |
 | --- | --- | --- | --- | :---: | :---: | :---: |
-| `e3d2e955-4213-4caa-ae95-01edaedb2983` | `2026-12-23T11:06:57.616179Z` | `2026-12-23T11:03:51.252Z` | `GigabitEthernet0/0/0/0` | `DOWN` | `physical` | `200 OK` |
-| `e5e62742-b21a-4251-85b3-6833a659244f` | `2026-12-23T11:07:35.350791Z` | `2026-12-23T11:04:29.010Z` | `GigabitEthernet0/0/0/0` | `DOWN` | `physical` | `200 OK` |
-| `43887ae0-94f7-4556-b211-48609d3fa9d3` | `2026-12-23T11:07:35.441135Z` | `2026-12-23T11:04:29.010Z` | `GigabitEthernet0/0/0/0` | `DOWN` | `physical` | `200 OK` |
-| `a2cca120-fa85-4093-af41-68ad6b3bc196` | `2026-12-23T11:07:35.568412Z` | `2026-12-23T11:04:29.050Z` | `GigabitEthernet0/0/0/0` | `UP` | `physical` | `200 OK` |
-| `a645aa2c-ef41-4858-9123-87993e4f5dcc` | `2026-12-23T11:07:35.644005Z` | `2026-12-23T11:04:29.050Z` | `GigabitEthernet0/0/0/0` | `UP` | `physical` | `200 OK` |
+| `8cf4bd90-0ed9-4b9a-9744-26e8a5693517` | `2026-12-24T08:53:33.889928Z` | `2026-12-24T08:47:51.821Z` | `GigabitEthernet0/0/0/0` | `DOWN` | `physical` | `200 OK` |
+| `98110f7f-8615-4a13-95fb-5fa994701f19` | `2026-12-24T08:53:53.769871Z` | `2026-12-24T08:48:11.749Z` | `GigabitEthernet0/0/0/0` | `DOWN` | `physical` | `200 OK` |
+| `cd9d8545-f2df-4782-bcb9-684e7aa6185a` | `2026-12-24T08:53:53.918364Z` | `2026-12-24T08:48:11.789Z` | `GigabitEthernet0/0/0/0` | `UP` | `physical` | `200 OK` |
+| `3f8ffa0f-290c-41e2-8bb1-982940bf6852` | `2026-12-24T08:53:54.014806Z` | `2026-12-24T08:48:11.789Z` | `GigabitEthernet0/0/0/0` | `UP` | `physical` | `200 OK` |
 
 ---
 
@@ -119,14 +118,14 @@ Bằng chứng chi tiết: `N42-CICD/N42-110_PNETLAB_LIVE_EVIDENCE.json` · Đ�
      - `raw_id` = `public.raw_syslogs.raw_id` (định danh bản tin thô; luôn ghi trước khi parse).
      - Event locator = `public.events.(id, received_at)` (khóa chính hỗn hợp hypertable; đối chiếu raw gốc qua `events.creator_raw_id = raw_syslogs.raw_id` và `GET /api/v1/events/{id}/raws?received_at={ISO-8601-UTC}`).
      - Trạng thái xử lý: `raw_syslogs.parse_status` (`success` / `failed` + `parse_error`) và `events.normalization_status` (`success` / `partial` + `source_metadata.diagnostics`).
-   - **Nhóm thiết bị mẫu (Giai đoạn 1 — tái hiện offline):**
-     - `xrv` (`cisco`, `allowed_ips=["127.0.0.1"]`, `interface_layer="physical"`, `device_id=b4c6f7ad-3841-4f8b-bdd8-fd24457c8028`)
-     - `JVRR` (`juniper`, `allowed_ips=["127.0.0.2"]`, `interface_layer="physical"`, `device_id=0d158da3-fd4d-4f9d-aa91-324846881f47`)
-     - `xrv-unverified` (`cisco`, `allowed_ips=["127.0.0.4"]`, `clock_verified=false`, `device_id=fcbd60ef-840c-46c2-8e8e-8eba2d6b2503`)
+   - **Nhóm thiết bị mẫu (Giai đoạn 1 — tái hiện offline, đồng bộ `N42-110_SOURCE_MANIFEST_STAGE1.json`):**
+     - `xrv` (`cisco`, `allowed_ips=["127.0.0.1"]`, `interface_layer="physical"`, `device_id=0590f988-c1a2-4b92-9ce2-e9885dd7ffa6`)
+     - `JVRR` (`juniper`, `allowed_ips=["127.0.0.2"]`, `interface_layer="physical"`, `device_id=c33d9d60-1ca1-4a55-9ef4-a2f47be8fcb2`)
+     - `xrv-unverified` (`cisco`, `allowed_ips=["127.0.0.4"]`, `clock_verified=false`, `device_id=e1c962fa-0406-4976-87f6-36bc85082743`)
      - Nguồn chưa đăng ký: `127.0.0.3` (không nằm trong `public.devices`).
-   - **Nhóm thiết bị PNETLab (Giai đoạn 2 — SHA `e773ffd`):**
-     - `n42-11-xrv` (`cisco`, `allowed_ips=["127.0.0.1", "192.168.79.171"]`, `device_id=d091ae59-c5b3-4152-9650-4b15ba9a1c7b`)
-     - `n42-11-jvrr` (`juniper`, `allowed_ips=["127.0.0.2", "192.168.79.172"]`, `device_id=0eecb813-41f2-4eac-be66-a96f36a5a4c2`)
+   - **Nhóm thiết bị PNETLab (Giai đoạn 2 — đồng bộ `N42-110_PNETLAB_RECONCILED.json`):**
+     - `n42-11-xrv` (`cisco`, `allowed_ips=["127.0.0.1", "192.168.79.180"]`, `device_id=3da3ac22-4eff-42e6-9b80-9f2188e47af8`)
+     - `n42-11-jvrr` (`juniper`, `allowed_ips=["127.0.0.2", "192.168.79.172"]`, `device_id=9f82d3f5-6b94-43ea-8aa3-9e9beba98344`)
 2. **Corpus đóng băng cho `N42-88` (AC-02 — ≥200 mẫu/hãng):**
    - `tests/parsers/fixtures/cisco_ios_xr.jsonl` (`210` mẫu, SHA-256: `6f4efe07c6e236c22e75f79a279b07146f45e656d4b508aa15f2bdd3109ba2e`)
    - `tests/parsers/fixtures/juniper_vmx_vjunos.jsonl` (`210` mẫu, SHA-256: `8e46a5d2ea85983e2e4d2a12e18dad8fae0d3fc08030b96b89e5c91c262d4659`)

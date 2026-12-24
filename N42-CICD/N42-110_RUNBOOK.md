@@ -30,7 +30,7 @@ $env:N42_TEST_DB_DSN = "postgresql://postgres:n42test@127.0.0.1:25433/postgres"
 docker rm -f n42-110-test-db
 ```
 
-Kết quả mong đợi: **126 passed, 0 failed, 0 skipped** (log bằng chứng: `N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`).
+Kết quả mong đợi: **130 passed, 0 failed, 0 skipped** (log bằng chứng: `N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`, xác nhận cả 2 ca TimescaleDB của N42-110 đều chạy và PASS).
 
 ---
 
@@ -76,7 +76,7 @@ $env:N42_REQUIRE_REST_DEVICE_AUTH = "true"
   --output N42-CICD\N42-110_SOURCE_MANIFEST_STAGE1.json
 ```
 
-Kết quả mong đợi: `verification_passed=true`, exit code `0`, `raw_total=10`, `pending=0`, `success=6`, `partial=2`, `failed=2`, `raw_api_verified=8`, `rejected_unregistered_ip=1`.
+Kết quả mong đợi: `verification_passed=true`, exit code `0`, đối soát 1-1 toàn bộ `sent_cases` trong `case_reconciliation`, `raw_total=10`, `pending=0`, `success=6`, `partial=2`, `failed=2`, `raw_api_verified=8`, `rejected_unregistered_delta=1`, `unregistered_raw_rows=0`, `unregistered_event_rows=0`.
 
 ---
 
@@ -98,9 +98,10 @@ Kết quả mong đợi: `verification_passed=true`, exit code `0`, `raw_total=1
      --juniper-host n42-11-jvrr --juniper-ip 127.0.0.2 `
      --timezone UTC `
      --lookback-seconds 300 `
+     --fixture-manifest N42-CICD\N42-110_SOURCE_MANIFEST_STAGE1.json `
      --output N42-CICD\N42-110_PNETLAB_RECONCILED.json
    ```
-   *(Nếu không tìm thấy bản ghi nào trong cửa sổ thời gian hoặc API drill-down lỗi, script trả exit code `1` và liệt kê rõ lý do trong `verification_errors`).*
+   *(Runner đối soát từng nguồn bắt buộc theo IP sau relay và `device_id` kỳ vọng; nếu thiếu một nguồn, ánh xạ sai thiết bị, hoặc API drill-down lỗi, script trả exit code `1` và liệt kê rõ lý do trong `verification_errors`).*
 6. Kiểm tra rò rỉ dữ liệu nhạy cảm trước khi bàn giao:
    ```powershell
    .\.venv\Scripts\python.exe tools\check_sensitive.py N42-CICD

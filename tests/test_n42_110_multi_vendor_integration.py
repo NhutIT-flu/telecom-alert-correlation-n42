@@ -426,9 +426,146 @@ def test_db_missing_metadata_malformed_and_unregistered_source(isolated_db, monk
         assert {e["vendor"] for e in success_events} == {"cisco", "juniper"}
 
 
+def _make_fixture_sent_and_records():
+    """Helper producing a valid 1-to-1 fixture sent_cases + reconciled payload for unit tests."""
+    cisco_id = "11111111-1111-4111-8111-111111111101"
+    juniper_id = "22222222-2222-4222-8222-222222222202"
+    sent_cases = [
+        {
+            "case_id": "C-OK-1",
+            "source_type": "fixture",
+            "source_ip": CISCO_IP,
+            "expected_status": "success",
+            "expected_device_id": cisco_id,
+            "expected_scope": "live",
+            "payload_sha256": "sha-c1",
+        },
+        {
+            "case_id": "J-OK-1",
+            "source_type": "fixture",
+            "source_ip": JUNIPER_IP,
+            "expected_status": "success",
+            "expected_device_id": juniper_id,
+            "expected_scope": "live",
+            "payload_sha256": "sha-j1",
+        },
+        {
+            "case_id": "J-PARTIAL-1",
+            "source_type": "fixture",
+            "source_ip": JUNIPER_IP,
+            "expected_status": "partial",
+            "expected_device_id": juniper_id,
+            "expected_scope": "live",
+            "payload_sha256": "sha-jp1",
+        },
+        {
+            "case_id": "C-FAIL-1",
+            "source_type": "fixture",
+            "source_ip": CISCO_IP,
+            "expected_status": "failed",
+            "expected_device_id": cisco_id,
+            "expected_scope": "live",
+            "payload_sha256": "sha-cf1",
+        },
+        {
+            "case_id": "UNREG-1",
+            "source_type": "fixture",
+            "source_ip": UNREGISTERED_IP,
+            "expected_status": "rejected_unregistered_ip",
+            "expected_device_id": None,
+            "expected_scope": None,
+            "payload_sha256": "sha-unreg",
+        },
+    ]
+    records = [
+        {
+            "source_type": "fixture",
+            "raw_id": "r-c1",
+            "raw_sha256": "sha-c1",
+            "raw_source_ip": CISCO_IP,
+            "parse_status": "success",
+            "normalization_status": "success",
+            "event_locator": {"id": "r-c1", "received_at": "2026-12-23T10:00:00+00:00"},
+            "creator_raw_id_matches": True,
+            "device_id": cisco_id,
+            "correlation_scope": "live",
+            "raw_api_drilldown_ok": True,
+        },
+        {
+            "source_type": "fixture",
+            "raw_id": "r-j1",
+            "raw_sha256": "sha-j1",
+            "raw_source_ip": JUNIPER_IP,
+            "parse_status": "success",
+            "normalization_status": "success",
+            "event_locator": {"id": "r-j1", "received_at": "2026-12-23T10:00:01+00:00"},
+            "creator_raw_id_matches": True,
+            "device_id": juniper_id,
+            "correlation_scope": "live",
+            "raw_api_drilldown_ok": True,
+        },
+        {
+            "source_type": "fixture",
+            "raw_id": "r-jp1",
+            "raw_sha256": "sha-jp1",
+            "raw_source_ip": JUNIPER_IP,
+            "parse_status": "success",
+            "normalization_status": "partial",
+            "event_locator": {"id": "r-jp1", "received_at": "2026-12-23T10:00:02+00:00"},
+            "creator_raw_id_matches": True,
+            "device_id": juniper_id,
+            "correlation_scope": "live",
+            "raw_api_drilldown_ok": True,
+        },
+        {
+            "source_type": "fixture",
+            "raw_id": "r-cf1",
+            "raw_sha256": "sha-cf1",
+            "raw_source_ip": CISCO_IP,
+            "parse_status": "failed",
+            "normalization_status": None,
+            "event_locator": None,
+            "creator_raw_id_matches": None,
+            "device_id": None,
+            "correlation_scope": "live",
+            "raw_api_drilldown_ok": None,
+        },
+    ]
+    reconciled = {
+        "counts": {
+            "raw_total": 4,
+            "pending": 0,
+            "success": 2,
+            "partial": 1,
+            "failed": 1,
+            "events_total": 3,
+            "raw_api_verified": 3,
+            "unregistered_raw_rows": 0,
+            "unregistered_event_rows": 0,
+        },
+        "records": records,
+    }
+    return sent_cases, reconciled
+
+
 def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
     """Guardrail unit tests for tools/n42_110_multi_vendor_runner.py exit-code checks."""
     from tools.n42_110_multi_vendor_runner import _device_diff_patch, verify_reconciliation
+
+    pnetlab_devices = {
+        "cisco_primary": {
+            "device_id": "dev-cisco",
+            "hostname": "n42-11-xrv",
+            "vendor": "cisco",
+            "allowed_ips": ["127.0.0.1", "192.168.79.171"],
+        },
+        "juniper_primary": {
+            "device_id": "dev-juniper",
+            "hostname": "n42-11-jvrr",
+            "vendor": "juniper",
+            "allowed_ips": ["127.0.0.2", "192.168.79.172"],
+        },
+    }
 
     # 1. pnetlab with 0 rows must fail (no silent green)
     empty = {
@@ -443,42 +580,46 @@ def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
         },
         "records": [],
     }
-    errs = verify_reconciliation("pnetlab", 200, {"state": "running"}, empty)
+    errs = verify_reconciliation("pnetlab", 200, {"state": "running"}, empty, devices=pnetlab_devices)
     assert any("0 raw_syslogs" in e for e in errs)
+    assert any("missing required source 'cisco_primary'" in e for e in errs)
+    assert any("missing required source 'juniper_primary'" in e for e in errs)
 
-    # 2. fixture with raw drill-down API disabled (0/8 verified), 503 health, or pending rows must fail
+    # 2. fixture with raw drill-down API disabled (0/3 verified), 503 health, or pending rows must fail
+    sent_cases, ok_reconciled = _make_fixture_sent_and_records()
     broken_fixture = {
         "counts": {
-            "raw_total": 10,
+            **ok_reconciled["counts"],
             "pending": 1,
-            "success": 6,
-            "partial": 2,
-            "failed": 2,
-            "events_total": 8,
             "raw_api_verified": 0,
         },
-        "records": [],
+        "records": ok_reconciled["records"],
     }
-    errs2 = verify_reconciliation("fixture", 503, {"udp_auth": {"rejected_unregistered_ip": 0}}, broken_fixture)
+    errs2 = verify_reconciliation(
+        "fixture",
+        503,
+        {"udp_auth": {"rejected_unregistered_ip": 0}},
+        broken_fixture,
+        sent_cases=sent_cases,
+        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+    )
     assert any("HTTP 503" in e for e in errs2)
     assert any("still pending" in e for e in errs2)
-    assert any("0/8 events" in e for e in errs2)
-    assert any("rejected_unregistered_ip" in e for e in errs2)
+    assert any("0/3 events" in e for e in errs2)
+    assert any("rejected_unregistered_ip delta>=1" in e for e in errs2)
 
     # 3. Healthy fixture reconciliation passes cleanly
-    ok_fixture = {
-        "counts": {
-            "raw_total": 10,
-            "pending": 0,
-            "success": 6,
-            "partial": 2,
-            "failed": 2,
-            "events_total": 8,
-            "raw_api_verified": 8,
-        },
-        "records": [{"raw_id": "r1", "creator_raw_id_matches": True}],
-    }
-    assert verify_reconciliation("fixture", 200, {"udp_auth": {"rejected_unregistered_ip": 1}}, ok_fixture) == []
+    assert (
+        verify_reconciliation(
+            "fixture",
+            200,
+            {"udp_auth": {"rejected_unregistered_ip": 1}},
+            ok_reconciled,
+            sent_cases=sent_cases,
+            health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+        )
+        == []
+    )
 
     # 4. 409 Conflict drift detection unions allowed_ips (never drops existing PNETLab IPs)
     existing = {
@@ -506,3 +647,179 @@ def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
         "allowed_ips": ["127.0.0.1", "192.168.79.171", "127.0.0.5"],
         "timezone_name": "+07:00",
     }
+
+
+def test_runner_fixture_fails_on_missing_message_even_when_totals_match():
+    """Lead review #1: missing a sent_case must FAIL even if another message keeps totals unchanged."""
+    from tools.n42_110_multi_vendor_runner import verify_reconciliation
+
+    sent_cases, reconciled = _make_fixture_sent_and_records()
+    # Replace J-OK-1 with a duplicate of C-OK-1 -> raw_total=4, success=2 still match, but J-OK-1 is missing!
+    tampered_records = [
+        reconciled["records"][0],
+        {**reconciled["records"][0], "raw_id": "r-c1-dup"},
+        reconciled["records"][2],
+        reconciled["records"][3],
+    ]
+    tampered = {"counts": dict(reconciled["counts"]), "records": tampered_records}
+    errs = verify_reconciliation(
+        "fixture",
+        200,
+        {"udp_auth": {"rejected_unregistered_ip": 1}},
+        tampered,
+        sent_cases=sent_cases,
+        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+    )
+    assert any("J-OK-1" in e and "missing DB record" in e for e in errs)
+    assert any("unexpected extra DB record" in e for e in errs)
+
+
+def test_runner_fixture_fails_on_stale_rejected_counter_or_unregistered_db_leak():
+    """Lead review #1: stale rejected counter from prior run (delta=0) or DB leak must FAIL."""
+    from tools.n42_110_multi_vendor_runner import verify_reconciliation
+
+    sent_cases, reconciled = _make_fixture_sent_and_records()
+    # Counter was already 2 before the run and remained 2 after -> delta = 0 -> FAIL
+    errs_stale = verify_reconciliation(
+        "fixture",
+        200,
+        {"udp_auth": {"rejected_unregistered_ip": 2}},
+        reconciled,
+        sent_cases=sent_cases,
+        health_before={"udp_auth": {"rejected_unregistered_ip": 2}},
+    )
+    assert any("rejected_unregistered_ip delta>=1, got 0" in e for e in errs_stale)
+
+    # Unregistered IP created a row in DB -> FAIL even if counter increased
+    leaked = {
+        "counts": {**reconciled["counts"], "unregistered_raw_rows": 1},
+        "records": reconciled["records"],
+    }
+    errs_leak = verify_reconciliation(
+        "fixture",
+        200,
+        {"udp_auth": {"rejected_unregistered_ip": 3}},
+        leaked,
+        sent_cases=sent_cases,
+        health_before={"udp_auth": {"rejected_unregistered_ip": 2}},
+    )
+    assert any("unregistered source created DB rows" in e for e in errs_leak)
+
+
+def test_runner_fixture_fails_on_wrong_device_id_or_scope():
+    """Lead review #1: event with mismatched device_id or correlation_scope must FAIL."""
+    from tools.n42_110_multi_vendor_runner import verify_reconciliation
+
+    sent_cases, reconciled = _make_fixture_sent_and_records()
+    bad_records = [dict(r) for r in reconciled["records"]]
+    bad_records[0]["device_id"] = "99999999-9999-4999-8999-999999999999"
+    bad_records[1]["correlation_scope"] = "replay"
+    bad = {"counts": dict(reconciled["counts"]), "records": bad_records}
+    errs = verify_reconciliation(
+        "fixture",
+        200,
+        {"udp_auth": {"rejected_unregistered_ip": 1}},
+        bad,
+        sent_cases=sent_cases,
+        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+    )
+    assert any("C-OK-1" in e and "expected device_id" in e for e in errs)
+    assert any("J-OK-1" in e and "expected correlation_scope" in e for e in errs)
+
+
+def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
+    """Lead review #2: pnetlab mode must FAIL when a required source is missing or device_id is mis-mapped."""
+    from tools.n42_110_multi_vendor_runner import build_pnetlab_summary, verify_reconciliation
+
+    devices = {
+        "cisco_primary": {
+            "device_id": "dev-cisco",
+            "hostname": "n42-11-xrv",
+            "vendor": "cisco",
+            "allowed_ips": ["127.0.0.1", "192.168.79.171"],
+        },
+        "juniper_primary": {
+            "device_id": "dev-juniper",
+            "hostname": "n42-11-jvrr",
+            "vendor": "juniper",
+            "allowed_ips": ["127.0.0.2", "192.168.79.172"],
+        },
+    }
+    cisco_only = {
+        "counts": {
+            "raw_total": 1,
+            "pending": 0,
+            "success": 1,
+            "partial": 0,
+            "failed": 0,
+            "events_total": 1,
+            "raw_api_verified": 1,
+        },
+        "records": [
+            {
+                "source_type": "real_pnetlab",
+                "raw_id": "r-xrv-1",
+                "raw_source_ip": "127.0.0.1",
+                "parse_status": "success",
+                "normalization_status": "success",
+                "event_locator": {"id": "r-xrv-1", "received_at": "2026-12-23T11:06:57+00:00"},
+                "creator_raw_id_matches": True,
+                "device_id": "dev-cisco",
+                "hostname": "n42-11-xrv",
+                "vendor": "cisco",
+                "event_type": "interface_state_change",
+                "correlation_scope": "live",
+                "interface_name": "GigabitEthernet0/0/0/0",
+                "interface_state": "DOWN",
+                "interface_layer": "physical",
+                "raw_api_drilldown_ok": True,
+            }
+        ],
+    }
+    # 1. Cisco only -> missing Juniper -> MUST FAIL
+    errs_missing = verify_reconciliation("pnetlab", 200, {"state": "running"}, cisco_only, devices=devices)
+    assert any("missing required source 'juniper_primary'" in e for e in errs_missing)
+
+    # 2. Both sources present, but Cisco IP mapped to Juniper device_id -> MUST FAIL
+    mismapped = {
+        "counts": {
+            "raw_total": 2,
+            "pending": 0,
+            "success": 1,
+            "partial": 0,
+            "failed": 1,
+            "events_total": 1,
+            "raw_api_verified": 1,
+        },
+        "records": [
+            {**cisco_only["records"][0], "device_id": "dev-juniper"},
+            {
+                "source_type": "real_pnetlab",
+                "raw_id": "r-jvrr-1",
+                "raw_source_ip": "127.0.0.2",
+                "parse_status": "failed",
+                "normalization_status": None,
+                "event_locator": None,
+                "creator_raw_id_matches": None,
+                "device_id": None,
+                "event_type": None,
+                "correlation_scope": "live",
+                "raw_api_drilldown_ok": None,
+            },
+        ],
+    }
+    errs_map = verify_reconciliation("pnetlab", 200, {"state": "running"}, mismapped, devices=devices)
+    assert any("device mapping mismatch" in e and "dev-juniper" in e for e in errs_map)
+
+    # 3. Both sources present and correctly mapped -> PASS + summary splits Cisco real / Juniper real / Juniper fixture
+    valid_both = {
+        "counts": dict(mismapped["counts"]),
+        "records": [cisco_only["records"][0], mismapped["records"][1]],
+    }
+    assert verify_reconciliation("pnetlab", 200, {"state": "running"}, valid_both, devices=devices) == []
+    summary = build_pnetlab_summary(devices, valid_both["records"])
+    assert summary["cisco_real_link_up_down"]["count"] == 1
+    assert summary["cisco_real_link_up_down"]["source_type"] == "real_pnetlab"
+    assert summary["juniper_real_raw"]["raw_total"] == 1
+    assert summary["juniper_real_raw"]["interface_state_change_events"] == 0
+    assert summary["juniper_fixture_link_up_down"]["source_type"] == "fixture"

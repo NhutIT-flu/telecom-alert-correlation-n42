@@ -342,8 +342,13 @@ def reconcile_storage_v2(
     *,
     target_ips: list[str],
     target_device_ids: list[str],
+    unregistered_ips: list[str] | None = None,
+    source_type: str = "fixture",
 ) -> dict:
     """Query Storage v2 raw_syslogs + events scoped to target devices and verify locator drill-down API."""
+    unreg_ips = list(dict.fromkeys(unregistered_ips or []))
+    unregistered_raw_rows = 0
+    unregistered_event_rows = 0
     conn = psycopg2.connect(dsn)
     try:
         with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -387,6 +392,27 @@ def reconcile_storage_v2(
                 (since_utc, target_device_ids, target_ips),
             )
             rows = cur.fetchall()
+            if unreg_ips:
+                cur.execute(
+                    """
+                    SELECT count(*) AS cnt
+                    FROM public.raw_syslogs
+                    WHERE received_at >= %s
+                      AND source_metadata->>'source_ip' = ANY(%s)
+                    """,
+                    (since_utc, unreg_ips),
+                )
+                unregistered_raw_rows = int(cur.fetchone()["cnt"])
+                cur.execute(
+                    """
+                    SELECT count(*) AS cnt
+                    FROM public.events
+                    WHERE received_at >= %s
+                      AND source_ip = ANY(%s)
+                    """,
+                    (since_utc, unreg_ips),
+                )
+                unregistered_event_rows = int(cur.fetchone()["cnt"])
     finally:
         conn.close()
 
@@ -399,6 +425,8 @@ def reconcile_storage_v2(
         "failed": 0,
         "events_total": 0,
         "raw_api_verified": 0,
+        "unregistered_raw_rows": unregistered_raw_rows,
+        "unregistered_event_rows": unregistered_event_rows,
     }
     for row in rows:
         if row["parse_status"] == "pending":
@@ -421,6 +449,7 @@ def reconcile_storage_v2(
                 counts["raw_api_verified"] += 1
         records.append(
             {
+                "source_type": source_type,
                 "raw_id": row["raw_id"],
                 "raw_sha256": hashlib.sha256(row["raw_payload"].encode("utf-8")).hexdigest(),
                 "raw_source_ip": row["raw_source_ip"],
@@ -448,10 +477,251 @@ def reconcile_storage_v2(
     return {"counts": counts, "records": records}
 
 
-def verify_reconciliation(mode: str, health_status: int, health: dict, reconciled: dict) -> list[str]:
+def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tuple[list[dict], list[str]]:
+    """Match each sent_case 1-to-1 against reconciled DB records by SHA, source IP, status, device, scope, locator."""
+    errors: list[str] = []
+    case_results: list[dict] = []
+    consumed_indices: set[int] = set()
+
+    for case in sent_cases:
+        case_id = case.get("case_id", "<unknown>")
+        expected_status = case.get("expected_status")
+        expected_sha = case.get("payload_sha256")
+        expected_ip = case.get("source_ip")
+        expected_device_id = case.get("expected_device_id")
+        expected_scope = case.get("expected_scope", "live")
+
+        if expected_status == "rejected_unregistered_ip":
+            leaked = [rec for rec in records if rec.get("raw_source_ip") == expected_ip]
+            if leaked:
+                errors.append(
+                    f"fixture case {case_id}: unregistered source {expected_ip} leaked {len(leaked)} row(s) into DB"
+                )
+            case_results.append(
+                {
+                    "case_id": case_id,
+                    "source_type": case.get("source_type", "fixture"),
+                    "source_ip": expected_ip,
+                    "expected_status": expected_status,
+                    "actual_status": "leaked_to_db" if leaked else "rejected_unregistered_ip",
+                    "matched": len(leaked) == 0,
+                    "raw_id": None,
+                    "event_locator": None,
+                    "device_id": None,
+                    "correlation_scope": None,
+                }
+            )
+            continue
+
+        match_idx: int | None = None
+        for idx, rec in enumerate(records):
+            if idx in consumed_indices:
+                continue
+            if rec.get("raw_sha256") == expected_sha and rec.get("raw_source_ip") == expected_ip:
+                match_idx = idx
+                break
+
+        if match_idx is None:
+            errors.append(f"fixture case {case_id}: missing DB record for sha={expected_sha} source_ip={expected_ip}")
+            case_results.append(
+                {
+                    "case_id": case_id,
+                    "source_type": case.get("source_type", "fixture"),
+                    "source_ip": expected_ip,
+                    "expected_status": expected_status,
+                    "actual_status": "missing",
+                    "matched": False,
+                    "raw_id": None,
+                    "event_locator": None,
+                    "device_id": None,
+                    "correlation_scope": None,
+                }
+            )
+            continue
+
+        consumed_indices.add(match_idx)
+        rec = records[match_idx]
+        case_errors: list[str] = []
+
+        if expected_status == "failed":
+            actual_status = rec.get("parse_status")
+            if actual_status != "failed":
+                case_errors.append(f"expected parse_status='failed', got {actual_status!r}")
+            if rec.get("event_locator") is not None:
+                case_errors.append(f"expected no event_locator for failed case, got {rec.get('event_locator')}")
+        else:
+            actual_status = rec.get("normalization_status") or rec.get("parse_status")
+            if actual_status != expected_status:
+                case_errors.append(f"expected status={expected_status!r}, got {actual_status!r}")
+            loc = rec.get("event_locator")
+            if not (isinstance(loc, dict) and loc.get("id") and loc.get("received_at")):
+                case_errors.append(f"missing or invalid event_locator ({loc!r})")
+            if rec.get("creator_raw_id_matches") is not True:
+                case_errors.append("creator_raw_id does not match raw_id")
+            if rec.get("raw_api_drilldown_ok") is not True:
+                case_errors.append("raw drill-down API verification failed")
+            if expected_device_id is not None and rec.get("device_id") != expected_device_id:
+                case_errors.append(f"expected device_id={expected_device_id!r}, got {rec.get('device_id')!r}")
+            if expected_scope is not None and rec.get("correlation_scope") != expected_scope:
+                case_errors.append(
+                    f"expected correlation_scope={expected_scope!r}, got {rec.get('correlation_scope')!r}"
+                )
+
+        if case_errors:
+            errors.append(f"fixture case {case_id} (raw_id={rec.get('raw_id')}): " + "; ".join(case_errors))
+
+        case_results.append(
+            {
+                "case_id": case_id,
+                "source_type": case.get("source_type", "fixture"),
+                "source_ip": expected_ip,
+                "expected_status": expected_status,
+                "actual_status": actual_status,
+                "matched": len(case_errors) == 0,
+                "raw_id": rec.get("raw_id"),
+                "event_locator": rec.get("event_locator"),
+                "device_id": rec.get("device_id"),
+                "correlation_scope": rec.get("correlation_scope"),
+            }
+        )
+
+    extra_records = [rec for idx, rec in enumerate(records) if idx not in consumed_indices]
+    if extra_records:
+        extra_ids = [rec.get("raw_id") for rec in extra_records]
+        errors.append(
+            f"fixture mode found {len(extra_records)} unexpected extra DB record(s) not in sent_cases: {extra_ids}"
+        )
+
+    return case_results, errors
+
+
+def build_pnetlab_summary(
+    devices: dict[str, dict],
+    records: list[dict],
+    *,
+    seed: str = DEFAULT_SEED,
+    fixture_manifest_path: str | None = None,
+) -> dict:
+    """Build explicit separation of Cisco real UP/DOWN, Juniper real raw, and Juniper fixture UP/DOWN."""
+    ip_to_key: dict[str, str] = {}
+    by_source: dict[str, dict] = {}
+    for key, dev in devices.items():
+        allowed_ips = list(dev.get("allowed_ips") or [])
+        for ip in allowed_ips:
+            ip_to_key[ip] = key
+        by_source[key] = {
+            "source_type": "real_pnetlab",
+            "device_id": dev.get("device_id"),
+            "hostname": dev.get("hostname"),
+            "vendor": dev.get("vendor"),
+            "expected_ips": allowed_ips,
+            "observed_ips": [],
+            "raw_total": 0,
+            "success": 0,
+            "partial": 0,
+            "failed": 0,
+            "events_total": 0,
+            "interface_state_change_events": 0,
+            "device_mapping_mismatches": 0,
+        }
+
+    cisco_real_link_events: list[dict] = []
+    for rec in records:
+        src_ip = rec.get("raw_source_ip")
+        src_key = ip_to_key.get(src_ip)
+        if src_key is None:
+            continue
+        entry = by_source[src_key]
+        if src_ip and src_ip not in entry["observed_ips"]:
+            entry["observed_ips"].append(src_ip)
+        entry["raw_total"] += 1
+        status = rec.get("normalization_status") or rec.get("parse_status")
+        if status in ("success", "partial", "failed"):
+            entry[status] += 1
+        if rec.get("event_locator"):
+            entry["events_total"] += 1
+        if rec.get("device_id") and rec.get("device_id") != entry["device_id"]:
+            entry["device_mapping_mismatches"] += 1
+        if rec.get("event_type") == "interface_state_change":
+            entry["interface_state_change_events"] += 1
+            if entry["vendor"] == "cisco":
+                cisco_real_link_events.append(
+                    {
+                        "source_type": "real_pnetlab",
+                        "raw_id": rec.get("raw_id"),
+                        "event_locator": rec.get("event_locator"),
+                        "device_id": rec.get("device_id"),
+                        "hostname": rec.get("hostname"),
+                        "source_ip": src_ip,
+                        "correlation_scope": rec.get("correlation_scope"),
+                        "event_time": rec.get("event_time"),
+                        "interface_name": rec.get("interface_name"),
+                        "interface_state": rec.get("interface_state"),
+                        "interface_layer": rec.get("interface_layer"),
+                        "raw_api_drilldown_ok": rec.get("raw_api_drilldown_ok"),
+                    }
+                )
+
+    juniper_entry = by_source.get("juniper_primary", {})
+    juniper_fixture_ref: dict = {
+        "source_type": "fixture",
+        "seed": seed,
+        "manifest_path": fixture_manifest_path or "N42-CICD/N42-110_SOURCE_MANIFEST_STAGE1.json",
+        "covered_case_ids": [
+            "N42-110-JUNIPER-01",
+            "N42-110-JUNIPER-02",
+            "N42-110-JUNIPER-03",
+            "N42-110-JUNIPER-04",
+        ],
+        "note": (
+            "Juniper Link UP/DOWN (em1 and shared GigabitEthernet0/0/0/0) is verified via fixture mode "
+            "because PNETLab JVRR (Junos vRR) lacks a PFE and emits 0 real SNMP_TRAP_LINK_UP/DOWN events."
+        ),
+    }
+    if fixture_manifest_path and Path(fixture_manifest_path).exists():
+        try:
+            loaded = json.loads(Path(fixture_manifest_path).read_text(encoding="utf-8"))
+            juniper_fixture_ref["fixture_verification_passed"] = loaded.get("verification_passed")
+            juniper_fixture_ref["fixture_executed_at_utc"] = loaded.get("executed_at_utc")
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    return {
+        "by_source": by_source,
+        "cisco_real_link_up_down": {
+            "source_type": "real_pnetlab",
+            "count": len(cisco_real_link_events),
+            "events": cisco_real_link_events,
+        },
+        "juniper_real_raw": {
+            "source_type": "real_pnetlab",
+            "device_id": juniper_entry.get("device_id"),
+            "hostname": juniper_entry.get("hostname"),
+            "observed_ips": juniper_entry.get("observed_ips", []),
+            "raw_total": juniper_entry.get("raw_total", 0),
+            "success": juniper_entry.get("success", 0),
+            "partial": juniper_entry.get("partial", 0),
+            "failed": juniper_entry.get("failed", 0),
+            "interface_state_change_events": juniper_entry.get("interface_state_change_events", 0),
+        },
+        "juniper_fixture_link_up_down": juniper_fixture_ref,
+    }
+
+
+def verify_reconciliation(
+    mode: str,
+    health_status: int,
+    health: dict,
+    reconciled: dict,
+    *,
+    sent_cases: list[dict] | None = None,
+    health_before: dict | None = None,
+    devices: dict[str, dict] | None = None,
+) -> list[str]:
     """Return a list of verification error messages; empty list means PASS."""
     errors: list[str] = []
     counts = reconciled["counts"]
+    records = reconciled.get("records") or []
     if health_status != 200:
         errors.append(f"pipeline health returned HTTP {health_status} (expected 200)")
     if counts["pending"] > 0:
@@ -461,27 +731,75 @@ def verify_reconciliation(mode: str, health_status: int, health: dict, reconcile
             f"raw drill-down API verified {counts['raw_api_verified']}/{counts['events_total']} events "
             "(ensure N42_ENABLE_RAW_READ_API=true)"
         )
-    bad_creators = [r["raw_id"] for r in reconciled["records"] if r["creator_raw_id_matches"] is False]
+    bad_creators = [r["raw_id"] for r in records if r.get("creator_raw_id_matches") is False]
     if bad_creators:
         errors.append(f"creator_raw_id mismatch on {len(bad_creators)} events")
 
     if mode == "fixture":
-        if counts["raw_total"] < 10:
-            errors.append(f"fixture mode expected raw_total>=10, got {counts['raw_total']}")
-        if counts["success"] < 6:
-            errors.append(f"fixture mode expected success>=6, got {counts['success']}")
-        if counts["partial"] < 2:
-            errors.append(f"fixture mode expected partial>=2, got {counts['partial']}")
-        if counts["failed"] < 2:
-            errors.append(f"fixture mode expected failed>=2, got {counts['failed']}")
-        rejected = (health.get("udp_auth") or {}).get("rejected_unregistered_ip", 0)
-        if rejected < 1:
-            errors.append(f"fixture mode expected rejected_unregistered_ip>=1, got {rejected}")
+        if not sent_cases:
+            errors.append("fixture mode requires sent_cases for per-message reconciliation")
+        else:
+            _, case_errors = _reconcile_fixture_cases(sent_cases, records)
+            errors.extend(case_errors)
+
+        expected_rejected = sum(1 for c in (sent_cases or []) if c.get("expected_status") == "rejected_unregistered_ip")
+        if health_before is None:
+            errors.append(
+                "fixture mode requires pre-run pipeline_health snapshot to verify rejected_unregistered_ip delta"
+            )
+        else:
+            rejected_before = (health_before.get("udp_auth") or {}).get("rejected_unregistered_ip", 0)
+            rejected_after = (health.get("udp_auth") or {}).get("rejected_unregistered_ip", 0)
+            rejected_delta = rejected_after - rejected_before
+            if rejected_delta < expected_rejected:
+                errors.append(
+                    f"fixture mode expected rejected_unregistered_ip delta>={expected_rejected}, "
+                    f"got {rejected_delta} (before={rejected_before}, after={rejected_after})"
+                )
+
+        unreg_raws = counts.get("unregistered_raw_rows", 0)
+        unreg_events = counts.get("unregistered_event_rows", 0)
+        if unreg_raws > 0 or unreg_events > 0:
+            errors.append(
+                f"unregistered source created DB rows (raw_syslogs={unreg_raws}, events={unreg_events}; expected 0)"
+            )
     elif mode == "pnetlab":
         if counts["raw_total"] == 0:
             errors.append(
                 "pnetlab mode found 0 raw_syslogs rows in query window (check --since-utc / --lookback-seconds)"
             )
+        if not devices:
+            errors.append("pnetlab mode requires expected devices map for per-source reconciliation")
+        else:
+            ip_to_source: dict[str, tuple[str, dict]] = {}
+            source_counts: dict[str, int] = {key: 0 for key in devices}
+            for key, dev in devices.items():
+                for ip in dev.get("allowed_ips") or []:
+                    ip_to_source[ip] = (key, dev)
+
+            for rec in records:
+                src_ip = rec.get("raw_source_ip")
+                if src_ip not in ip_to_source:
+                    errors.append(f"pnetlab record raw_id={rec.get('raw_id')} has unexpected source_ip={src_ip!r}")
+                    continue
+                src_key, expected_dev = ip_to_source[src_ip]
+                source_counts[src_key] += 1
+                expected_device_id = expected_dev.get("device_id")
+                actual_device_id = rec.get("device_id")
+                if actual_device_id is not None and actual_device_id != expected_device_id:
+                    errors.append(
+                        f"pnetlab device mapping mismatch on raw_id={rec.get('raw_id')}: "
+                        f"source_ip={src_ip} mapped to device_id={actual_device_id!r}, "
+                        f"expected {expected_device_id!r} ({src_key})"
+                    )
+
+            for key, dev in devices.items():
+                if source_counts.get(key, 0) == 0:
+                    errors.append(
+                        f"pnetlab mode missing required source '{key}' "
+                        f"(hostname={dev.get('hostname')}, expected_ips={dev.get('allowed_ips')}, "
+                        f"expected_device_id={dev.get('device_id')})"
+                    )
     return errors
 
 
@@ -517,6 +835,11 @@ def main() -> int:
     )
     parser.add_argument("--auth-origin", default=None, help="Origin header required for PR #66 local auth")
     parser.add_argument("--seed", default=DEFAULT_SEED)
+    parser.add_argument(
+        "--fixture-manifest",
+        default=None,
+        help="Optional fixture manifest path referenced in pnetlab summary for Juniper UP/DOWN fixture evidence",
+    )
     parser.add_argument("--output", required=True, help="Path to write JSON manifest & reconciliation report")
     args = parser.parse_args()
 
@@ -571,6 +894,9 @@ def main() -> int:
 
     sent_cases = []
     min_finalized = 0
+    health_before_status: int | None = None
+    health_before: dict | None = None
+    unregistered_ips: list[str] = []
     if args.mode == "fixture":
         unverified_host = f"{args.cisco_host}-unverified"
         devices["cisco_unverified"] = _ensure_device(
@@ -592,6 +918,8 @@ def main() -> int:
             "cisco_unverified": args.unverified_ip,
             "unregistered": args.unregistered_ip,
         }
+        unregistered_ips = [args.unregistered_ip]
+        health_before_status, health_before = client.request("GET", "/api/pipeline/health")
         cases = build_fixture_cases(args.cisco_host, args.juniper_host, unverified_host)
         cisco_cases = [c for c in cases if c["source_key"] in ("cisco_primary", "cisco_unverified", "unregistered")]
         juniper_cases = [c for c in cases if c["source_key"] == "juniper_primary"]
@@ -614,8 +942,11 @@ def main() -> int:
                 "group": c["group"],
                 "source_type": c["source_type"],
                 "vendor": c["vendor"],
+                "source_key": c["source_key"],
                 "source_ip": ip_map[c["source_key"]],
                 "expected_status": c["expected_status"],
+                "expected_device_id": devices[c["source_key"]]["device_id"] if c["source_key"] in devices else None,
+                "expected_scope": "live" if c["expected_status"] != "rejected_unregistered_ip" else None,
                 "payload_sha256": hashlib.sha256(c["payload"].encode("utf-8")).hexdigest(),
             }
             for c in cases
@@ -638,8 +969,36 @@ def main() -> int:
         query_since,
         target_ips=target_ips,
         target_device_ids=target_device_ids,
+        unregistered_ips=unregistered_ips,
+        source_type="real_pnetlab" if args.mode == "pnetlab" else "fixture",
     )
-    verification_errors = verify_reconciliation(args.mode, health_status, health, reconciled)
+    verification_errors = verify_reconciliation(
+        args.mode,
+        health_status,
+        health,
+        reconciled,
+        sent_cases=sent_cases if args.mode == "fixture" else None,
+        health_before=health_before,
+        devices=devices,
+    )
+    case_reconciliation = (
+        _reconcile_fixture_cases(sent_cases, reconciled["records"])[0] if args.mode == "fixture" else []
+    )
+    pnetlab_summary = (
+        build_pnetlab_summary(
+            devices,
+            reconciled["records"],
+            seed=args.seed,
+            fixture_manifest_path=args.fixture_manifest,
+        )
+        if args.mode == "pnetlab"
+        else None
+    )
+    rejected_before = (
+        (health_before.get("udp_auth") or {}).get("rejected_unregistered_ip", 0) if health_before else None
+    )
+    rejected_after = (health.get("udp_auth") or {}).get("rejected_unregistered_ip", 0)
+    rejected_delta = (rejected_after - rejected_before) if rejected_before is not None else None
 
     cisco_corpus = FIXTURE_CORPUS_DIR / "cisco_ios_xr.jsonl"
     juniper_corpus = FIXTURE_CORPUS_DIR / "juniper_vmx_vjunos.jsonl"
@@ -678,9 +1037,14 @@ def main() -> int:
                 "sha256": _sha256_file(juniper_corpus) if juniper_corpus.exists() else None,
             },
         },
+        "pipeline_health_before_status": health_before_status,
+        "pipeline_health_before": health_before,
         "pipeline_health_status": health_status,
         "pipeline_health": health,
+        "rejected_unregistered_delta": rejected_delta,
         "sent_cases": sent_cases,
+        "case_reconciliation": case_reconciliation,
+        "pnetlab_summary": pnetlab_summary,
         "reconciliation": reconciled,
     }
     out_path = Path(args.output)
