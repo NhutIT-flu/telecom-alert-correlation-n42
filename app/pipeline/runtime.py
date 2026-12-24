@@ -13,7 +13,7 @@ import psycopg2
 from app.pipeline.coverage import NormalizationCoverage
 from app.pipeline.source_context import SourceInventory
 from app.pipeline.storage_mapping import map_normalized_event
-from app.pipeline.contracts import IngressEnvelope, ingress_raw
+from app.pipeline.contracts import IngressEnvelope, ingress_raw, ingress_route
 from app.receiver.consumer import normalize_raw_event
 from app.workers.coverage_publisher import CoverageClockRegression
 
@@ -26,16 +26,26 @@ class ReceiptQueue(asyncio.Queue):
     def __init__(self, maxsize):
         super().__init__(maxsize=maxsize)
         self.pending = deque()
+        self.pending_by_channel = {"udp": 0, "api": 0, "file": 0}
+        self.pending_by_route = {"udp": 0, "rest": 0, "file_import": 0, "file_tailer": 0}
 
     def put_nowait(self, item):
         if not isinstance(item, IngressEnvelope):
             item = IngressEnvelope(item)
         super().put_nowait(item)
         self.pending.append(item)
+        channel = ingress_raw(item).channel
+        self.pending_by_channel[channel] = self.pending_by_channel.get(channel, 0) + 1
+        route = ingress_route(item)
+        self.pending_by_route[route] = self.pending_by_route.get(route, 0) + 1
 
     def task_done(self):
         super().task_done()
-        self.pending.popleft()
+        done = self.pending.popleft()
+        channel = ingress_raw(done).channel
+        self.pending_by_channel[channel] = max(0, self.pending_by_channel.get(channel, 0) - 1)
+        route = ingress_route(done)
+        self.pending_by_route[route] = max(0, self.pending_by_route.get(route, 0) - 1)
 
     def earliest_received_at(self):
         return min((ingress_raw(item).received_at for item in self.pending), default=None)
@@ -92,7 +102,12 @@ class NormalizationRuntime:
         snapshot = {
             "state": self.state,
             "queue_depth": self.queue.qsize(),
+            "queue_maxsize": self.queue.maxsize,
+            "pending_uncommitted": len(self.queue.pending),
+            "pending_by_channel": dict(self.queue.pending_by_channel),
+            "pending_by_route": dict(self.queue.pending_by_route),
             "in_flight": self.current is not None,
+            "producers_alive": not self.stopping and bool(self.producer_health()),
             "recovery_complete": self._recovered,
             "coverage_gap": self.coverage.gap,
             "last_error": self.last_error,

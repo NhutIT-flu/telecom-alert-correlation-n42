@@ -7,6 +7,17 @@ MAX_MESSAGE_BYTES = 65535
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 
+def _record_body_limit_rejection(path: str) -> None:
+    from app.api.ingest import ingest_metrics
+
+    if path == "/api/v1/events/ingest":
+        ingest_metrics.ingest_requests_total += 1
+        ingest_metrics.ingest_rejected_payload_too_large_total += 1
+    elif path == "/api/v1/events/import-file":
+        ingest_metrics.import_requests_total += 1
+        ingest_metrics.import_requests_rejected_total += 1
+
+
 class IngestBodyLimit:
     def __init__(self, app):
         self.app = app
@@ -21,6 +32,7 @@ class IngestBodyLimit:
         except ValueError:
             return await JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)(scope, receive, send)
         if length > limit:
+            _record_body_limit_rejection(scope["path"])
             return await JSONResponse({"detail": "Ingest request too large"}, status_code=413)(scope, receive, send)
         count = 0
 
@@ -29,6 +41,7 @@ class IngestBodyLimit:
             message = await receive()
             count += len(message.get("body", b""))
             if count > limit:
+                _record_body_limit_rejection(scope["path"])
                 raise HTTPException(status_code=413, detail="Ingest request too large")
             return message
 

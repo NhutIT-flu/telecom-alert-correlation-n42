@@ -7,6 +7,7 @@ from typing import Annotated, Any, Callable, Coroutine, Dict
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from app.api.rate_limiter import (
@@ -27,12 +28,19 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class IngestMetrics:
-    """Bộ đếm đối soát cho cổng tiếp nhận HTTP (Module M1 - BE1 - N42-14/N42-40)."""
+    """Bộ đếm đối soát cho cổng tiếp nhận HTTP (Module M1 - BE1 - N42-14/N42-40/N42-111)."""
 
     ingest_requests_total: int = 0
     ingest_accepted_total: int = 0
     ingest_queue_full_total: int = 0
+    ingest_rejected_payload_too_large_total: int = 0
+    ingest_rejected_unavailable_total: int = 0
+    ingest_rejected_rate_limited_total: int = 0
+    ingest_rejected_auth_total: int = 0
+    ingest_rejected_validation_total: int = 0
     import_requests_total: int = 0
+    import_requests_rejected_total: int = 0
+    import_rejected_rate_limited_total: int = 0
     import_lines_total: int = 0
     import_lines_accepted_total: int = 0
     import_lines_failed_total: int = 0
@@ -43,7 +51,14 @@ class IngestMetrics:
             "ingest_requests_total": self.ingest_requests_total,
             "ingest_accepted_total": self.ingest_accepted_total,
             "ingest_queue_full_total": self.ingest_queue_full_total,
+            "ingest_rejected_payload_too_large_total": self.ingest_rejected_payload_too_large_total,
+            "ingest_rejected_unavailable_total": self.ingest_rejected_unavailable_total,
+            "ingest_rejected_rate_limited_total": self.ingest_rejected_rate_limited_total,
+            "ingest_rejected_auth_total": self.ingest_rejected_auth_total,
+            "ingest_rejected_validation_total": self.ingest_rejected_validation_total,
             "import_requests_total": self.import_requests_total,
+            "import_requests_rejected_total": self.import_requests_rejected_total,
+            "import_rejected_rate_limited_total": self.import_rejected_rate_limited_total,
             "import_lines_total": self.import_lines_total,
             "import_lines_accepted_total": self.import_lines_accepted_total,
             "import_lines_failed_total": self.import_lines_failed_total,
@@ -54,7 +69,14 @@ class IngestMetrics:
         self.ingest_requests_total = 0
         self.ingest_accepted_total = 0
         self.ingest_queue_full_total = 0
+        self.ingest_rejected_payload_too_large_total = 0
+        self.ingest_rejected_unavailable_total = 0
+        self.ingest_rejected_rate_limited_total = 0
+        self.ingest_rejected_auth_total = 0
+        self.ingest_rejected_validation_total = 0
         self.import_requests_total = 0
+        self.import_requests_rejected_total = 0
+        self.import_rejected_rate_limited_total = 0
         self.import_lines_total = 0
         self.import_lines_accepted_total = 0
         self.import_lines_failed_total = 0
@@ -74,22 +96,43 @@ class RateLimitedIngestRoute(APIRoute):
         async def custom_route_handler(request: Request) -> Response:
             limiter = resolve_request_rate_limiter(request, default_ingest_rate_limiter)
             decision = limiter.check_request(request)
-            if not decision.enforced:
-                return await original_route_handler(request)
+            if decision.enforced:
+                record_rate_limit_decision(request, decision)
+                if not decision.allowed:
+                    if request.url.path.endswith("/ingest"):
+                        ingest_metrics.ingest_requests_total += 1
+                        ingest_metrics.ingest_rejected_rate_limited_total += 1
+                    elif request.url.path.endswith("/import-file"):
+                        ingest_metrics.import_requests_total += 1
+                        ingest_metrics.import_requests_rejected_total += 1
+                        ingest_metrics.import_rejected_rate_limited_total += 1
+                    logger.warning(
+                        "Rate limit exceeded on %s for %s (limit=%d, window=%.2fs)",
+                        request.url.path,
+                        decision.key,
+                        decision.limit,
+                        limiter.config.window_seconds,
+                    )
+                    return build_rate_limit_exceeded_response(decision)
 
-            record_rate_limit_decision(request, decision)
-            if not decision.allowed:
-                logger.warning(
-                    "Rate limit exceeded on %s for %s (limit=%d, window=%.2fs)",
-                    request.url.path,
-                    decision.key,
-                    decision.limit,
-                    limiter.config.window_seconds,
-                )
-                return build_rate_limit_exceeded_response(decision)
+            try:
+                response = await original_route_handler(request)
+            except RequestValidationError:
+                if request.url.path.endswith("/ingest"):
+                    ingest_metrics.ingest_requests_total += 1
+                    ingest_metrics.ingest_rejected_validation_total += 1
+                elif request.url.path.endswith("/import-file"):
+                    ingest_metrics.import_requests_total += 1
+                    ingest_metrics.import_requests_rejected_total += 1
+                raise
+            except HTTPException as exc:
+                if request.url.path.endswith("/import-file") and exc.status_code in (401, 403):
+                    ingest_metrics.import_requests_total += 1
+                    ingest_metrics.import_requests_rejected_total += 1
+                raise
 
-            response = await original_route_handler(request)
-            attach_rate_limit_headers(response, decision)
+            if decision.enforced:
+                attach_rate_limit_headers(response, decision)
             return response
 
         return custom_route_handler
@@ -155,13 +198,27 @@ async def ingest_event(
     event_id được giữ làm raw receipt ID và event ID nếu parse tạo được event.
     """
     client_ip = request.client.host if request.client else "127.0.0.1"
-    device = authenticate_device(request)
+    try:
+        device = authenticate_device(request)
+    except HTTPException as exc:
+        ingest_metrics.ingest_requests_total += 1
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            ingest_metrics.ingest_rejected_unavailable_total += 1
+        else:
+            ingest_metrics.ingest_rejected_auth_total += 1
+        raise
     now_utc = datetime.now(timezone.utc)
     event_id = uuid4()
+    ingest_metrics.ingest_requests_total += 1
     encoded = payload.raw_message.encode("utf-8")
     if len(encoded) > MAX_MESSAGE_BYTES:
+        ingest_metrics.ingest_rejected_payload_too_large_total += 1
         raise HTTPException(status_code=413, detail="Raw message exceeds 65535 bytes")
-    queue = get_ingest_queue(request)
+    try:
+        queue = get_ingest_queue(request)
+    except HTTPException:
+        ingest_metrics.ingest_rejected_unavailable_total += 1
+        raise
 
     raw_event = RawEvent(
         payload=encoded,
@@ -170,11 +227,14 @@ async def ingest_event(
         channel="api",
     )
 
-    ingest_metrics.ingest_requests_total += 1
     try:
         runtime = getattr(request.app.state, "normalization_runtime", None)
         item = IngressEnvelope(
-            raw_event, device.device_id if device else None, "device_token" if device else None, event_id
+            raw_event,
+            device.device_id if device else None,
+            "device_token" if device else None,
+            event_id,
+            route="rest",
         )
         queue.put_nowait(item if runtime is not None or device else raw_event)
     except asyncio.QueueFull:
@@ -217,6 +277,8 @@ async def import_log_file(
 
     # TC-SEC-006: Kiểm tra chống tấn công Path Traversal
     if ".." in filename or "/" in filename or "\\" in filename:
+        ingest_metrics.import_requests_total += 1
+        ingest_metrics.import_requests_rejected_total += 1
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Tên tệp không hợp lệ: phát hiện dấu hiệu Path Traversal",
@@ -225,8 +287,13 @@ async def import_log_file(
     ingest_metrics.import_requests_total += 1
     content = await file.read(MAX_FILE_BYTES + 1)
     if len(content) > MAX_FILE_BYTES:
+        ingest_metrics.import_requests_rejected_total += 1
         raise HTTPException(status_code=413, detail="Log file exceeds 10 MiB")
-    queue = get_ingest_queue(request)
+    try:
+        queue = get_ingest_queue(request)
+    except HTTPException:
+        ingest_metrics.import_requests_rejected_total += 1
+        raise
 
     # Bước 3.4 (TC-ING-013): File kích thước 0 byte
     if not content:
@@ -262,8 +329,16 @@ async def import_log_file(
                 channel="file",
             )
 
+            runtime = getattr(request.app.state, "normalization_runtime", None)
             try:
-                queue.put_nowait(raw_event)
+                queue_item = IngressEnvelope(raw_event, route="file_import") if runtime is not None else raw_event
+                queue.put_nowait(queue_item)
+                if runtime is None:
+                    tracked_ids = getattr(request.app.state, "file_import_pending_ids", None)
+                    if tracked_ids is None:
+                        tracked_ids = set()
+                        request.app.state.file_import_pending_ids = tracked_ids
+                    tracked_ids.add(id(raw_event))
                 success += 1
             except asyncio.QueueFull:
                 logger.warning("Ingest queue full during batch file import at line %d", line_idx)
