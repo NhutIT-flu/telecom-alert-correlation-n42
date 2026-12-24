@@ -504,7 +504,12 @@ def test_n42_112_events_alerts_evidence_consistency_and_tie_pagination(
         api.get(f"/api/v1/events/{seed['ev_replay']}", params={"event_timestamp": "2026-12-24T10:05:00Z"}).status_code
         == 404
     )
-    assert api.get("/api/v1/events", params={"from": "2026-12-24T09:00:00Z", "to": "2026-12-24T11:00:00Z", "cursor": "bad"}).status_code == 422
+    assert (
+        api.get(
+            "/api/v1/events", params={"from": "2026-12-24T09:00:00Z", "to": "2026-12-24T11:00:00Z", "cursor": "bad"}
+        ).status_code
+        == 422
+    )
 
     # 2. Alerts list with limit=1 across tie `last_seen` + empty alert + scope isolation
     al_items: list[dict] = []
@@ -629,4 +634,3 @@ def test_n42_112_raw_payload_only_exposed_via_authorized_raws_endpoint(
         ).status_code
         == 404
     )
-
