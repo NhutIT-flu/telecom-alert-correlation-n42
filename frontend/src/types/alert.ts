@@ -114,7 +114,37 @@ export interface EventListResponse {
 
 /** Trạng thái sức khỏe Backend (GET /api/health) */
 export interface ApiHealthResponse {
-  status: 'UP' | 'DOWN' | 'MOCK' | string;
+  status: 'UP' | 'DOWN' | string;
   service: string;
   version: string;
+}
+
+/**
+ * Một biên nhận raw syslog gắn với sự kiện đã chuẩn hóa
+ * Khớp với GET /api/v1/events/{event_id}/raws (app/api/event_raws.py)
+ */
+export interface EventRawView {
+  raw_id: string;
+  received_at: string;
+  ingest_source: string;
+  parse_status: string;
+  parse_error?: string | null;
+  is_creator: boolean;
+  source_ip?: string | null;
+  auth_method?: string | null;
+  payload_encoding: 'utf-8' | 'base64';
+  raw_payload: string;
+  payload_text: string;
+  payload_truncated: boolean;
+  original_payload_size?: number | null;
+}
+
+/** Phản hồi danh sách raw syslog phân trang theo con trỏ (received_at, raw_id) */
+export interface EventRawListResponse {
+  event_id: string;
+  event_received_at: string;
+  total: number;
+  items: EventRawView[];
+  has_more: boolean;
+  next_cursor?: string | null;
 }
