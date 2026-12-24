@@ -18,9 +18,32 @@
 
 ---
 
-## 2. Khởi động môi trường từ DB sạch (từ thư mục gốc repo)
+## 2. Chuẩn bị và khởi động môi trường diễn tập (từ thư mục gốc repo)
 
-Có thể dùng `main` tại `9db0aa2` với `docker-compose.yml` và profile `full`: chuẩn bị `.env.example`, chạy `docker compose --profile full up -d --build`, rồi kiểm tra `curl.exe http://localhost:8080/api/health`. Compose có thể dùng volume cũ; kiểm tra DB `n42` trước khi coi là DB sạch hoặc đối chiếu dữ liệu QA.
+Phần này có hai trường hợp riêng: **khôi phục DB đã có bằng chứng** hoặc **dựng DB cô lập mới**. Không dùng tên mục “DB sạch” để suy ra DB đang dùng không có volume cũ; compose có thể gắn volume hiện có và không tự xóa dữ liệu.
+
+Có thể tham chiếu `main` tại `9db0aa2` với `docker-compose.yml` và profile `full`, nhưng chỉ chọn nhánh/profile này sau khi xác nhận BE owner và SHA/image thực chạy. Chuẩn bị `.env.example`, kiểm tra volume/DB đang dùng trước khi coi đây là dữ liệu mới.
+
+### Tạo DB pipeline cô lập mới (không xóa volume cũ)
+
+1. Chọn project name mới, ví dụ `n42-pipeline-new-20261224`, để Docker tạo volume project riêng.
+2. Thiết lập các biến bắt buộc trong shell hoặc env file riêng; không commit password.
+3. Chỉ dựng DB trước và xác minh volume/container thuộc project mới:
+
+   ```powershell
+   $project = "n42-pipeline-new-20261224"
+   docker compose -p $project -f docker-compose.pipeline.yml ps
+   docker compose -p $project -f docker-compose.pipeline.yml up -d db
+   docker compose -p $project -f docker-compose.pipeline.yml ps db
+   docker volume ls --format '{{.Name}}'
+   docker compose -p $project -f docker-compose.pipeline.yml exec -T db psql -U n42_lab -d n42_pipeline -c "select current_database(), count(*) from pg_tables where schemaname='public';"
+   ```
+
+4. Khi entrypoint khởi tạo volume lần đầu, migration trong `docker-compose.pipeline.yml` được mount vào `/docker-entrypoint-initdb.d` và có thể tự áp dụng. Nếu volume đã tồn tại, entrypoint PostgreSQL không chạy lại bootstrap; xác minh migration đã áp dụng bằng log và truy vấn/schema, không chỉ dựa trên mount.
+5. Chỉ dùng tên project/volume mới sau khi xác minh không trùng project/volume đang dùng. Không chạy `docker compose down -v`, `docker volume rm` hoặc lệnh tương đương trừ khi có xác nhận rõ ràng ngoài phạm vi guide.
+6. Sau khi DB mới sẵn sàng, khởi động app/rule-worker khi DSN, source inventory và port đã xác nhận; ghi project, volume, container và migration thực tế.
+
+Quy trình trên tạo environment cô lập ở mức compose/project; nó chưa phải chứng minh dữ liệu Cisco chuẩn hay restore backup. Bản dump chỉ có giá trị restore khi được thử trên database riêng theo runbook owner.
 
 Các bước bên dưới dùng phương án `docker-compose.pipeline.yml` tại cổng `18080`. Nếu chọn profile `full` của BE2, đổi cổng `18080` thành `8080` trong lệnh kiểm tra và `VITE_DEV_PROXY_TARGET`.
 
@@ -35,29 +58,59 @@ BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fre
    > `20261201_n42_storage_v2_fresh.sql`, `20261210_n42_38_activation_guard.sql`, `20261210_n42_38_seed_rules.sql`, `20261210_n42_65_evidence_roles.sql`, `20261213_n42_67_events_query_index.sql`, `20261215_n42_004_event_stream.sql`, `20261215_n42_alert_stream.sql`, `20261215_n42_user_auth.sql`.
    >
    > Kiểm tra dịch vụ sẵn sàng:
-   > `GET http://127.0.0.1:18080/api/health` và `GET http://127.0.0.1:18080/api/pipeline/health` trả về `UP` / `running`.
+   > `GET http://127.0.0.1:18080/api/health` kỳ vọng `UP`. `GET http://127.0.0.1:18080/api/pipeline/health` không ghi là một kết luận cố định: route có exception loopback và kết quả thực tế phụ thuộc source IP/session/proxy; ghi riêng request/response từ host và từ container.
 
 2. **Nạp bộ mẫu Cisco UP/DOWN chuẩn (N42-74 / N42-35 / N42-73):**
    * Bộ manifest `N42-74-v1` mô tả mẫu đầu vào; replay qua UDP/API có thể tái tạo nội dung và trường chuẩn hóa nhưng **không bảo đảm tạo lại UUID hoặc hostname/source IP cố định**.
    * Để đối chiếu đúng UUID/locator đã bàn giao, ưu tiên API Lab/DB đã có bộ `N42-35` hoặc bản sao lưu DB được owner QA/BE cấp phép. Khôi phục chỉ vào DB lab cô lập; không ghi đè DB đang dùng.
    * Với DB mới hoặc DB chưa có bản sao lưu, có thể replay fixture để diễn tập theo nội dung Cisco. Cần ghi nhận UUID thực tế thay vì tự động coi UUID lịch sử là của lượt chạy mới.
    * Không coi `127.0.0.1` trong guide cũ là hostname chắc chắn của UDP replay. IP quan sát được phụ thuộc route/Docker bridge/proxy và phải lấy từ API thực tế.
+   * Trước replay/restore, tạo backup lab cô lập theo [hướng dẫn pipeline backup](../../docs/BE_STARTUP_OPERATIONS.md#53-backup-và-thay-đổi-schema); guide hiện không có bước restore đã xác minh cho project này. Không dùng `tools/backup_lab.py` cho pipeline cô lập khi chưa đổi/adapt container, database và volume.
+   * Manifest nguồn Jira/Confluence N42-74 không được xác nhận trong repo hiện tại là một gói manifest/verify file hoàn chỉnh; docs repo chỉ tham chiếu `N42-74-v1` và bộ fixture [cisco_ios_xr.jsonl](../../tests/parsers/fixtures/cisco_ios_xr.jsonl). Cần owner cung cấp manifest, SHA-256 và kết luận đối chiếu mới.
+   * Backup pipeline cô lập: thay `<project>` và `<database>` bằng project/database thực tế, xác minh container `db` thuộc project đó; ví dụ cho project `n42-pipeline-verify` và DB `n42_pipeline`:
+     ```powershell
+     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+     $dump = "n42_pipeline_$stamp.dump"
+     New-Item -ItemType Directory -Force -Path .\data\backups | Out-Null
+     docker compose -p n42-pipeline-verify -f docker-compose.pipeline.yml exec -T db pg_dump -U n42_lab -d n42_pipeline -Fc -f "/tmp/$dump"
+     if ($LASTEXITCODE -ne 0) { throw 'pg_dump failed' }
+     docker compose -p n42-pipeline-verify -f docker-compose.pipeline.yml cp "db:/tmp/$dump" ".\data\backups\$dump"
+     if ($LASTEXITCODE -ne 0) { throw 'copy backup failed' }
+     Get-Item ".\data\backups\$dump" | Select-Object FullName,Length
+     ```
+     Đây là backup/copy, không chứng minh restore. Thử restore trên database riêng theo runbook owner và không ghi dump chứa dữ liệu nhạy cảm vào git.
    * Dùng script có sẵn để gửi XR-001/XR-002 tới UDP listener của Compose:
      ```powershell
      cd <repo-root>
      python tools/n42_78_replay_n42_74.py --udp-host 127.0.0.1 --udp-port 15514 --api-base http://127.0.0.1:18080
      ```
+     Khi API Lab yêu cầu đăng nhập, dùng biến môi trường cho password và truyền username; password không ghi trong command history/guide:
+     ```powershell
+     cd <repo-root>
+     $securePassword = Read-Host "Password" -AsSecureString
+     $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+     try {
+       $env:N42_LAB_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+     } finally {
+       [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+     }
+     python tools/n42_78_replay_n42_74.py `
+       --udp-host 127.0.0.1 --udp-port 15514 `
+       --api-base http://127.0.0.1:18080 `
+       --username <username>
+     ```
+     Script đăng nhập `/api/auth/login` với Origin cấu hình (mặc định `http://127.0.0.1:18081`) và giữ cookie trong phiên replay để poll API có auth.
      Mặc định script đọc `tests/parsers/fixtures/cisco_ios_xr.jsonl`, gửi đúng hai case `XR-001`/`XR-002`, rồi poll API và đối chiếu `interface/state`. Kiểm tra chỉ fixture mà không gửi dữ liệu:
      ```powershell
      python tools/n42_78_replay_n42_74.py --check-fixture
      ```
-     Script không ghi đè DB, không đặt UUID cố định và không cần credential; nếu pipeline chưa khởi động hoặc không nhận UDP, script sẽ báo không xác nhận đủ hai case.
+     Script không ghi đè DB, không đặt UUID cố định. Khi API Lab local auth bắt buộc, truyền `--username` và password qua biến môi trường; nếu không truyền username, script chỉ chạy anonymous và có thể bị API 401. Nếu pipeline chưa khởi động hoặc không nhận UDP, script sẽ báo không xác nhận đủ hai case.
    * Tham chiếu cách xử lý mẫu đầu vào và bằng chứng bàn giao tại [`N42-35_DESIGN.md`](../../docs/N42-35_DESIGN.md), mục 10 của [`N42-35_VALIDATION.md`](../../docs/N42-35_VALIDATION.md).
    * **Xác nhận API trả về đúng 2 ID bàn giao trước khi mở UI:**
      ```powershell
      curl.exe "http://127.0.0.1:18080/api/v1/events?from=2026-11-13T02:06:45Z&to=2026-11-13T02:06:46Z&hostname=127.0.0.1&vendor=cisco&limit=5"
      ```
-     Chỉ chạy phép đối chiếu hostname/UUID này khi API Lab đang trỏ tới DB/bản sao lưu có các locator đã bàn giao. Kỳ vọng HTTP `200`, mảng `items` gồm đúng 2 ID:
+     Chỉ chạy phép đối chiếu hostname/UUID này khi API Lab đang trỏ tới DB/bản sao lưu có các locator đã bàn giao. Kỳ vọng HTTP `200`; chỉ kết luận “giống bộ chuẩn” sau khi owner cung cấp manifest/locator và JSON runtime được đối chiếu. Không mặc nhiên coi hai UUID dưới đây là chuẩn lượt runtime nếu manifest/DB chưa xác nhận:
      * **UP (`XR-002`):** `e34a8c01-030e-4574-a977-efe984eae166`
      * **DOWN (`XR-001`):** `8a52dc80-99f1-49d4-b218-bcf055bfe49b`
      Nếu replay mới tạo UUID/hostname khác, ghi đây là **chưa đạt đối chiếu bộ mẫu chuẩn**; không thay UUID trong guide để che sự khác biệt.
@@ -76,7 +129,7 @@ BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fre
 
    Trước khi chạy, dùng `git rev-parse HEAD` tại checkout FE và BE tương ứng. Nếu chạy backend bằng container, ghi thêm image/bản dựng thực tế. Không coi SHA của checkout là SHA của container khi chưa đối chiếu. Ghi kết quả tại mục 4.
 
-### Điểm cần xác nhận khi dựng từ DB sạch
+### Điểm cần xác nhận khi dựng DB cô lập mới
 
 * **QA (Kiệt):** xác nhận cách nạp bộ mẫu chuẩn và cấp DB cô lập đủ dữ liệu phân trang. Tham chiếu [N42-74](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277) và [N42-35, mục 10](../../docs/N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live). Nếu chưa xác minh được UUID/hostname, ghi bước đối chiếu bộ mẫu là còn chờ.
 * **BE2 (Thành):** SHA tham chiếu `main` `9db0aa2`, migration và Compose cổng `8080` đã cung cấp. Ghi SHA/image thực chạy và cách kết nối DB QA theo từng lượt; [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi) mô tả môi trường QA cổng `8000`.
@@ -138,7 +191,7 @@ BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fre
 | :--- | :--- |
 | FE SHA repo hiện tại (chưa xác nhận là SHA bản đang chạy) | `35b4bba336582043fe951bb9729ba27bb61513bd` |
 | Nhánh repo hiện tại | `feature/N42-78-fe-demo-rehearsal` |
-| FE đang chạy | Đã xác minh tiến trình Vite trên cổng 5173 (`node ...vite.js`) và static server Python trên cổng 18081 (`python.exe server.py`); SHA/build provenance của tiến trình đang chạy chưa xác minh |
+| FE đang chạy | Đã xác minh tiến trình Vite trên cổng 5173 (`node ...vite.js`) và static server Python trên cổng 18081 (`python.exe server.py`); SHA/build provenance của tiến trình đang chạy chưa xác minh. Không ghi là khớp HEAD `35b4bba...` cho tới khi có evidence build/process |
 | FE SHA ghi trong guide trước đây | `ffdd0f8657a05d1fa1c3915047a09fa2c0a8479e` (không khớp HEAD repo hiện tại) |
 | BE SHA thực chạy | Chưa xác minh; container không chứa `.git` |
 | BE container image ID thực tế | `sha256:71cdd3a72da85d7541f5001dcf7ccde98a57add442e20bcae7f0b940dddcb752` |
@@ -156,14 +209,60 @@ BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fre
 
 > Các SHA/image ID trên là snapshot máy kiểm tra ngày 2026-12-24, không thay thế build provenance. FE process/container build SHA, BE source SHA và migration log thực tế vẫn cần owner xác nhận.
 
+### Cách xác nhận FE build thực chạy
+
+1. Từ repo, ghi HEAD và trạng thái working tree trước khi build:
+   ```powershell
+   cd <repo-root>
+   git rev-parse HEAD
+   git status --short
+   ```
+2. Build FE và ghi SHA vào artifact, không tự suy ra SHA đang phục vụ:
+   ```powershell
+   cd frontend
+   npm run build
+   cd ..
+   git rev-parse HEAD
+   ```
+3. Restart/reload server FE sau build, sau đó ghi process command, working directory và port.
+4. Chấp nhận claim “FE đang chạy khớp HEAD X” chỉ khi artifact build được tạo từ checkout X, process serving build đó đã xác minh và (nếu dùng container) image provenance ghi HEAD X.
+
+### Cách gọi API/pipeline health và replay có auth
+
+Không đặt password trong lệnh có lịch sử shell hoặc commit. Ví dụ PowerShell:
+
+```powershell
+$securePassword = Read-Host "Password" -AsSecureString
+$passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+  $env:N42_LAB_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+} finally {
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+}
+python tools/n42_78_replay_n42_74.py `
+  --udp-host 127.0.0.1 --udp-port 15514 `
+  --api-base http://127.0.0.1:18080 `
+  --username <username>
+```
+
+Script sẽ đăng nhập qua `/api/auth/login`, giữ cookie trong phiên replay và poll `/api/v1/events` có auth. Nếu không dùng `--username`, script giữ hành vi anonymous hiện có. Trong lượt test gần nhất script không credential đã gặp API 401 và chưa xác nhận replay; đây không phải bằng chứng replay thất bại ở UDP/persistence.
+
+Pipeline health cần được kiểm theo hai nguồn request: gọi từ host và gọi trong app container. Không quy kết `401/LOGIN_REQUIRED` từ host thành “phải có session” nếu route có exception loopback và client source khác proxy/container. Ghi HTTP status và response JSON, không ghi cookie/password:
+
+```text
+GET /api/pipeline/health
+Authorization context: anonymous/authenticated session
+Expected: xác nhận theo request source, route policy và exception loopback thực tế
+```
+
 | Hạng mục | Expected | Actual | Trạng thái | Ảnh / log Network |
 | :--- | :--- | :--- | :--- | :--- |
-| Điều kiện môi trường | Docker/Backend/API Lab 18080 sẵn sàng và DB lab xác định | Người thực hiện Lê Khắc Huy (FE). App/DB/rule-worker đang chạy; app/DB Docker healthy. App đã start `2026-12-24T02:14:29Z`, DB đã start `2026-12-24T02:14:19Z`. `GET /api/health` qua `127.0.0.1:18080` trả HTTP 200. Pipeline health trong app container (`127.0.0.1:8080/api/pipeline/health`) trả HTTP 200 với `state=running`; cùng endpoint qua host port 18080 trả `LOGIN_REQUIRED` trong snapshot này | Một phần | [Log auth/SSE](n42-78-auth-sse-test-20261224T0930ICT.log); ghi service/container/image và log startup của lượt demo |
-| API Lab | Hiển thị `HEALTHY` | Theo ghi nhận trong guide/ảnh hiện có, API Lab hiển thị `HEALTHY`, SSE đã kết nối và 57 sự kiện| Đã đạt chuẩn | `01-api-lab-healthy.png` |
-| Cisco UP/DOWN | UI khớp locator/bộ mẫu N42-74 đã xác nhận | Lượt đã ghi nhận dữ liệu khác hostname/thời gian/UUID| Đã đạt chuẩn | `02-cisco-filter.png` |
-| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | Lượt đã ghi nhận `GigabitEthernet0/1` và UUID trùng khớp bộ chuẩn | Đã xác nhận bộ chuẩn | `03-detail-up.png`, `04-detail-down.png`|
+| Điều kiện môi trường | Docker/Backend/API Lab 18080 sẵn sàng và DB lab xác định | Người thực hiện Lê Khắc Huy (FE). App/DB/rule-worker đang chạy; app/DB Docker healthy. App đã start `2026-12-24T02:14:29Z`, DB đã start `2026-12-24T02:14:19Z`. `GET /api/health` qua `127.0.0.1:18080` trả HTTP 200. Pipeline health trong app container (`127.0.0.1:8080/api/pipeline/health`) trả HTTP 200 với `state=running`; cùng endpoint qua host port 18080 từng trả `LOGIN_REQUIRED` trong snapshot này. Route có exception loopback nên kết quả còn phụ thuộc source IP/request path và chưa được coi là ma trận auth cuối | Một phần | [Log auth/SSE](n42-78-auth-sse-test-20261224T0930ICT.log); ghi service/container/image và log startup của lượt demo |
+| API Lab | Hiển thị `HEALTHY` | Ghi nhận cũ trong guide/ảnh: API Lab hiển thị `HEALTHY`, SSE đã kết nối và 57 sự kiện; chưa có recheck độc lập của lượt 2026-12-24 | Cần xác nhận lại | `01-api-lab-healthy.png` và response health/API của lượt mới |
+| Cisco UP/DOWN | UI khớp locator/bộ mẫu N42-74 đã xác nhận | Có ghi nhận dữ liệu khác hostname/thời gian/UUID trong lượt cũ; hiện chưa có JSON/Network đối chiếu locator của lượt mới | Chưa xác nhận; không dùng `Đạt` | `02-cisco-filter.png`; cần JSON danh sách và locator thực của lượt mới |
+| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | Lượt cũ ghi nhận `GigabitEthernet0/1` và UUID khác bộ mẫu trong tài liệu guide; cần đối chiếu trực tiếp JSON detail của lượt mới | Chưa xác nhận; không dùng `Đạt` | `03-detail-up.png`, `04-detail-down.png`; cần JSON detail và received_at/event_timestamp |
 | Phân trang | `1 → 2 → 1`, ID đúng thứ tự, không trùng giữa hai trang | Đã cung cấp video `05-page-1-2-1.mp4` | Đã kiểm chứng | frontend\docs\05-page-1-2-1.mp4 |
-| SSE | UI cập nhật theo sự kiện của lượt chạy; authenticated request stream không lỗi và payload event được nhận | Đã kiểm chứng | Đã kiểm chứng | QA và TL đã kiểm chứng trực tiếp |
+| SSE | UI cập nhật theo sự kiện của lượt chạy; authenticated request stream không lỗi và payload event được nhận | Authenticated stream đã xác minh HTTP 200 và nhận ready/cursor/keep-alive; chưa xác minh payload event/UI update trong lượt có replay có auth | Chưa xác minh cập nhật UI theo event | Lưu HAR/Network, response stream, timestamp và event ID; không ghi `Đạt` nếu thiếu payload/event |
 | Phân quyền | Kết quả theo ma trận quyền đã duyệt | Test 2026-12-24 09:30 ICT: chưa đăng nhập → `/api/v1/events`, `/api/v1/events/stream`, `/api/v1/devices`, `/api/pipeline/health` đều HTTP 401. `n42-admin` login `/api/auth/login` HTTP 200, `/api/auth/me` HTTP 200 với role `admin`, GET `/api/v1/events` và `/api/v1/devices` HTTP 200. Viewer test: tài khoản `viewer` tồn tại đã reset password tạm và active; login `/api/auth/login` và `/api/auth/me` (role `viewer`) HTTP 200, GET `/api/v1/events` HTTP 200, GET `/api/v1/devices` và `/api/pipeline/health` HTTP 403. Matrix endpoint còn lại: unauth tất cả route đọc đã test → 401; admin alerts/rules/users/udp-sources/devices/pipeline health/event raws/alert stream → 200; viewer alerts/rules/statistics/alert stream → 200, users/udp-sources/devices/pipeline health/event raws → 403; statistics `bucket=1h` 200 cho admin/viewer. Alert changes `after=0` và statistics `bucket=hour` là invalid/422, không phải kết quả phân quyền | Đạt cho các route đọc/role đã test; mutation endpoints chưa được thực hiện để tránh thay đổi dữ liệu | Không lưu password/cookie; xem [log auth/SSE/endpoint matrix](n42-78-auth-sse-test-20261224T0930ICT.log) |
 
 
