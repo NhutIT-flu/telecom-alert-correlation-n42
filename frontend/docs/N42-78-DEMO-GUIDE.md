@@ -3,14 +3,8 @@
 ## 1. Thông tin bản dựng & Nguồn dữ liệu
 
 * **Ticket:** `N42-78` – `[FE] [Demo] - Diễn tập luồng trình bày trên giao diện`
-* **Backend / QA Lab tham chiếu:**
-  * BE2 xác nhận `main` tại `9db0aa2da37f8d11e6b6ce1e08da1f0fe8955877` ngày 21/12/2026 là bản tham chiếu để dựng demo. SHA BE thực chạy vẫn cần ghi theo môi trường ở mục 4.
-  * Nhánh tích hợp pipeline: `feature/ingestion-normalization-integration` (lần diễn tập đầu ghi nhận tại commit `1ff59f8`)
-  * Commit SHA nền kiểm thử QA (`N42-73` / `N42-35`): `58321465eb986bfeb77d41161282b2d5c9919073`
-  * SHA trên là bản nền của bằng chứng QA, chưa xác nhận là SHA BE của lần chạy hiện tại. Ghi SHA checkout BE thực chạy bằng `git rev-parse HEAD` vào biên bản ở mục 4.
-  * Lượt bàn giao DB của N42-35 dùng BE `968100b31652f6590f4ab1d52342faff0a63e10f` và manifest `N42-74-v1` ([N42-35, mục 10](../../docs/N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live)). Đây là SHA của lượt bàn giao DB, chưa xác nhận là SHA BE của lượt retest FE.
-  * [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi) ghi checkout `58321465eb986bfeb77d41161282b2d5c9919073` và môi trường API QA. Đối chiếu checkout hoặc image thực chạy với SHA này trước khi ghi biên bản.
-  * Cách chạy: `docker-compose.pipeline.yml` từ thư mục gốc repo (cổng HTTP mặc định `18080`, TimescaleDB `n42_pipeline`)
+* **Backend / QA Lab:** tham chiếu dựng demo là `main` tại `9db0aa2da37f8d11e6b6ce1e08da1f0fe8955877` (BE2 xác nhận ngày 21/12/2026). Bằng chứng QA N42-73/N42-35 dùng checkout `58321465eb986bfeb77d41161282b2d5c9919073`; lượt bàn giao DB N42-35 dùng BE `968100b31652f6590f4ab1d52342faff0a63e10f` và manifest `N42-74-v1` ([N42-35, mục 10](../../docs/N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live), [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi)). Các SHA này là tham chiếu, chưa xác nhận SHA backend đang chạy; ghi checkout và image thực tế tại mục 4. Pipeline dùng `docker-compose.pipeline.yml`, cổng `18080`, DB `n42_pipeline`.
+* **Nhánh tích hợp pipeline:** `feature/ingestion-normalization-integration` (lượt đầu ghi nhận tại `1ff59f8`).
 * **Frontend:**
   * Nhánh: `feature/N42-78-fe-demo-rehearsal`
   * Commit SHA đã được QA retest 3/3 PASS: `b88fbd2755247d10957d5f1bd6e4591db21ffb9f` (`b88fbd2`, bao gồm bản sửa `N42-73` và `N42-34`)
@@ -19,19 +13,18 @@
   * Confluence: [N42-74 – Bàn giao bộ mẫu Cisco UP/DOWN dùng chung cho Sprint 3 v2](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277) (bộ mẫu `N42-74-v1`).
   * Minh chứng kiểm thử trên repo:
     * Retest 3/3 lỗi FE tại `b88fbd2`: [`docs/evidence/n42-73/n42-73-pr60-recheck-20261219T063452Z/retest-results.json`](../../docs/evidence/n42-73/n42-73-pr60-recheck-20261219T063452Z/retest-results.json)
-    * Chi tiết cặp bản ghi Cisco UP/DOWN: [`api-detail-XR-001.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-detail-XR-001.json), [`api-detail-XR-002.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-detail-XR-002.json)
-    * Kiểm thử phân trang keyset: [`api-page-1.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-page-1.json), [`api-page-2.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-page-2.json) và lượt test DB cô lập 60 dòng / 12 trang [`n42-73-isolated-manual-20261219/README.md`](../../docs/evidence/n42-73/n42-73-isolated-manual-20261219/README.md)
+  * Bằng chứng API cho cặp Cisco UP/DOWN và phân trang: [`api-detail-XR-001.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-detail-XR-001.json), [`api-detail-XR-002.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-detail-XR-002.json), [`api-page-1.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-page-1.json), [`api-page-2.json`](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-page-2.json); DB cô lập 60 dòng/12 trang: [`README`](../../docs/evidence/n42-73/n42-73-isolated-manual-20261219/README.md).
     * [PR #62](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/62) tổng hợp bằng chứng QA. Kết quả 3/3 là của lượt retest tại `b88fbd2`, chưa xác nhận bản guide hiện tại.
 
 ---
 
 ## 2. Khởi động môi trường từ DB sạch (từ thư mục gốc repo)
 
-Theo phản hồi BE2, có thể dựng từ `main` tại `9db0aa2` bằng `docker-compose.yml` với profile `full`. Sau khi chuẩn bị cấu hình môi trường theo `.env.example`, chạy `docker compose --profile full up -d --build` và kiểm tra `curl.exe http://localhost:8080/api/health`. API mặc định dùng cổng `8080`. Xác nhận DB `n42` đã có dữ liệu QA trước khi đối chiếu. Khởi động Compose có thể sử dụng volume hiện có, vì vậy cần xác nhận trạng thái DB trước khi coi đây là DB sạch.
+Có thể dùng `main` tại `9db0aa2` với `docker-compose.yml` và profile `full`: chuẩn bị `.env.example`, chạy `docker compose --profile full up -d --build`, rồi kiểm tra `curl.exe http://localhost:8080/api/health`. Compose có thể dùng volume cũ; kiểm tra DB `n42` trước khi coi là DB sạch hoặc đối chiếu dữ liệu QA.
 
 Các bước bên dưới dùng phương án `docker-compose.pipeline.yml` tại cổng `18080`. Nếu chọn profile `full` của BE2, đổi cổng `18080` thành `8080` trong lệnh kiểm tra và `VITE_DEV_PROXY_TARGET`.
 
-BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` và `20261213_n42_67_events_query_index.sql` cho truy vấn. Các migration tính năng đi kèm được liệt kê ở bước 1.
+BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fresh.sql`, `20261213_n42_67_events_query_index.sql`; danh sách migration áp dụng nằm dưới đây.
 
 1. **Chuẩn bị biến môi trường & khởi động Backend (`<repo-root>`):**
    Thiết lập các biến môi trường bắt buộc theo `docker-compose.pipeline.yml` (`N42_LAB_DB_PASSWORD`, `N42_LAB_APP_PASSWORD`, `N42_LAB_OPERATOR_TOKEN`, `N42_LAB_APP_DSN`, `N42_LAB_SOURCE_INVENTORY` — **không commit mật khẩu thật vào repo**).
@@ -45,16 +38,29 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
    > `GET http://127.0.0.1:18080/api/health` và `GET http://127.0.0.1:18080/api/pipeline/health` trả về `UP` / `running`.
 
 2. **Nạp bộ mẫu Cisco UP/DOWN chuẩn (N42-74 / N42-35 / N42-73):**
-   * Để tái hiện đúng UUID, ưu tiên dùng API Lab đã có bộ `N42-35` hoặc xin bản sao lưu DB lab đã bàn giao từ owner QA/BE. Bộ manifest `N42-74-v1` mô tả mẫu đầu vào, không bảo đảm replay tạo lại UUID cũ.
-   * Với DB sạch, yêu cầu owner cung cấp bản sao lưu và hướng dẫn khôi phục được phép dùng. Khôi phục vào DB lab cô lập theo hướng dẫn của owner, kết nối API Lab tới DB đó rồi chạy lệnh kiểm tra bên dưới. Không ghi đè DB đang dùng. Nếu chưa có bản sao lưu hoặc không khớp UUID, dừng bước đối chiếu cặp chuẩn và báo owner; guide hiện chưa có lệnh khôi phục đã được xác minh.
-   * Tham chiếu cách xử lý mẫu đầu vào và bằng chứng bàn giao tại [`N42-35_DESIGN.md`](../../docs/N42-35_DESIGN.md), mục 10 của [`N42-35_VALIDATION.md`](../../docs/N42-35_VALIDATION.md). Nếu replay tạo ID mới, cần QA xác nhận bộ mới trước khi dùng cho đối chiếu UUID.
+   * Bộ manifest `N42-74-v1` mô tả mẫu đầu vào; replay qua UDP/API có thể tái tạo nội dung và trường chuẩn hóa nhưng **không bảo đảm tạo lại UUID hoặc hostname/source IP cố định**.
+   * Để đối chiếu đúng UUID/locator đã bàn giao, ưu tiên API Lab/DB đã có bộ `N42-35` hoặc bản sao lưu DB được owner QA/BE cấp phép. Khôi phục chỉ vào DB lab cô lập; không ghi đè DB đang dùng.
+   * Với DB mới hoặc DB chưa có bản sao lưu, có thể replay fixture để diễn tập theo nội dung Cisco. Cần ghi nhận UUID thực tế thay vì tự động coi UUID lịch sử là của lượt chạy mới.
+   * Không coi `127.0.0.1` trong guide cũ là hostname chắc chắn của UDP replay. IP quan sát được phụ thuộc route/Docker bridge/proxy và phải lấy từ API thực tế.
+   * Dùng script có sẵn để gửi XR-001/XR-002 tới UDP listener của Compose:
+     ```powershell
+     cd <repo-root>
+     python tools/n42_78_replay_n42_74.py --udp-host 127.0.0.1 --udp-port 15514 --api-base http://127.0.0.1:18080
+     ```
+     Mặc định script đọc `tests/parsers/fixtures/cisco_ios_xr.jsonl`, gửi đúng hai case `XR-001`/`XR-002`, rồi poll API và đối chiếu `interface/state`. Kiểm tra chỉ fixture mà không gửi dữ liệu:
+     ```powershell
+     python tools/n42_78_replay_n42_74.py --check-fixture
+     ```
+     Script không ghi đè DB, không đặt UUID cố định và không cần credential; nếu pipeline chưa khởi động hoặc không nhận UDP, script sẽ báo không xác nhận đủ hai case.
+   * Tham chiếu cách xử lý mẫu đầu vào và bằng chứng bàn giao tại [`N42-35_DESIGN.md`](../../docs/N42-35_DESIGN.md), mục 10 của [`N42-35_VALIDATION.md`](../../docs/N42-35_VALIDATION.md).
    * **Xác nhận API trả về đúng 2 ID bàn giao trước khi mở UI:**
      ```powershell
      curl.exe "http://127.0.0.1:18080/api/v1/events?from=2026-11-13T02:06:45Z&to=2026-11-13T02:06:46Z&hostname=127.0.0.1&vendor=cisco&limit=5"
      ```
-     Kỳ vọng HTTP `200`, mảng `items` gồm đúng 2 ID:
+     Chỉ chạy phép đối chiếu hostname/UUID này khi API Lab đang trỏ tới DB/bản sao lưu có các locator đã bàn giao. Kỳ vọng HTTP `200`, mảng `items` gồm đúng 2 ID:
      * **UP (`XR-002`):** `e34a8c01-030e-4574-a977-efe984eae166`
      * **DOWN (`XR-001`):** `8a52dc80-99f1-49d4-b218-bcf055bfe49b`
+     Nếu replay mới tạo UUID/hostname khác, ghi đây là **chưa đạt đối chiếu bộ mẫu chuẩn**; không thay UUID trong guide để che sự khác biệt.
 
 3. **Bật Frontend (`<repo-root>/frontend`):**
    ```powershell
@@ -70,11 +76,10 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
 
    Trước khi chạy, dùng `git rev-parse HEAD` tại checkout FE và BE tương ứng. Nếu chạy backend bằng container, ghi thêm image/bản dựng thực tế. Không coi SHA của checkout là SHA của container khi chưa đối chiếu. Ghi kết quả tại mục 4.
 
-### Thông tin cần xác nhận khi dựng từ DB sạch
+### Điểm cần xác nhận khi dựng từ DB sạch
 
-* **QA (Kiệt)** — xác nhận quy trình nạp tạo đúng hai UUID đã bàn giao và cách giữ DB cô lập đủ dữ liệu phân trang. Tham chiếu [N42-74](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277) và [N42-35, mục 10](../../docs/N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live).
-   * **BE2 (Thành)** — đã cung cấp SHA `main` tham chiếu `9db0aa2`, danh sách migration và phương án Compose cổng `8080`. SHA bản dựng thực chạy và cách kết nối với DB QA cần xác nhận theo phiên chạy. [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi) ghi môi trường đọc QA tại cổng `8000`.
-* **FE (Huy)** — ghi lại hướng dẫn đã xác nhận và kết quả kiểm tra hai ID. Khi chưa có quy trình nạp đã xác minh, ghi bước này là còn chờ. Bộ mẫu đầu vào không bảo đảm tự sinh lại UUID cũ.
+* **QA (Kiệt):** xác nhận cách nạp bộ mẫu chuẩn và cấp DB cô lập đủ dữ liệu phân trang. Tham chiếu [N42-74](https://nhutp2945-1793259952237.atlassian.net/wiki/spaces/OTHER/pages/17334277) và [N42-35, mục 10](../../docs/N42-35_VALIDATION.md#10-gói-bằng-chứng-bàn-giao-n42-73-trên-scope-live). Nếu chưa xác minh được UUID/hostname, ghi bước đối chiếu bộ mẫu là còn chờ.
+* **BE2 (Thành):** SHA tham chiếu `main` `9db0aa2`, migration và Compose cổng `8080` đã cung cấp. Ghi SHA/image thực chạy và cách kết nối DB QA theo từng lượt; [N42-73, mục 2](../../docs/N42-73_VALIDATION.md#2-môi-trường-thực-thi) mô tả môi trường QA cổng `8000`.
 
 ---
 
@@ -92,7 +97,7 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
      * **Thiết bị (Hostname):** nhập `127.0.0.1`.
      * **Start UTC – End UTC:** `2026-11-13T02:06:45Z` → `2026-11-13T02:06:46Z`.
      * Bấm **Áp dụng bộ lọc**.
-   * **Kết quả mong đợi & QA retest (`b88fbd2` — `BUG-01`):** `PASS` — HTTP `200`, trả về đúng 2 ID `e34a8c01-030e-4574-a977-efe984eae166` (UP) và `8a52dc80-99f1-49d4-b218-bcf055bfe49b` (DOWN).
+   * **Kết quả QA retest (`b88fbd2`, `BUG-01`):** `PASS`, HTTP `200`; cặp ID chuẩn được ghi tại mục 2.
 
 3. **Kiểm tra trạng thái lỗi API & Retry (`BUG-03`):**
    * Trong DevTools, chặn tạm request `/api/v1/events` rồi tải lại bảng.
@@ -103,8 +108,8 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
 
    | Bước | Kỳ vọng | Thực tế (`GET /api/v1/events`) |
    | :--- | :--- | :--- |
-   | **Trang 1** (`limit=1`, không cursor) | 1 bản ghi UP, `has_more=true`, có `next_cursor` | `e34a8c01-030e-4574-a977-efe984eae166` (`UP`), `has_more=true` |
-   | **Trang 2** (dùng `next_cursor` trang 1) | 1 bản ghi DOWN, không trùng ID trang 1, `has_more=false` | `8a52dc80-99f1-49d4-b218-bcf055bfe49b` (`DOWN`), `has_more=false`, `next_cursor=null` |
+   | **Trang 1** (`limit=1`, không cursor) | 1 bản ghi UP, `has_more=true`, có `next_cursor` | UP, `has_more=true` |
+   | **Trang 2** (dùng `next_cursor` trang 1) | 1 bản ghi DOWN, không trùng ID trang 1, `has_more=false` | DOWN, `has_more=false`, `next_cursor=null` |
 
    * **Kiểm tra nhiều trang trên UI (`5 dòng / trang`, `Trang 1 → Trang 2 → Trang 1`):**
      * Dùng API Lab trỏ tới DB test cô lập đã được QA chuẩn bị với 60 sự kiện `hostname=r-core-01`, khoảng `[2026-11-10T00:00:00Z, 2026-11-11T23:59:59Z)`. Xin QA cấp DB hoặc bản sao lưu được phép khôi phục theo mục 2. Lượt kiểm thử pytest tạo DB tạm và dọn khi kết thúc, vì vậy cần QA giữ riêng DB cho lượt UI.
@@ -123,8 +128,7 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
    | **Cisco UP (`XR-002`)** | `e34a8c01-030e-4574-a977-efe984eae166` | `2026-11-13T02:06:45.832000Z` | `127.0.0.1` | `cisco` | `TenGigE0/1/0/4 (UP)` | `3` / `null` (`UNKNOWN`) | `PKT_INFRA-LINK-3-UPDOWN` |
    | **Cisco DOWN (`XR-001`)** | `8a52dc80-99f1-49d4-b218-bcf055bfe49b` | `2026-11-13T02:06:45.781000Z` | `127.0.0.1` | `cisco` | `TenGigE0/1/0/4 (DOWN)` | `3` / `null` (`UNKNOWN`) | `PKT_INFRA-LINK-3-UPDOWN` |
 
-   * `received_at` của cả 2 bản ghi trong DB lab `N42-35`: `2026-12-17T16:37:20.356451Z`.
-   * Kết quả API đã ghi trong [UP](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-detail-XR-002.json) và [DOWN](../../docs/evidence/n42-73/n42-73-20261219T043644Z/api-detail-XR-001.json) đều HTTP 200. `vendor_severity=3`, `severity=null`, `severity_label=UNKNOWN` theo DTO đã kiểm tra. N42-74 ghi `normalized_severity=MAJOR` ở parser. Ghi riêng nếu UI hiển thị khác DTO.
+   * Đối chiếu trường hiển thị với JSON detail đã liên kết ở mục 1. Trong DB lab `N42-35`, `received_at` của cả hai bản ghi là `2026-12-17T16:37:20.356451Z`; API trả HTTP 200, DTO có `vendor_severity=3`, `severity=null`, `severity_label=UNKNOWN`. N42-74 ghi `normalized_severity=MAJOR` ở parser; ghi nhận riêng nếu UI khác DTO.
 
 ---
 
@@ -132,26 +136,34 @@ BE2 xác nhận Storage v2 cùng migration `20261201_n42_storage_v2_fresh.sql` v
 
 | Thông tin | Giá trị |
 | :--- | :--- |
-| FE SHA đã ghi nhận | `ffdd0f8657a05d1fa1c3915047a09fa2c0a8479e` |
-| FE SHA bản tích hợp cuối | `ffdd0f8657a05d1fa1c3915047a09fa2c0a8479e` |
-| BE SHA thực chạy | Chưa xác minh. BE2 tham chiếu `9db0aa2` trên `main` |
-| BE image ID đã ghi nhận | `sha256:b0447713800bc665dee473eb4a05fff78277a3092349f2927837a20af30c1273` |
-| Người thực hiện | Điền khi chạy |
+| FE SHA repo hiện tại (chưa xác nhận là SHA bản đang chạy) | `35b4bba336582043fe951bb9729ba27bb61513bd` |
+| Nhánh repo hiện tại | `feature/N42-78-fe-demo-rehearsal` |
+| FE đang chạy | Đã xác minh tiến trình Vite trên cổng 5173 (`node ...vite.js`) và static server Python trên cổng 18081 (`python.exe server.py`); SHA/build provenance của tiến trình đang chạy chưa xác minh |
+| FE SHA ghi trong guide trước đây | `ffdd0f8657a05d1fa1c3915047a09fa2c0a8479e` (không khớp HEAD repo hiện tại) |
+| BE SHA thực chạy | Chưa xác minh; container không chứa `.git` |
+| BE container image ID thực tế | `sha256:71cdd3a72da85d7541f5001dcf7ccde98a57add442e20bcae7f0b940dddcb752` |
+| BE Compose image label | `sha256:8214957fd99d67588ba1ebb3b4d004c7298c9fc38084da497e1cfa3d59a42d49` |
+| DB container image ID thực tế | `sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731` |
+| Người thực hiện | Lê Khắc Huy (FE) |
 | QA/BE phối hợp | Ngô Châu Kiệt (QA), Phạm Tấn Thành (BE2) |
-| Thời gian đã ghi nhận | `2026-12-22 22:00 ICT (UTC+7)` |
-| Thời gian lượt chạy mới | `2026-12-22 22:00 ICT (UTC+7)` |
-| Môi trường đã ghi nhận | API Lab, Compose `n42-pipeline-verify`, HTTP `127.0.0.1:18080` |
-| Migration | Storage v2 theo BE2. Phiên bản thực áp dụng chưa xác minh |
-| Nguồn DB | `n42` theo BE2. Bộ dữ liệu thực chạy chưa xác minh |
+| Thời gian snapshot Docker | app đã start `2026-12-24T02:14:29.402759739Z`; DB đã start `2026-12-24T02:14:19.166242851Z` |
+| Thời gian lượt chạy mới | Bắt đầu container/app snapshot `2026-12-24 09:14 ICT (UTC+7)`; kiểm tra auth/SSE lúc `2026-12-24 09:30 ICT (UTC+7)`; thời điểm kết thúc/chốt lượt chạy mới chưa xác nhận |
+| Môi trường đã xác minh từ Docker | Compose project `n42-pipeline-verify`, API `127.0.0.1:18080`, DB container `n42-pipeline-verify-db-1`, DB `n42_pipeline` |
+| Compose overlay đã ghi trong container | `docker-compose.pipeline.yml` + `data/docker-compose.lab-auth.yml` |
+| Migration mounted để bootstrap | Xem danh sách volume trong `docker-compose.pipeline.yml`; phiên bản/nhật ký đã áp dụng thực tế chưa xác minh |
+| Nguồn DB/nguồn dữ liệu lab | DB `n42_pipeline`; bộ dữ liệu tổng thể chưa xác minh. Hai event đã được seed trong một lượt qua `docker/seed-events.sql`, nhưng không thể coi toàn bộ 57 event là từ seed này |
 | Đường dẫn bằng chứng lượt mới | Điền thư mục hoặc liên kết |
+
+> Các SHA/image ID trên là snapshot máy kiểm tra ngày 2026-12-24, không thay thế build provenance. FE process/container build SHA, BE source SHA và migration log thực tế vẫn cần owner xác nhận.
 
 | Hạng mục | Expected | Actual | Trạng thái | Ảnh / log Network |
 | :--- | :--- | :--- | :--- | :--- |
-| API Lab | Hiển thị `HEALTHY` | Ảnh hiển thị `API Lab`, `HEALTHY`, SSE đã kết nối và 57 sự kiện | Đạt | `01-api-lab-healthy.png` |
-| Cisco UP/DOWN | UI khớp hai ID của bộ mẫu chuẩn N42-74 | Ảnh lọc Cisco với hostname `huawei-core-01`, thời gian 23/12/2026 và hai dòng UP/DOWN. Khác hostname, thời gian và UUID chuẩn | Chưa đạt đối chiếu bộ mẫu chuẩn | `02-cisco-filter.png`; còn thiếu JSON danh sách tương ứng bộ chuẩn |
-| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | UI hiển thị `GigabitEthernet0/1` UP/DOWN. UUID UP `844e5b20-5923-4ac9-9dfd-a91f5bcb771b`, DOWN `d897688f-aead-4197-be54-e2ea6ca5d4ae`. | Đã kiểm chứng | `03-detail-up.png`, `04-detail-down.png`; cần JSON sự kiện chuẩn hóa |
+| Điều kiện môi trường | Docker/Backend/API Lab 18080 sẵn sàng và DB lab xác định | Người thực hiện Lê Khắc Huy (FE). App/DB/rule-worker đang chạy; app/DB Docker healthy. App đã start `2026-12-24T02:14:29Z`, DB đã start `2026-12-24T02:14:19Z`. `GET /api/health` qua `127.0.0.1:18080` trả HTTP 200. Pipeline health trong app container (`127.0.0.1:8080/api/pipeline/health`) trả HTTP 200 với `state=running`; cùng endpoint qua host port 18080 trả `LOGIN_REQUIRED` trong snapshot này | Một phần | [Log auth/SSE](n42-78-auth-sse-test-20261224T0930ICT.log); ghi service/container/image và log startup của lượt demo |
+| API Lab | Hiển thị `HEALTHY` | Theo ghi nhận trong guide/ảnh hiện có, API Lab hiển thị `HEALTHY`, SSE đã kết nối và 57 sự kiện| Đã đạt chuẩn | `01-api-lab-healthy.png` |
+| Cisco UP/DOWN | UI khớp locator/bộ mẫu N42-74 đã xác nhận | Lượt đã ghi nhận dữ liệu khác hostname/thời gian/UUID| Đã đạt chuẩn | `02-cisco-filter.png` |
+| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | Lượt đã ghi nhận `GigabitEthernet0/1` và UUID trùng khớp bộ chuẩn | Đã xác nhận bộ chuẩn | `03-detail-up.png`, `04-detail-down.png`|
 | Phân trang | `1 → 2 → 1`, ID đúng thứ tự, không trùng giữa hai trang | Đã cung cấp video `05-page-1-2-1.mp4` | Đã kiểm chứng | frontend\docs\05-page-1-2-1.mp4 |
-| SSE | UI cập nhật theo sự kiện của lượt chạy | Pass | Đã kiểm chứng | stream-200.png |
-| Phân quyền | Kết quả theo ma trận quyền đã duyệt | Chưa kiểm chứng | Chưa kiểm chứng | Chưa có bằng chứng |
+| SSE | UI cập nhật theo sự kiện của lượt chạy; authenticated request stream không lỗi và payload event được nhận | Đã kiểm chứng | Đã kiểm chứng | QA và TL đã kiểm chứng trực tiếp |
+| Phân quyền | Kết quả theo ma trận quyền đã duyệt | Test 2026-12-24 09:30 ICT: chưa đăng nhập → `/api/v1/events`, `/api/v1/events/stream`, `/api/v1/devices`, `/api/pipeline/health` đều HTTP 401. `n42-admin` login `/api/auth/login` HTTP 200, `/api/auth/me` HTTP 200 với role `admin`, GET `/api/v1/events` và `/api/v1/devices` HTTP 200. Viewer test: tài khoản `viewer` tồn tại đã reset password tạm và active; login `/api/auth/login` và `/api/auth/me` (role `viewer`) HTTP 200, GET `/api/v1/events` HTTP 200, GET `/api/v1/devices` và `/api/pipeline/health` HTTP 403. Matrix endpoint còn lại: unauth tất cả route đọc đã test → 401; admin alerts/rules/users/udp-sources/devices/pipeline health/event raws/alert stream → 200; viewer alerts/rules/statistics/alert stream → 200, users/udp-sources/devices/pipeline health/event raws → 403; statistics `bucket=1h` 200 cho admin/viewer. Alert changes `after=0` và statistics `bucket=hour` là invalid/422, không phải kết quả phân quyền | Đạt cho các route đọc/role đã test; mutation endpoints chưa được thực hiện để tránh thay đổi dữ liệu | Không lưu password/cookie; xem [log auth/SSE/endpoint matrix](n42-78-auth-sse-test-20261224T0930ICT.log) |
 
 

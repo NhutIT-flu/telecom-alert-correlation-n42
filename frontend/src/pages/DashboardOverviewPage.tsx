@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Layers,
@@ -25,6 +25,7 @@ import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
 import { PipelineOverviewPanel } from '../components/PipelineOverviewPanel';
+import { correlationAlertService, pipelineService } from '../services';
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
 const ALL_TIME_STATS_DAYS = 998; // Giới hạn MAX_STATISTICS_BUCKETS = 1000 với bucket '1d'
@@ -59,6 +60,9 @@ export const DashboardOverviewPage: React.FC = () => {
   ] = useAlertEvents();
 
   const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
+  const [openAlerts, setOpenAlerts] = useState<number | null>(null);
+  const [messageRate, setMessageRate] = useState<number | null>(null);
+  const throughputSampleRef = useRef<{ value: number; at: number } | null>(null);
 
   const buildAllTimeStatsQuery = useCallback((): StatisticsQuery => {
     const now = Date.now();
@@ -73,8 +77,70 @@ export const DashboardOverviewPage: React.FC = () => {
     filterKey: 'all-time-total',
     buildQuery: buildAllTimeStatsQuery,
     sourceMode,
-    refreshIntervalMs: 30_000,
+    refreshIntervalMs: 5_000,
   });
+
+  useEffect(() => {
+    let stopped = false;
+    const controller = new AbortController();
+
+    const loadKpis = async () => {
+      try {
+        const alertPages: Array<{ items?: unknown[]; has_more?: boolean; next_cursor?: string | null }> =
+          [];
+        let cursor: string | null = null;
+        const seenCursors = new Set<string>();
+        do {
+          const page = await correlationAlertService.listAlerts(
+            { signal_status: 'active', limit: 100, cursor },
+            controller.signal
+          );
+          alertPages.push(page);
+          cursor = page.has_more ? page.next_cursor : null;
+          if (cursor) {
+            if (seenCursors.has(cursor)) throw new Error('Cursor phân trang cảnh báo không hợp lệ.');
+            seenCursors.add(cursor);
+          }
+        } while (cursor);
+        if (!stopped) setOpenAlerts(alertPages.reduce((sum, page) => sum + (page.items?.length ?? 0), 0));
+      } catch {
+        if (!stopped) setOpenAlerts(null);
+      }
+
+      try {
+        const health = await pipelineService.getHealth(controller.signal);
+        const udpAccepted = health.udp_receiver?.accepted_packets;
+        const rawCommitted = health.raw_committed ?? health.raw_writer?.committed_raws;
+        const counter =
+          typeof udpAccepted === 'number'
+            ? udpAccepted
+            : typeof rawCommitted === 'number'
+              ? rawCommitted
+              : null;
+        if (!stopped && counter !== null) {
+          const now = performance.now();
+          const previous = throughputSampleRef.current;
+          if (previous) {
+            const elapsedSeconds = (now - previous.at) / 1000;
+            if (elapsedSeconds > 0) {
+              setMessageRate(Math.max(0, (counter - previous.value) / elapsedSeconds));
+            }
+          }
+          throughputSampleRef.current = { value: counter, at: now };
+        }
+      } catch {
+        if (!stopped) setMessageRate(null);
+      }
+    };
+
+    void loadKpis();
+    const timer = window.setInterval(() => void loadKpis(), 5_000);
+    return () => {
+      stopped = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const hasActiveFilters = useMemo(() => {
     return Boolean(
@@ -233,8 +299,12 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Sự cố đang mở</span>
             <Layers className="w-5 h-5" />
           </div>
-          <div className="text-2xl font-bold font-mono text-white">—</div>
-          <div className="text-xs text-slate-400 mt-1">Chờ kết nối API tương quan</div>
+          <div className="text-2xl font-bold font-mono text-white">
+            {openAlerts === null ? '—' : openAlerts}
+          </div>
+          <div className="text-xs text-slate-400 mt-1">
+            {openAlerts === null ? 'Chờ dữ liệu API tương quan' : 'Cảnh báo có signal active'}
+          </div>
         </div>
 
         {/* KPI 3: Tốc độ bản tin */}
@@ -243,8 +313,12 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Tốc độ bản tin</span>
             <Gauge className="w-5 h-5" />
           </div>
-          <div className="text-2xl font-bold font-mono text-white">—</div>
-          <div className="text-xs text-slate-400 mt-1">Chờ luồng dữ liệu thời gian thực</div>
+          <div className="text-2xl font-bold font-mono text-white">
+            {messageRate === null ? '—' : `${messageRate.toFixed(1)} msg/s`}
+          </div>
+          <div className="text-xs text-slate-400 mt-1">
+            {messageRate === null ? 'Chờ số liệu pipeline' : 'Độ tăng counter pipeline/giây'}
+          </div>
         </div>
 
         {/* KPI 4: Trạng thái hệ thống */}
