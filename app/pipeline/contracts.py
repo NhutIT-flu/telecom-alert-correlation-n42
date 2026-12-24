@@ -12,10 +12,24 @@ class IngressEnvelope:
     authenticated_device_id: UUID | None = None
     auth_method: Literal["device_token"] | None = None
     receipt_id: UUID | None = None
+    route: Literal["udp", "rest", "file_import", "file_tailer"] | None = None
 
 
 def ingress_raw(item):
     return item.raw if isinstance(item, IngressEnvelope) else item
+
+
+def ingress_route(item) -> str:
+    if isinstance(item, IngressEnvelope) and item.route is not None:
+        return item.route
+    channel = ingress_raw(item).channel
+    if channel == "udp":
+        return "udp"
+    if channel == "api":
+        return "rest"
+    if channel == "file":
+        return "file_tailer"
+    return str(channel)
 
 
 @dataclass(frozen=True)
