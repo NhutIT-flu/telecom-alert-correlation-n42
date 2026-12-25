@@ -1,0 +1,5 @@
+INFO:     Started server process [10308]
+INFO:     Waiting for application startup.
+2026-12-22 14:21:15,333 INFO app.receiver.server: Syslog UDP Receiver listening on 0.0.0.0:5514 (queue_size=10000, requested_SO_RCVBUF=4194304, actual_SO_RCVBUF=4194304)
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
