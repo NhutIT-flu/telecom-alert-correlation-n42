@@ -1,5 +1,7 @@
 # Hướng dẫn diễn tập Demo giao diện (N42-78)
 
+Dùng mục 1–3 để chuẩn bị và chạy demo. Mục 4 ghi mẫu biên bản và các lượt QA theo ngày. Khi chạy lại, ghi SHA hoặc image thực tế, thời gian và môi trường vào biên bản của lượt mới.
+
 ## 1. Thông tin bản dựng & Nguồn dữ liệu
 
 * **Ticket:** `N42-78` – `[FE] [Demo] - Diễn tập luồng trình bày trên giao diện`
@@ -45,7 +47,7 @@ Có thể tham chiếu `main` tại `9db0aa2` với `docker-compose.yml` và pro
 
 Quy trình trên tạo environment cô lập ở mức compose/project; nó chưa phải chứng minh dữ liệu Cisco chuẩn hay restore backup. Bản dump chỉ có giá trị restore khi được thử trên database riêng theo runbook owner.
 
-Các bước bên dưới dùng phương án `docker-compose.pipeline.yml` tại cổng `18080`. Nếu chọn profile `full` của BE2, đổi cổng `18080` thành `8080` trong lệnh kiểm tra và `VITE_DEV_PROXY_TARGET`.
+Dùng `docker-compose.pipeline.yml` cho demo tích hợp, mặc định HTTP `18080` và UDP `15514`. Khởi động DB, API và profile `rule` khi demo tương quan, theo [README](../../README.md#42-backend-tích-hợp). Profile `full` trong `docker-compose.yml` phục vụ cấu hình API riêng ở cổng `8080`. Cấu hình đó chưa truyền `N42_ENABLE_NORMALIZATION`; chỉ đổi cổng hoặc `VITE_DEV_PROXY_TARGET` sẽ không bật luồng chuẩn hóa. Kiểm tra health của API, pipeline và rule worker trước khi chạy kịch bản demo.
 
 BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fresh.sql`, `20261213_n42_67_events_query_index.sql`; danh sách migration áp dụng nằm dưới đây.
 
@@ -137,6 +139,13 @@ BE2 xác nhận Storage v2 và migration truy vấn `20261201_n42_storage_v2_fre
 ---
 
 ## 3. Các bước diễn tập trên giao diện
+
+Các bước 1–4 bên dưới thực hiện trên màn hình **Dòng thời gian**. Khi ghi kết quả QA, ghi rõ màn hình đã kiểm tra.
+
+| Màn hình | Phạm vi kiểm thử | Mã nguồn |
+| --- | --- | --- |
+| Dòng thời gian | Bộ lọc thời gian UTC, biểu đồ, SSE và phân trang sự kiện bằng con trỏ. | [DashboardOverviewPage](../src/pages/DashboardOverviewPage.tsx), [useAlertEvents](../src/hooks/useAlertEvents.ts) |
+| Bộ lọc & Tra cứu | Các mốc 24 giờ, 7, 30 và 90 ngày, lọc IP nguồn và phân trang riêng. Đối chiếu kết quả theo bộ lọc của màn hình này. | [AlertSearchPage](../src/pages/AlertSearchPage.tsx) |
 
 1. **Quan sát Biểu đồ thống kê theo thời gian:**
    * Chọn mốc phù hợp với dữ liệu (ví dụ **`1 giờ`**, **Gộp: `5 phút`**).
@@ -255,14 +264,18 @@ Authorization context: anonymous/authenticated session
 Expected: xác nhận theo request source, route policy và exception loopback thực tế
 ```
 
+### Kết quả tham chiếu ngày 24/12
+
+Các ghi nhận dưới đây thuộc lượt kiểm thử ngày 24/12. Khi dùng lại để nghiệm thu, đối chiếu với bản dựng và dữ liệu thực tế của lượt mới.
+
 | Hạng mục | Expected | Actual | Trạng thái | Ảnh / log Network |
 | :--- | :--- | :--- | :--- | :--- |
-| Điều kiện môi trường | Docker/Backend/API Lab 18080 sẵn sàng và DB lab xác định | Người thực hiện Lê Khắc Huy (FE). App/DB/rule-worker đang chạy; app/DB Docker healthy. App đã start `2026-12-24T02:14:29Z`, DB đã start `2026-12-24T02:14:19Z`. `GET /api/health` qua `127.0.0.1:18080` trả HTTP 200. Pipeline health trong app container (`127.0.0.1:8080/api/pipeline/health`) trả HTTP 200 với `state=running`; cùng endpoint qua host port 18080 từng trả `LOGIN_REQUIRED` trong snapshot này. Route có exception loopback nên kết quả còn phụ thuộc source IP/request path và chưa được coi là ma trận auth cuối | Một phần | [Log auth/SSE](n42-78-auth-sse-test-20261224T0930ICT.log); ghi service/container/image và log startup của lượt demo |
-| API Lab | Hiển thị `HEALTHY` | Ghi nhận cũ trong guide/ảnh: API Lab hiển thị `HEALTHY`, SSE đã kết nối và 57 sự kiện; chưa có recheck độc lập của lượt 2026-12-24 | Cần xác nhận lại | `01-api-lab-healthy.png` và response health/API của lượt mới |
-| Cisco UP/DOWN | UI khớp locator/bộ mẫu N42-74 đã xác nhận | Có ghi nhận dữ liệu khác hostname/thời gian/UUID trong lượt cũ; hiện chưa có JSON/Network đối chiếu locator của lượt mới | Chưa xác nhận; không dùng `Đạt` | `02-cisco-filter.png`; cần JSON danh sách và locator thực của lượt mới |
-| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | Lượt cũ ghi nhận `GigabitEthernet0/1` và UUID khác bộ mẫu trong tài liệu guide; cần đối chiếu trực tiếp JSON detail của lượt mới | Chưa xác nhận; không dùng `Đạt` | `03-detail-up.png`, `04-detail-down.png`; cần JSON detail và received_at/event_timestamp |
-| Phân trang | `1 → 2 → 1`, ID đúng thứ tự, không trùng giữa hai trang | Đã cung cấp video `05-page-1-2-1.mp4` | Đã kiểm chứng | frontend\docs\05-page-1-2-1.mp4 |
+| Điều kiện môi trường | Docker/Backend/API Lab 18080 sẵn sàng và DB lab xác định | Người thực hiện Lê Khắc Huy (FE). App/DB/rule-worker đang chạy; app/DB Docker healthy. App đã start `2026-12-24T02:14:29Z`, DB đã start `2026-12-24T02:14:19Z`. `GET /api/health` qua `127.0.0.1:18080` trả HTTP 200. Pipeline health trong app container (`127.0.0.1:8080/api/pipeline/health`) trả HTTP 200 với `state=running`; cùng endpoint qua host port 18080 từng trả `LOGIN_REQUIRED` trong snapshot này. Route có exception loopback nên kết quả còn phụ thuộc source IP/request path và chưa được coi là ma trận auth cuối | Một phần | Ghi service/container/image và log startup của lượt demo. Tệp log auth/SSE của lượt 24/12 chưa có trong repo. |
+| API Lab | Hiển thị `HEALTHY` | Ghi nhận cũ trong guide/ảnh: API Lab hiển thị `HEALTHY`, SSE đã kết nối và 57 sự kiện; chưa có recheck độc lập của lượt 2026-12-24 | Cần xác nhận lại | [01-api-lab-healthy.png](../../docs/evidence/n42-78/01-api-lab-healthy.png) và response health/API của lượt mới |
+| Cisco UP/DOWN | UI khớp locator/bộ mẫu N42-74 đã xác nhận | Có ghi nhận dữ liệu khác hostname/thời gian/UUID trong lượt cũ; hiện chưa có JSON/Network đối chiếu locator của lượt mới | Chưa xác nhận; không dùng `Đạt` | [02-cisco-filter.png](../../docs/evidence/n42-78/02-cisco-filter.png); cần JSON danh sách và locator thực của lượt mới |
+| Chi tiết UP/DOWN | Trường UI khớp JSON sự kiện chuẩn hóa | Lượt cũ ghi nhận `GigabitEthernet0/1` và UUID khác bộ mẫu trong tài liệu guide; cần đối chiếu trực tiếp JSON detail của lượt mới | Chưa xác nhận; không dùng `Đạt` | [03-detail-up.png](../../docs/evidence/n42-78/03-detail-up.png), [04-detail-down.png](../../docs/evidence/n42-78/04-detail-down.png); cần JSON detail và received_at/event_timestamp |
+| Phân trang | `1 → 2 → 1`, ID đúng thứ tự, không trùng giữa hai trang | Đã cung cấp video `05-page-1-2-1.mp4` | Đã kiểm chứng | [Video QA](../../docs/evidence/n42-78/05-page-1-2-1.mp4) |
 | SSE | UI cập nhật theo sự kiện của lượt chạy; authenticated request stream không lỗi và payload event được nhận | Authenticated stream đã xác minh HTTP 200 và nhận ready/cursor/keep-alive; chưa xác minh payload event/UI update trong lượt có replay có auth | Chưa xác minh cập nhật UI theo event | Lưu HAR/Network, response stream, timestamp và event ID; không ghi `Đạt` nếu thiếu payload/event |
-| Phân quyền | Kết quả theo ma trận quyền đã duyệt | Test 2026-12-24 09:30 ICT: chưa đăng nhập → `/api/v1/events`, `/api/v1/events/stream`, `/api/v1/devices`, `/api/pipeline/health` đều HTTP 401. `n42-admin` login `/api/auth/login` HTTP 200, `/api/auth/me` HTTP 200 với role `admin`, GET `/api/v1/events` và `/api/v1/devices` HTTP 200. Viewer test: tài khoản `viewer` tồn tại đã reset password tạm và active; login `/api/auth/login` và `/api/auth/me` (role `viewer`) HTTP 200, GET `/api/v1/events` HTTP 200, GET `/api/v1/devices` và `/api/pipeline/health` HTTP 403. Matrix endpoint còn lại: unauth tất cả route đọc đã test → 401; admin alerts/rules/users/udp-sources/devices/pipeline health/event raws/alert stream → 200; viewer alerts/rules/statistics/alert stream → 200, users/udp-sources/devices/pipeline health/event raws → 403; statistics `bucket=1h` 200 cho admin/viewer. Alert changes `after=0` và statistics `bucket=hour` là invalid/422, không phải kết quả phân quyền | Đạt cho các route đọc/role đã test; mutation endpoints chưa được thực hiện để tránh thay đổi dữ liệu | Không lưu password/cookie; xem [log auth/SSE/endpoint matrix](n42-78-auth-sse-test-20261224T0930ICT.log) |
+| Phân quyền | Kết quả theo ma trận quyền đã duyệt | Test 2026-12-24 09:30 ICT: chưa đăng nhập → `/api/v1/events`, `/api/v1/events/stream`, `/api/v1/devices`, `/api/pipeline/health` đều HTTP 401. `n42-admin` login `/api/auth/login` HTTP 200, `/api/auth/me` HTTP 200 với role `admin`, GET `/api/v1/events` và `/api/v1/devices` HTTP 200. Viewer test: tài khoản `viewer` tồn tại đã reset password tạm và active; login `/api/auth/login` và `/api/auth/me` (role `viewer`) HTTP 200, GET `/api/v1/events` HTTP 200, GET `/api/v1/devices` và `/api/pipeline/health` HTTP 403. Matrix endpoint còn lại: unauth tất cả route đọc đã test → 401; admin alerts/rules/users/udp-sources/devices/pipeline health/event raws/alert stream → 200; viewer alerts/rules/statistics/alert stream → 200, users/udp-sources/devices/pipeline health/event raws → 403; statistics `bucket=1h` 200 cho admin/viewer. Alert changes `after=0` và statistics `bucket=hour` là invalid/422, không phải kết quả phân quyền | Đạt cho các route đọc/role đã test; mutation endpoints chưa được thực hiện để tránh thay đổi dữ liệu | Kết quả HTTP của lượt 24/12 được ghi tại cột kết quả. Cần bổ sung bản log đã che thông tin xác thực nếu dùng làm minh chứng nghiệm thu. |
 
 

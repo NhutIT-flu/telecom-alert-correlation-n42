@@ -3,7 +3,7 @@
 | Nội dung | Thông tin |
 | --- | --- |
 | Ticket | [N42-83](https://nhutp2945-1793259952237.atlassian.net/browse/N42-83) — [BE1] [Tích hợp] - Bàn giao luồng UDP, REST và nhập tệp vào hàng đợi chuẩn hóa |
-| Tài liệu bằng chứng đi kèm | `N42-CICD/N42-83_INGEST_HANDOFF.md` |
+| Tài liệu bằng chứng đi kèm | `docs/handoffs/N42-83_INGEST_HANDOFF.md` |
 | Nhánh & SHA kiểm chứng mới nhất | `feature/N42-83-ingest-handoff` · `ee9a2e2b60664da4f4dd25ff48e0bdd4b6f7711f` (`ee9a2e2`) |
 | Shell hỗ trợ | Windows PowerShell 5.1 tại thư mục gốc repo `D:\hkdn` |
 
