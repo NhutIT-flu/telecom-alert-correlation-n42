@@ -1,0 +1,798 @@
+{
+  "ticket": "N42-113",
+  "overall_status": "PASS",
+  "started_at_utc": "2026-12-25T14:16:33.646351+00:00",
+  "finished_at_utc": "2026-12-25T14:17:05.373049+00:00",
+  "git_branch": "feature/N42-113-storage-v2-migration-upgrade",
+  "base_commit_sha": "35f53ae91f272339927a42af99f5425da7726a4e",
+  "timescaledb_image": "timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731",
+  "runner_sha256": "f349c21e9b8f6d474b8757348e3a0b7ad7dd5411e05b23bc3b143af056246eeb",
+  "reconcile_sql_sha256": "a99fb2da5da9598a4e466ba8b3d7225e2ebc526751402ed386bbe65e7645671a",
+  "migration_manifest": [
+    {
+      "sequence_no": 1,
+      "version": "20261201_01_storage_v2_fresh",
+      "script_path": "docker/migrations/20261201_n42_storage_v2_fresh.sql",
+      "sha256": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+      "is_baseline": true
+    },
+    {
+      "sequence_no": 2,
+      "version": "20261210_01_n42_38_activation_guard",
+      "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+      "sha256": "611f6dd1460068a5e5b9041286e75a8e8a1110db266fef683d25506e96c8ce49",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 3,
+      "version": "20261210_02_n42_38_seed_rules",
+      "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+      "sha256": "e20566db9904ed684493e3da8770f8c78bcd0a92637af10baa3f785e5b4f5fd2",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 4,
+      "version": "20261210_03_n42_65_evidence_roles",
+      "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+      "sha256": "94687c3c3ae290424d8cdec4c6a690c23262b15ab9314878d16c94b91a559d99",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 5,
+      "version": "20261213_01_n42_67_events_query_index",
+      "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+      "sha256": "4bd16dfafd79095876f74754cd642e0926bd1e0371f3e105d721563d7ba18b9b",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 6,
+      "version": "20261213_02_default_rules",
+      "script_path": "docker/default-rules.sql",
+      "sha256": "2f3c29ca0d14e078c30c9c4aa87474d06fb64983e58bf6290c10121276b8fc75",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 7,
+      "version": "20261215_01_n42_004_event_stream",
+      "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+      "sha256": "48a5852a36da3f2a2c889898530e11ee7dccfa8481aebd338ff617eef3ddae90",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 8,
+      "version": "20261215_02_n42_alert_stream",
+      "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+      "sha256": "1b66790fa4475540cff7f68c92eb637e322dcfeabc81a319ab30b07350e79c21",
+      "is_baseline": false
+    },
+    {
+      "sequence_no": 9,
+      "version": "20261215_03_n42_user_auth",
+      "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+      "sha256": "969464312be025134833aa36ea57dc7d7814a2a3dc66389987abdcc63051741d",
+      "is_baseline": false
+    }
+  ],
+  "scenario_a_existing_lab_volume_clone": {
+    "executed": true,
+    "passed": true,
+    "source_volume_readonly": "telecom-alert-correlation-n42_n42-db-data",
+    "before_tables": [
+      "alert_events",
+      "alert_state_history",
+      "alerts",
+      "devices",
+      "events",
+      "pipeline_runtime_status",
+      "raw_syslogs",
+      "rule_group_states",
+      "rules"
+    ],
+    "after_tables": [
+      "alert_events",
+      "alert_state_history",
+      "alert_stream_counter",
+      "alert_stream_outbox",
+      "alerts",
+      "devices",
+      "event_stream_counter",
+      "event_stream_outbox",
+      "events",
+      "n42_security_audit",
+      "n42_user_roles",
+      "n42_users",
+      "n42_web_sessions",
+      "pipeline_runtime_status",
+      "raw_syslogs",
+      "rule_group_states",
+      "rules"
+    ],
+    "before_row_counts": {
+      "alert_events": 0,
+      "alert_state_history": 0,
+      "alerts": 0,
+      "devices": 0,
+      "events": 10,
+      "pipeline_runtime_status": 0,
+      "raw_syslogs": 10,
+      "rule_group_states": 0,
+      "rules": 0
+    },
+    "after_row_counts": {
+      "alert_events": 0,
+      "alert_state_history": 0,
+      "alert_stream_counter": 1,
+      "alert_stream_outbox": 0,
+      "alerts": 0,
+      "devices": 0,
+      "event_stream_counter": 1,
+      "event_stream_outbox": 0,
+      "events": 10,
+      "n42_security_audit": 0,
+      "n42_user_roles": 0,
+      "n42_users": 0,
+      "n42_web_sessions": 0,
+      "pipeline_runtime_status": 0,
+      "raw_syslogs": 10,
+      "rule_group_states": 0,
+      "rules": 1
+    },
+    "before_digests": {
+      "devices": "empty",
+      "raw_syslogs": "8220a82708b234441e0303dc3728e966",
+      "events": "c3e0e1e6b88cc55a46c93a32fa28327d",
+      "alerts": "empty",
+      "alert_events": "empty",
+      "alert_state_history": "empty"
+    },
+    "after_digests": {
+      "devices": "empty",
+      "raw_syslogs": "8220a82708b234441e0303dc3728e966",
+      "events": "c3e0e1e6b88cc55a46c93a32fa28327d",
+      "alerts": "empty",
+      "alert_events": "empty",
+      "alert_state_history": "empty"
+    },
+    "first_run_outcomes": [
+      {
+        "sequence_no": 1,
+        "version": "20261201_01_storage_v2_fresh",
+        "script_path": "docker/migrations/20261201_n42_storage_v2_fresh.sql",
+        "checksum_sha256": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+        "action": "baseline_adopted",
+        "execution_ms": 7
+      },
+      {
+        "sequence_no": 2,
+        "version": "20261210_01_n42_38_activation_guard",
+        "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+        "checksum_sha256": "611f6dd1460068a5e5b9041286e75a8e8a1110db266fef683d25506e96c8ce49",
+        "action": "applied",
+        "execution_ms": 2
+      },
+      {
+        "sequence_no": 3,
+        "version": "20261210_02_n42_38_seed_rules",
+        "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+        "checksum_sha256": "e20566db9904ed684493e3da8770f8c78bcd0a92637af10baa3f785e5b4f5fd2",
+        "action": "applied",
+        "execution_ms": 3
+      },
+      {
+        "sequence_no": 4,
+        "version": "20261210_03_n42_65_evidence_roles",
+        "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+        "checksum_sha256": "94687c3c3ae290424d8cdec4c6a690c23262b15ab9314878d16c94b91a559d99",
+        "action": "applied",
+        "execution_ms": 3
+      },
+      {
+        "sequence_no": 5,
+        "version": "20261213_01_n42_67_events_query_index",
+        "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+        "checksum_sha256": "4bd16dfafd79095876f74754cd642e0926bd1e0371f3e105d721563d7ba18b9b",
+        "action": "applied",
+        "execution_ms": 1
+      },
+      {
+        "sequence_no": 6,
+        "version": "20261213_02_default_rules",
+        "script_path": "docker/default-rules.sql",
+        "checksum_sha256": "2f3c29ca0d14e078c30c9c4aa87474d06fb64983e58bf6290c10121276b8fc75",
+        "action": "applied",
+        "execution_ms": 1
+      },
+      {
+        "sequence_no": 7,
+        "version": "20261215_01_n42_004_event_stream",
+        "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+        "checksum_sha256": "48a5852a36da3f2a2c889898530e11ee7dccfa8481aebd338ff617eef3ddae90",
+        "action": "applied",
+        "execution_ms": 42
+      },
+      {
+        "sequence_no": 8,
+        "version": "20261215_02_n42_alert_stream",
+        "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+        "checksum_sha256": "1b66790fa4475540cff7f68c92eb637e322dcfeabc81a319ab30b07350e79c21",
+        "action": "applied",
+        "execution_ms": 58
+      },
+      {
+        "sequence_no": 9,
+        "version": "20261215_03_n42_user_auth",
+        "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+        "checksum_sha256": "969464312be025134833aa36ea57dc7d7814a2a3dc66389987abdcc63051741d",
+        "action": "applied",
+        "execution_ms": 77
+      }
+    ],
+    "second_run_outcomes": [
+      {
+        "sequence_no": 1,
+        "version": "20261201_01_storage_v2_fresh",
+        "script_path": "docker/migrations/20261201_n42_storage_v2_fresh.sql",
+        "checksum_sha256": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 2,
+        "version": "20261210_01_n42_38_activation_guard",
+        "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+        "checksum_sha256": "611f6dd1460068a5e5b9041286e75a8e8a1110db266fef683d25506e96c8ce49",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 3,
+        "version": "20261210_02_n42_38_seed_rules",
+        "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+        "checksum_sha256": "e20566db9904ed684493e3da8770f8c78bcd0a92637af10baa3f785e5b4f5fd2",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 4,
+        "version": "20261210_03_n42_65_evidence_roles",
+        "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+        "checksum_sha256": "94687c3c3ae290424d8cdec4c6a690c23262b15ab9314878d16c94b91a559d99",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 5,
+        "version": "20261213_01_n42_67_events_query_index",
+        "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+        "checksum_sha256": "4bd16dfafd79095876f74754cd642e0926bd1e0371f3e105d721563d7ba18b9b",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 6,
+        "version": "20261213_02_default_rules",
+        "script_path": "docker/default-rules.sql",
+        "checksum_sha256": "2f3c29ca0d14e078c30c9c4aa87474d06fb64983e58bf6290c10121276b8fc75",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 7,
+        "version": "20261215_01_n42_004_event_stream",
+        "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+        "checksum_sha256": "48a5852a36da3f2a2c889898530e11ee7dccfa8481aebd338ff617eef3ddae90",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 8,
+        "version": "20261215_02_n42_alert_stream",
+        "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+        "checksum_sha256": "1b66790fa4475540cff7f68c92eb637e322dcfeabc81a319ab30b07350e79c21",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 9,
+        "version": "20261215_03_n42_user_auth",
+        "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+        "checksum_sha256": "969464312be025134833aa36ea57dc7d7814a2a3dc66389987abdcc63051741d",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      }
+    ],
+    "rerun_all_skipped": true,
+    "rerun_digests_unchanged": true,
+    "comparison": {
+      "passed": true,
+      "preserved_row_count_diffs": {},
+      "rules_count": {
+        "before": 0,
+        "after": 1,
+        "decreased": false
+      },
+      "data_digest_diffs": {},
+      "post_invariant_violations": {},
+      "missing_expected_tables": [],
+      "missing_n42_67_indexes": [],
+      "has_effective_ts_column": true
+    },
+    "app_role_verification": {
+      "connected_as": [
+        "n42_app",
+        "n42"
+      ],
+      "can_select_events_count": 10,
+      "can_select_event_outbox_count": 0,
+      "truncate_events_denied": true,
+      "truncate_events_sqlstate": "42501",
+      "delete_raw_syslogs_denied": true,
+      "delete_raw_syslogs_sqlstate": "42501",
+      "update_security_audit_denied": true,
+      "update_security_audit_sqlstate": "42501",
+      "app_role_cannot_access_n42_meta": true,
+      "n42_meta_sqlstate": "42501",
+      "can_delete_expired_event_outbox": true,
+      "can_delete_expired_alert_outbox": true,
+      "passed": true
+    }
+  },
+  "scenario_b_populated_multichunk_upgrade": {
+    "passed": true,
+    "baseline_verify_9_tables_ok": true,
+    "before_tables": [
+      "alert_events",
+      "alert_state_history",
+      "alerts",
+      "devices",
+      "events",
+      "pipeline_runtime_status",
+      "raw_syslogs",
+      "rule_group_states",
+      "rules"
+    ],
+    "after_tables": [
+      "alert_events",
+      "alert_state_history",
+      "alert_stream_counter",
+      "alert_stream_outbox",
+      "alerts",
+      "devices",
+      "event_stream_counter",
+      "event_stream_outbox",
+      "events",
+      "n42_security_audit",
+      "n42_user_roles",
+      "n42_users",
+      "n42_web_sessions",
+      "pipeline_runtime_status",
+      "raw_syslogs",
+      "rule_group_states",
+      "rules"
+    ],
+    "before_hypertables": [
+      {
+        "hypertable_name": "events",
+        "compression_enabled": false,
+        "dimension_column": "received_at",
+        "chunk_time_interval": "1 day",
+        "chunk_count": 3
+      }
+    ],
+    "after_hypertables": [
+      {
+        "hypertable_name": "events",
+        "compression_enabled": false,
+        "dimension_column": "received_at",
+        "chunk_time_interval": "1 day",
+        "chunk_count": 3
+      }
+    ],
+    "before_row_counts": {
+      "alert_events": 3,
+      "alert_state_history": 4,
+      "alerts": 2,
+      "devices": 2,
+      "events": 4,
+      "pipeline_runtime_status": 2,
+      "raw_syslogs": 7,
+      "rule_group_states": 1,
+      "rules": 1
+    },
+    "after_row_counts": {
+      "alert_events": 3,
+      "alert_state_history": 4,
+      "alert_stream_counter": 1,
+      "alert_stream_outbox": 0,
+      "alerts": 2,
+      "devices": 2,
+      "event_stream_counter": 1,
+      "event_stream_outbox": 0,
+      "events": 4,
+      "n42_security_audit": 0,
+      "n42_user_roles": 0,
+      "n42_users": 0,
+      "n42_web_sessions": 0,
+      "pipeline_runtime_status": 2,
+      "raw_syslogs": 7,
+      "rule_group_states": 1,
+      "rules": 2
+    },
+    "raw_parse_status_breakdown": {
+      "failed": 1,
+      "partial": 1,
+      "pending": 1,
+      "reused": 1,
+      "success": 3
+    },
+    "before_digests": {
+      "devices": "2e691e41e8a0c0748bf70c732b7069bc",
+      "raw_syslogs": "d20817d5b00940e31bbe1145009ae0e0",
+      "events": "00db25234fc3e1991eb2974c54f41731",
+      "alerts": "fe5ee58feba493f7faf3adf61facb3f9",
+      "alert_events": "b84a10fb919a35e6711f77f3e908a78f",
+      "alert_state_history": "9c17d5267d1608633f3bfc875df32af8"
+    },
+    "after_digests": {
+      "devices": "2e691e41e8a0c0748bf70c732b7069bc",
+      "raw_syslogs": "d20817d5b00940e31bbe1145009ae0e0",
+      "events": "00db25234fc3e1991eb2974c54f41731",
+      "alerts": "fe5ee58feba493f7faf3adf61facb3f9",
+      "alert_events": "b84a10fb919a35e6711f77f3e908a78f",
+      "alert_state_history": "9c17d5267d1608633f3bfc875df32af8"
+    },
+    "first_run_outcomes": [
+      {
+        "sequence_no": 1,
+        "version": "20261201_01_storage_v2_fresh",
+        "script_path": "docker/migrations/20261201_n42_storage_v2_fresh.sql",
+        "checksum_sha256": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+        "action": "baseline_adopted",
+        "execution_ms": 15
+      },
+      {
+        "sequence_no": 2,
+        "version": "20261210_01_n42_38_activation_guard",
+        "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+        "checksum_sha256": "611f6dd1460068a5e5b9041286e75a8e8a1110db266fef683d25506e96c8ce49",
+        "action": "applied",
+        "execution_ms": 3
+      },
+      {
+        "sequence_no": 3,
+        "version": "20261210_02_n42_38_seed_rules",
+        "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+        "checksum_sha256": "e20566db9904ed684493e3da8770f8c78bcd0a92637af10baa3f785e5b4f5fd2",
+        "action": "applied",
+        "execution_ms": 3
+      },
+      {
+        "sequence_no": 4,
+        "version": "20261210_03_n42_65_evidence_roles",
+        "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+        "checksum_sha256": "94687c3c3ae290424d8cdec4c6a690c23262b15ab9314878d16c94b91a559d99",
+        "action": "applied",
+        "execution_ms": 5
+      },
+      {
+        "sequence_no": 5,
+        "version": "20261213_01_n42_67_events_query_index",
+        "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+        "checksum_sha256": "4bd16dfafd79095876f74754cd642e0926bd1e0371f3e105d721563d7ba18b9b",
+        "action": "applied",
+        "execution_ms": 313
+      },
+      {
+        "sequence_no": 6,
+        "version": "20261213_02_default_rules",
+        "script_path": "docker/default-rules.sql",
+        "checksum_sha256": "2f3c29ca0d14e078c30c9c4aa87474d06fb64983e58bf6290c10121276b8fc75",
+        "action": "applied",
+        "execution_ms": 2
+      },
+      {
+        "sequence_no": 7,
+        "version": "20261215_01_n42_004_event_stream",
+        "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+        "checksum_sha256": "48a5852a36da3f2a2c889898530e11ee7dccfa8481aebd338ff617eef3ddae90",
+        "action": "applied",
+        "execution_ms": 51
+      },
+      {
+        "sequence_no": 8,
+        "version": "20261215_02_n42_alert_stream",
+        "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+        "checksum_sha256": "1b66790fa4475540cff7f68c92eb637e322dcfeabc81a319ab30b07350e79c21",
+        "action": "applied",
+        "execution_ms": 64
+      },
+      {
+        "sequence_no": 9,
+        "version": "20261215_03_n42_user_auth",
+        "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+        "checksum_sha256": "969464312be025134833aa36ea57dc7d7814a2a3dc66389987abdcc63051741d",
+        "action": "applied",
+        "execution_ms": 87
+      }
+    ],
+    "second_run_outcomes": [
+      {
+        "sequence_no": 1,
+        "version": "20261201_01_storage_v2_fresh",
+        "script_path": "docker/migrations/20261201_n42_storage_v2_fresh.sql",
+        "checksum_sha256": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 2,
+        "version": "20261210_01_n42_38_activation_guard",
+        "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+        "checksum_sha256": "611f6dd1460068a5e5b9041286e75a8e8a1110db266fef683d25506e96c8ce49",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 3,
+        "version": "20261210_02_n42_38_seed_rules",
+        "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+        "checksum_sha256": "e20566db9904ed684493e3da8770f8c78bcd0a92637af10baa3f785e5b4f5fd2",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 4,
+        "version": "20261210_03_n42_65_evidence_roles",
+        "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+        "checksum_sha256": "94687c3c3ae290424d8cdec4c6a690c23262b15ab9314878d16c94b91a559d99",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 5,
+        "version": "20261213_01_n42_67_events_query_index",
+        "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+        "checksum_sha256": "4bd16dfafd79095876f74754cd642e0926bd1e0371f3e105d721563d7ba18b9b",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 6,
+        "version": "20261213_02_default_rules",
+        "script_path": "docker/default-rules.sql",
+        "checksum_sha256": "2f3c29ca0d14e078c30c9c4aa87474d06fb64983e58bf6290c10121276b8fc75",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 7,
+        "version": "20261215_01_n42_004_event_stream",
+        "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+        "checksum_sha256": "48a5852a36da3f2a2c889898530e11ee7dccfa8481aebd338ff617eef3ddae90",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 8,
+        "version": "20261215_02_n42_alert_stream",
+        "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+        "checksum_sha256": "1b66790fa4475540cff7f68c92eb637e322dcfeabc81a319ab30b07350e79c21",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 9,
+        "version": "20261215_03_n42_user_auth",
+        "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+        "checksum_sha256": "969464312be025134833aa36ea57dc7d7814a2a3dc66389987abdcc63051741d",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      }
+    ],
+    "rerun_all_skipped": true,
+    "checksum_tamper_rejected": true,
+    "raw_sql_rerun_results": [
+      {
+        "version": "20261210_01_n42_38_activation_guard",
+        "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261210_02_n42_38_seed_rules",
+        "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261210_03_n42_65_evidence_roles",
+        "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261213_01_n42_67_events_query_index",
+        "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261213_02_default_rules",
+        "script_path": "docker/default-rules.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261215_01_n42_004_event_stream",
+        "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261215_02_n42_alert_stream",
+        "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+        "exit_code": 0
+      },
+      {
+        "version": "20261215_03_n42_user_auth",
+        "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+        "exit_code": 0
+      }
+    ],
+    "raw_sql_rerun_preserved_digests": true,
+    "comparison": {
+      "passed": true,
+      "preserved_row_count_diffs": {},
+      "rules_count": {
+        "before": 1,
+        "after": 2,
+        "decreased": false
+      },
+      "data_digest_diffs": {},
+      "post_invariant_violations": {},
+      "missing_expected_tables": [],
+      "missing_n42_67_indexes": [],
+      "has_effective_ts_column": true
+    },
+    "post_upgrade_feature_checks": {
+      "effective_ts_by_time_status": [
+        {
+          "time_status": "parsed",
+          "count": 3,
+          "all_match": true
+        },
+        {
+          "time_status": "unknown",
+          "count": 1,
+          "all_match": true
+        }
+      ],
+      "alert_open_evidence_view": {
+        "current_evidence_count": 1,
+        "current_trigger_count": 1
+      },
+      "n42_65_trigger_role_and_stream_outbox_probe_ok": true,
+      "passed": true
+    },
+    "app_role_verification": {
+      "connected_as": [
+        "n42_pipeline_app",
+        "n42_pipeline"
+      ],
+      "can_select_events_count": 4,
+      "can_select_event_outbox_count": 0,
+      "truncate_events_denied": true,
+      "truncate_events_sqlstate": "42501",
+      "delete_raw_syslogs_denied": true,
+      "delete_raw_syslogs_sqlstate": "42501",
+      "update_security_audit_denied": true,
+      "update_security_audit_sqlstate": "42501",
+      "app_role_cannot_access_n42_meta": true,
+      "n42_meta_sqlstate": "42501",
+      "can_delete_expired_event_outbox": true,
+      "can_delete_expired_alert_outbox": true,
+      "passed": true
+    }
+  },
+  "scenario_c_failure_rollback_and_recovery": {
+    "passed": true,
+    "failure_captured": {
+      "caught": true,
+      "failed_version": "20261213_01_n42_67_events_query_index",
+      "failed_script": "docker/migrations/20261213_n42_67_events_query_index.sql",
+      "sqlstate": "42P07",
+      "message": "Migration 20261213_01_n42_67_events_query_index (docker/migrations/20261213_n42_67_events_query_index.sql) thất bại [SQLSTATE=42P07]: relation \"events\" already exists\n"
+    },
+    "recorded_versions_after_failure": [
+      "20261201_01_storage_v2_fresh",
+      "20261210_01_n42_38_activation_guard",
+      "20261210_02_n42_38_seed_rules",
+      "20261210_03_n42_65_evidence_roles"
+    ],
+    "partial_step5_ddl_rolled_back": true,
+    "data_digests_intact_after_failure": true,
+    "rollback_via_pre_upgrade_dump_matches_baseline": true,
+    "resume_after_fix_outcomes": [
+      {
+        "sequence_no": 1,
+        "version": "20261201_01_storage_v2_fresh",
+        "script_path": "docker/migrations/20261201_n42_storage_v2_fresh.sql",
+        "checksum_sha256": "a704a4ea8fccf821570c1cf13466e0ab1aa4cebbd03a04373377fbcac1f1a413",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 2,
+        "version": "20261210_01_n42_38_activation_guard",
+        "script_path": "docker/migrations/20261210_n42_38_activation_guard.sql",
+        "checksum_sha256": "611f6dd1460068a5e5b9041286e75a8e8a1110db266fef683d25506e96c8ce49",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 3,
+        "version": "20261210_02_n42_38_seed_rules",
+        "script_path": "docker/migrations/20261210_n42_38_seed_rules.sql",
+        "checksum_sha256": "e20566db9904ed684493e3da8770f8c78bcd0a92637af10baa3f785e5b4f5fd2",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 4,
+        "version": "20261210_03_n42_65_evidence_roles",
+        "script_path": "docker/migrations/20261210_n42_65_evidence_roles.sql",
+        "checksum_sha256": "94687c3c3ae290424d8cdec4c6a690c23262b15ab9314878d16c94b91a559d99",
+        "action": "skipped_already_applied",
+        "execution_ms": 0
+      },
+      {
+        "sequence_no": 5,
+        "version": "20261213_01_n42_67_events_query_index",
+        "script_path": "docker/migrations/20261213_n42_67_events_query_index.sql",
+        "checksum_sha256": "4bd16dfafd79095876f74754cd642e0926bd1e0371f3e105d721563d7ba18b9b",
+        "action": "applied",
+        "execution_ms": 346
+      },
+      {
+        "sequence_no": 6,
+        "version": "20261213_02_default_rules",
+        "script_path": "docker/default-rules.sql",
+        "checksum_sha256": "2f3c29ca0d14e078c30c9c4aa87474d06fb64983e58bf6290c10121276b8fc75",
+        "action": "applied",
+        "execution_ms": 4
+      },
+      {
+        "sequence_no": 7,
+        "version": "20261215_01_n42_004_event_stream",
+        "script_path": "docker/migrations/20261215_n42_004_event_stream.sql",
+        "checksum_sha256": "48a5852a36da3f2a2c889898530e11ee7dccfa8481aebd338ff617eef3ddae90",
+        "action": "applied",
+        "execution_ms": 58
+      },
+      {
+        "sequence_no": 8,
+        "version": "20261215_02_n42_alert_stream",
+        "script_path": "docker/migrations/20261215_n42_alert_stream.sql",
+        "checksum_sha256": "1b66790fa4475540cff7f68c92eb637e322dcfeabc81a319ab30b07350e79c21",
+        "action": "applied",
+        "execution_ms": 68
+      },
+      {
+        "sequence_no": 9,
+        "version": "20261215_03_n42_user_auth",
+        "script_path": "docker/migrations/20261215_n42_user_auth.sql",
+        "checksum_sha256": "969464312be025134833aa36ea57dc7d7814a2a3dc66389987abdcc63051741d",
+        "action": "applied",
+        "execution_ms": 80
+      }
+    ],
+    "resume_comparison": {
+      "passed": true,
+      "preserved_row_count_diffs": {},
+      "rules_count": {
+        "before": 1,
+        "after": 2,
+        "decreased": false
+      },
+      "data_digest_diffs": {},
+      "post_invariant_violations": {},
+      "missing_expected_tables": [],
+      "missing_n42_67_indexes": [],
+      "has_effective_ts_column": true
+    }
+  }
+}

@@ -1,0 +1,644 @@
+==============================================================================
+[2026-12-25T14:16:33.704367+00:00] N42-113 STORAGE V2 MIGRATION UPGRADE VERIFICATION
+==============================================================================
+Git Branch : feature/N42-113-storage-v2-migration-upgrade
+Base SHA   : 35f53ae91f272339927a42af99f5425da7726a4e
+DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
+==============================================================================
+[2026-12-25T14:16:33.704384+00:00] SCENARIO A — CLONE VOLUME LAB HIỆN HỮU & NÂNG CẤP STORAGE V2
+==============================================================================
+1. Sao chép chỉ đọc từ volume 'telecom-alert-correlation-n42_n42-db-data' sang 'n42-113-volcopy-b4701becd6'...
+--- SQL đối soát TRƯỚC nâng cấp (Bản sao volume lab) ---
+ database_name | checked_by |                                        pg_version                                        
+---------------+------------+------------------------------------------------------------------------------------------
+ n42           | n42        | PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+   extname   | extversion 
+-------------+------------
+ plpgsql     | 1.0
+ timescaledb | 2.31.0
+(2 rows)
+
+ migration_tracking_table 
+--------------------------
+ not_initialized
+(1 row)
+
+       table_name        
+-------------------------
+ alert_events
+ alert_state_history
+ alerts
+ devices
+ events
+ pipeline_runtime_status
+ raw_syslogs
+ rule_group_states
+ rules
+(9 rows)
+
+       view_name       
+-----------------------
+ alert_evidence_counts
+(1 row)
+
+ hypertable_schema | hypertable_name | compression_enabled | partition_column | chunk_interval | chunk_count 
+-------------------+-----------------+---------------------+------------------+----------------+-------------
+ public            | events          | f                   | received_at      | 1 day          |           1
+(1 row)
+
+     column_name      |        data_type         | is_nullable | is_generated 
+----------------------+--------------------------+-------------+--------------
+ id                   | uuid                     | NO          | NEVER
+ received_at          | timestamp with time zone | NO          | NEVER
+ creator_raw_id       | uuid                     | NO          | NEVER
+ event_time           | timestamp with time zone | YES         | NEVER
+ time_status          | character varying        | NO          | NEVER
+ device_id            | uuid                     | YES         | NEVER
+ event_type           | character varying        | YES         | NEVER
+ correlation_scope    | character varying        | NO          | NEVER
+ normalization_status | character varying        | NO          | NEVER
+ correlation_status   | character varying        | NO          | NEVER
+ attributes           | jsonb                    | NO          | NEVER
+ source_metadata      | jsonb                    | NO          | NEVER
+ correlation_details  | jsonb                    | NO          | NEVER
+ source_ip            | character varying        | YES         | NEVER
+ hostname             | character varying        | YES         | NEVER
+ facility             | smallint                 | YES         | NEVER
+ severity             | smallint                 | YES         | NEVER
+ vendor               | character varying        | YES         | NEVER
+ program              | character varying        | YES         | NEVER
+ mnemonic             | character varying        | YES         | NEVER
+ category             | character varying        | NO          | NEVER
+ message              | text                     | YES         | NEVER
+ effective_ts         | timestamp with time zone | YES         | ALWAYS
+(23 rows)
+
+        tablename        |                   indexname                    
+-------------------------+------------------------------------------------
+ alert_events            | idx_alert_events_current
+ alert_events            | idx_alert_events_event_v2
+ alert_events            | pk_alert_events_v2
+ alert_state_history     | alert_state_history_alert_id_state_version_key
+ alert_state_history     | alert_state_history_pkey
+ alert_state_history     | idx_alert_history_recorded
+ alerts                  | alerts_pkey
+ alerts                  | idx_alerts_evidence_review
+ alerts                  | idx_alerts_lifecycle_last_seen
+ alerts                  | idx_alerts_root_cause
+ alerts                  | idx_alerts_rule_revision
+ alerts                  | idx_incidents_host_last_seen
+ alerts                  | idx_incidents_severity
+ alerts                  | idx_incidents_status_last_seen
+ alerts                  | uq_alert_id_scope
+ alerts                  | uq_alerts_open_group
+ devices                 | devices_hostname_key
+ devices                 | devices_pkey
+ events                  | events_received_at_idx
+ events                  | idx_events_creator_raw_v2
+ events                  | idx_events_device_time_v2
+ events                  | idx_events_hostname_time_v2
+ events                  | idx_events_live_effective_ts_v2
+ events                  | idx_events_live_hostname_effective_ts_v2
+ events                  | idx_events_pending_v2
+ events                  | pk_events_v2
+ events                  | uq_events_scope_v2
+ pipeline_runtime_status | pipeline_runtime_status_pkey
+ raw_syslogs             | idx_raw_event_locator
+ raw_syslogs             | idx_raw_pending_scope_time
+ raw_syslogs             | raw_syslogs_pkey
+ raw_syslogs             | uq_raw_creator_identity_v2
+ raw_syslogs             | uq_raw_creator_per_event
+ rule_group_states       | idx_rule_group_due
+ rule_group_states       | idx_rule_group_event
+ rule_group_states       | rule_group_states_pkey
+ rules                   | rules_pkey
+ rules                   | uq_rules_key_version
+ rules                   | uq_rules_one_enabled_revision
+(39 rows)
+
+ table_name | conname | contype | convalidated 
+------------+---------+---------+--------------
+(0 rows)
+
+       table_name        | row_count 
+-------------------------+-----------
+ alert_events            |         0
+ alert_state_history     |         0
+ alerts                  |         0
+ devices                 |         0
+ events                  |        10
+ pipeline_runtime_status |         0
+ raw_syslogs             |        10
+ rule_group_states       |         0
+ rules                   |         0
+(9 rows)
+
+ correlation_scope | parse_status | row_count 
+-------------------+--------------+-----------
+ live              | success      |        10
+(1 row)
+
+ orphan_events_missing_creator | linked_raws_missing_event | unlinked_raws_with_locator | alert_events_missing_alert_or_scope | alert_events_missing_event_or_scope | alert_event_count_mismatch | alert_evidence_view_mismatch 
+-------------------------------+---------------------------+----------------------------+-------------------------------------+-------------------------------------+----------------------------+------------------------------
+                             0 |                         0 |                          0 |                                   0 |                                   0 |                          0 |                            0
+(1 row)
+
+        raw_syslogs_digest        |          events_digest           | alert_events_digest 
+----------------------------------+----------------------------------+---------------------
+ 8220a82708b234441e0303dc3728e966 | c3e0e1e6b88cc55a46c93a32fa28327d | empty
+(1 row)
+--- SQL đối soát SAU nâng cấp (Bản sao volume lab) ---
+ database_name | checked_by |                                        pg_version                                        
+---------------+------------+------------------------------------------------------------------------------------------
+ n42           | n42        | PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+   extname   | extversion 
+-------------+------------
+ plpgsql     | 1.0
+ timescaledb | 2.31.0
+(2 rows)
+
+ migration_tracking_table 
+--------------------------
+ present
+(1 row)
+
+       table_name        
+-------------------------
+ alert_events
+ alert_state_history
+ alert_stream_counter
+ alert_stream_outbox
+ alerts
+ devices
+ event_stream_counter
+ event_stream_outbox
+ events
+ n42_security_audit
+ n42_user_roles
+ n42_users
+ n42_web_sessions
+ pipeline_runtime_status
+ raw_syslogs
+ rule_group_states
+ rules
+(17 rows)
+
+       view_name       
+-----------------------
+ alert_evidence_counts
+(1 row)
+
+ hypertable_schema | hypertable_name | compression_enabled | partition_column | chunk_interval | chunk_count 
+-------------------+-----------------+---------------------+------------------+----------------+-------------
+ public            | events          | f                   | received_at      | 1 day          |           1
+(1 row)
+
+     column_name      |        data_type         | is_nullable | is_generated 
+----------------------+--------------------------+-------------+--------------
+ id                   | uuid                     | NO          | NEVER
+ received_at          | timestamp with time zone | NO          | NEVER
+ creator_raw_id       | uuid                     | NO          | NEVER
+ event_time           | timestamp with time zone | YES         | NEVER
+ time_status          | character varying        | NO          | NEVER
+ device_id            | uuid                     | YES         | NEVER
+ event_type           | character varying        | YES         | NEVER
+ correlation_scope    | character varying        | NO          | NEVER
+ normalization_status | character varying        | NO          | NEVER
+ correlation_status   | character varying        | NO          | NEVER
+ attributes           | jsonb                    | NO          | NEVER
+ source_metadata      | jsonb                    | NO          | NEVER
+ correlation_details  | jsonb                    | NO          | NEVER
+ source_ip            | character varying        | YES         | NEVER
+ hostname             | character varying        | YES         | NEVER
+ facility             | smallint                 | YES         | NEVER
+ severity             | smallint                 | YES         | NEVER
+ vendor               | character varying        | YES         | NEVER
+ program              | character varying        | YES         | NEVER
+ mnemonic             | character varying        | YES         | NEVER
+ category             | character varying        | NO          | NEVER
+ message              | text                     | YES         | NEVER
+ effective_ts         | timestamp with time zone | YES         | ALWAYS
+(23 rows)
+
+        tablename        |                            indexname                            
+-------------------------+-----------------------------------------------------------------
+ alert_events            | idx_alert_events_current
+ alert_events            | idx_alert_events_event_v2
+ alert_events            | pk_alert_events_v2
+ alert_state_history     | alert_state_history_alert_id_state_version_key
+ alert_state_history     | alert_state_history_pkey
+ alert_state_history     | idx_alert_history_recorded
+ alert_stream_counter    | alert_stream_counter_pkey
+ alert_stream_outbox     | alert_stream_outbox_alert_id_state_version_key
+ alert_stream_outbox     | alert_stream_outbox_host_seq_idx
+ alert_stream_outbox     | alert_stream_outbox_pkey
+ alert_stream_outbox     | alert_stream_outbox_rule_seq_idx
+ alert_stream_outbox     | alert_stream_outbox_scope_recorded_idx
+ alerts                  | alerts_pkey
+ alerts                  | idx_alerts_evidence_review
+ alerts                  | idx_alerts_lifecycle_last_seen
+ alerts                  | idx_alerts_root_cause
+ alerts                  | idx_alerts_rule_revision
+ alerts                  | idx_incidents_host_last_seen
+ alerts                  | idx_incidents_severity
+ alerts                  | idx_incidents_status_last_seen
+ alerts                  | uq_alert_id_scope
+ alerts                  | uq_alerts_open_group
+ devices                 | devices_hostname_key
+ devices                 | devices_pkey
+ event_stream_counter    | event_stream_counter_pkey
+ event_stream_outbox     | event_stream_outbox_event_id_event_received_at_correlation__key
+ event_stream_outbox     | event_stream_outbox_pkey
+ event_stream_outbox     | event_stream_outbox_scope_recorded_idx
+ events                  | events_received_at_idx
+ events                  | idx_events_creator_raw_v2
+ events                  | idx_events_device_time_v2
+ events                  | idx_events_hostname_time_v2
+ events                  | idx_events_live_effective_ts_v2
+ events                  | idx_events_live_hostname_effective_ts_v2
+ events                  | idx_events_pending_v2
+ events                  | pk_events_v2
+ events                  | uq_events_scope_v2
+ n42_security_audit      | n42_security_audit_pkey
+ n42_user_roles          | n42_user_roles_active
+ n42_user_roles          | n42_user_roles_pkey
+ n42_users               | n42_users_pkey
+ n42_users               | n42_users_username_key
+ n42_web_sessions        | n42_web_sessions_pkey
+ n42_web_sessions        | n42_web_sessions_user
+ pipeline_runtime_status | pipeline_runtime_status_pkey
+ raw_syslogs             | idx_raw_event_locator
+ raw_syslogs             | idx_raw_pending_scope_time
+ raw_syslogs             | raw_syslogs_pkey
+ raw_syslogs             | uq_raw_creator_identity_v2
+ raw_syslogs             | uq_raw_creator_per_event
+ rule_group_states       | idx_rule_group_due
+ rule_group_states       | idx_rule_group_event
+ rule_group_states       | rule_group_states_pkey
+ rules                   | rules_pkey
+ rules                   | uq_rules_key_version
+ rules                   | uq_rules_one_enabled_revision
+(56 rows)
+
+ table_name | conname | contype | convalidated 
+------------+---------+---------+--------------
+(0 rows)
+
+       table_name        | row_count 
+-------------------------+-----------
+ alert_events            |         0
+ alert_state_history     |         0
+ alerts                  |         0
+ devices                 |         0
+ events                  |        10
+ pipeline_runtime_status |         0
+ raw_syslogs             |        10
+ rule_group_states       |         0
+ rules                   |         1
+(9 rows)
+
+ correlation_scope | parse_status | row_count 
+-------------------+--------------+-----------
+ live              | success      |        10
+(1 row)
+
+ orphan_events_missing_creator | linked_raws_missing_event | unlinked_raws_with_locator | alert_events_missing_alert_or_scope | alert_events_missing_event_or_scope | alert_event_count_mismatch | alert_evidence_view_mismatch 
+-------------------------------+---------------------------+----------------------------+-------------------------------------+-------------------------------------+----------------------------+------------------------------
+                             0 |                         0 |                          0 |                                   0 |                                   0 |                          0 |                            0
+(1 row)
+
+        raw_syslogs_digest        |          events_digest           | alert_events_digest 
+----------------------------------+----------------------------------+---------------------
+ 8220a82708b234441e0303dc3728e966 | c3e0e1e6b88cc55a46c93a32fa28327d | empty
+(1 row)
+==============================================================================
+[2026-12-25T14:16:38.197049+00:00] SCENARIO B — DB LAB CÔ LẬP ĐA CHUNK (20261201 -> 20261215) & CHẠY LẠI
+==============================================================================
+1. Kiểm chứng 20261201_n42_storage_v2_verify.sql trên baseline sạch: True
+--- SQL đối soát TRƯỚC nâng cấp (Baseline 20261201 đã nạp dữ liệu đa chunk) ---
+ database_name | checked_by |                                        pg_version                                        
+---------------+------------+------------------------------------------------------------------------------------------
+ n42_pipeline  | n42_lab    | PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+   extname   | extversion 
+-------------+------------
+ plpgsql     | 1.0
+ timescaledb | 2.31.0
+(2 rows)
+
+ migration_tracking_table 
+--------------------------
+ not_initialized
+(1 row)
+
+       table_name        
+-------------------------
+ alert_events
+ alert_state_history
+ alerts
+ devices
+ events
+ pipeline_runtime_status
+ raw_syslogs
+ rule_group_states
+ rules
+(9 rows)
+
+       view_name       
+-----------------------
+ alert_evidence_counts
+(1 row)
+
+ hypertable_schema | hypertable_name | compression_enabled | partition_column | chunk_interval | chunk_count 
+-------------------+-----------------+---------------------+------------------+----------------+-------------
+ public            | events          | f                   | received_at      | 1 day          |           3
+(1 row)
+
+     column_name      |        data_type         | is_nullable | is_generated 
+----------------------+--------------------------+-------------+--------------
+ id                   | uuid                     | NO          | NEVER
+ received_at          | timestamp with time zone | NO          | NEVER
+ creator_raw_id       | uuid                     | NO          | NEVER
+ event_time           | timestamp with time zone | YES         | NEVER
+ time_status          | character varying        | NO          | NEVER
+ device_id            | uuid                     | YES         | NEVER
+ event_type           | character varying        | YES         | NEVER
+ correlation_scope    | character varying        | NO          | NEVER
+ normalization_status | character varying        | NO          | NEVER
+ correlation_status   | character varying        | NO          | NEVER
+ attributes           | jsonb                    | NO          | NEVER
+ source_metadata      | jsonb                    | NO          | NEVER
+ correlation_details  | jsonb                    | NO          | NEVER
+ source_ip            | character varying        | YES         | NEVER
+ hostname             | character varying        | YES         | NEVER
+ facility             | smallint                 | YES         | NEVER
+ severity             | smallint                 | YES         | NEVER
+ vendor               | character varying        | YES         | NEVER
+ program              | character varying        | YES         | NEVER
+ mnemonic             | character varying        | YES         | NEVER
+ category             | character varying        | NO          | NEVER
+ message              | text                     | YES         | NEVER
+(22 rows)
+
+        tablename        |                   indexname                    
+-------------------------+------------------------------------------------
+ alert_events            | idx_alert_events_current
+ alert_events            | idx_alert_events_event_v2
+ alert_events            | pk_alert_events_v2
+ alert_state_history     | alert_state_history_alert_id_state_version_key
+ alert_state_history     | alert_state_history_pkey
+ alert_state_history     | idx_alert_history_recorded
+ alerts                  | alerts_pkey
+ alerts                  | idx_alerts_evidence_review
+ alerts                  | idx_alerts_lifecycle_last_seen
+ alerts                  | idx_alerts_root_cause
+ alerts                  | idx_alerts_rule_revision
+ alerts                  | idx_incidents_host_last_seen
+ alerts                  | idx_incidents_severity
+ alerts                  | idx_incidents_status_last_seen
+ alerts                  | uq_alert_id_scope
+ alerts                  | uq_alerts_open_group
+ devices                 | devices_hostname_key
+ devices                 | devices_pkey
+ events                  | events_received_at_idx
+ events                  | idx_events_creator_raw_v2
+ events                  | idx_events_device_time_v2
+ events                  | idx_events_hostname_time_v2
+ events                  | idx_events_pending_v2
+ events                  | pk_events_v2
+ events                  | uq_events_scope_v2
+ pipeline_runtime_status | pipeline_runtime_status_pkey
+ raw_syslogs             | idx_raw_event_locator
+ raw_syslogs             | idx_raw_pending_scope_time
+ raw_syslogs             | raw_syslogs_pkey
+ raw_syslogs             | uq_raw_creator_identity_v2
+ raw_syslogs             | uq_raw_creator_per_event
+ rule_group_states       | idx_rule_group_due
+ rule_group_states       | idx_rule_group_event
+ rule_group_states       | rule_group_states_pkey
+ rules                   | rules_pkey
+ rules                   | uq_rules_key_version
+ rules                   | uq_rules_one_enabled_revision
+(37 rows)
+
+ table_name | conname | contype | convalidated 
+------------+---------+---------+--------------
+(0 rows)
+
+       table_name        | row_count 
+-------------------------+-----------
+ alert_events            |         3
+ alert_state_history     |         4
+ alerts                  |         2
+ devices                 |         2
+ events                  |         4
+ pipeline_runtime_status |         2
+ raw_syslogs             |         7
+ rule_group_states       |         1
+ rules                   |         1
+(9 rows)
+
+  correlation_scope   | parse_status | row_count 
+----------------------+--------------+-----------
+ live                 | failed       |         1
+ live                 | partial      |         1
+ live                 | pending      |         1
+ live                 | reused       |         1
+ live                 | success      |         2
+ replay:kb01-batch-01 | success      |         1
+(6 rows)
+
+ orphan_events_missing_creator | linked_raws_missing_event | unlinked_raws_with_locator | alert_events_missing_alert_or_scope | alert_events_missing_event_or_scope | alert_event_count_mismatch | alert_evidence_view_mismatch 
+-------------------------------+---------------------------+----------------------------+-------------------------------------+-------------------------------------+----------------------------+------------------------------
+                             0 |                         0 |                          0 |                                   0 |                                   0 |                          0 |                            0
+(1 row)
+
+        raw_syslogs_digest        |          events_digest           |       alert_events_digest        
+----------------------------------+----------------------------------+----------------------------------
+ d20817d5b00940e31bbe1145009ae0e0 | 00db25234fc3e1991eb2974c54f41731 | b84a10fb919a35e6711f77f3e908a78f
+(1 row)
+2. Khởi động lại container TimescaleDB để xác nhận bền vững qua restart...
+--- SQL đối soát SAU nâng cấp & chạy lại (DB lab đa chunk) ---
+ database_name | checked_by |                                        pg_version                                        
+---------------+------------+------------------------------------------------------------------------------------------
+ n42_pipeline  | n42_lab    | PostgreSQL 16.15 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+   extname   | extversion 
+-------------+------------
+ plpgsql     | 1.0
+ timescaledb | 2.31.0
+(2 rows)
+
+ migration_tracking_table 
+--------------------------
+ present
+(1 row)
+
+       table_name        
+-------------------------
+ alert_events
+ alert_state_history
+ alert_stream_counter
+ alert_stream_outbox
+ alerts
+ devices
+ event_stream_counter
+ event_stream_outbox
+ events
+ n42_security_audit
+ n42_user_roles
+ n42_users
+ n42_web_sessions
+ pipeline_runtime_status
+ raw_syslogs
+ rule_group_states
+ rules
+(17 rows)
+
+       view_name       
+-----------------------
+ alert_evidence_counts
+(1 row)
+
+ hypertable_schema | hypertable_name | compression_enabled | partition_column | chunk_interval | chunk_count 
+-------------------+-----------------+---------------------+------------------+----------------+-------------
+ public            | events          | f                   | received_at      | 1 day          |           3
+(1 row)
+
+     column_name      |        data_type         | is_nullable | is_generated 
+----------------------+--------------------------+-------------+--------------
+ id                   | uuid                     | NO          | NEVER
+ received_at          | timestamp with time zone | NO          | NEVER
+ creator_raw_id       | uuid                     | NO          | NEVER
+ event_time           | timestamp with time zone | YES         | NEVER
+ time_status          | character varying        | NO          | NEVER
+ device_id            | uuid                     | YES         | NEVER
+ event_type           | character varying        | YES         | NEVER
+ correlation_scope    | character varying        | NO          | NEVER
+ normalization_status | character varying        | NO          | NEVER
+ correlation_status   | character varying        | NO          | NEVER
+ attributes           | jsonb                    | NO          | NEVER
+ source_metadata      | jsonb                    | NO          | NEVER
+ correlation_details  | jsonb                    | NO          | NEVER
+ source_ip            | character varying        | YES         | NEVER
+ hostname             | character varying        | YES         | NEVER
+ facility             | smallint                 | YES         | NEVER
+ severity             | smallint                 | YES         | NEVER
+ vendor               | character varying        | YES         | NEVER
+ program              | character varying        | YES         | NEVER
+ mnemonic             | character varying        | YES         | NEVER
+ category             | character varying        | NO          | NEVER
+ message              | text                     | YES         | NEVER
+ effective_ts         | timestamp with time zone | YES         | ALWAYS
+(23 rows)
+
+        tablename        |                            indexname                            
+-------------------------+-----------------------------------------------------------------
+ alert_events            | idx_alert_events_current
+ alert_events            | idx_alert_events_event_v2
+ alert_events            | pk_alert_events_v2
+ alert_state_history     | alert_state_history_alert_id_state_version_key
+ alert_state_history     | alert_state_history_pkey
+ alert_state_history     | idx_alert_history_recorded
+ alert_stream_counter    | alert_stream_counter_pkey
+ alert_stream_outbox     | alert_stream_outbox_alert_id_state_version_key
+ alert_stream_outbox     | alert_stream_outbox_host_seq_idx
+ alert_stream_outbox     | alert_stream_outbox_pkey
+ alert_stream_outbox     | alert_stream_outbox_rule_seq_idx
+ alert_stream_outbox     | alert_stream_outbox_scope_recorded_idx
+ alerts                  | alerts_pkey
+ alerts                  | idx_alerts_evidence_review
+ alerts                  | idx_alerts_lifecycle_last_seen
+ alerts                  | idx_alerts_root_cause
+ alerts                  | idx_alerts_rule_revision
+ alerts                  | idx_incidents_host_last_seen
+ alerts                  | idx_incidents_severity
+ alerts                  | idx_incidents_status_last_seen
+ alerts                  | uq_alert_id_scope
+ alerts                  | uq_alerts_open_group
+ devices                 | devices_hostname_key
+ devices                 | devices_pkey
+ event_stream_counter    | event_stream_counter_pkey
+ event_stream_outbox     | event_stream_outbox_event_id_event_received_at_correlation__key
+ event_stream_outbox     | event_stream_outbox_pkey
+ event_stream_outbox     | event_stream_outbox_scope_recorded_idx
+ events                  | events_received_at_idx
+ events                  | idx_events_creator_raw_v2
+ events                  | idx_events_device_time_v2
+ events                  | idx_events_hostname_time_v2
+ events                  | idx_events_live_effective_ts_v2
+ events                  | idx_events_live_hostname_effective_ts_v2
+ events                  | idx_events_pending_v2
+ events                  | pk_events_v2
+ events                  | uq_events_scope_v2
+ n42_security_audit      | n42_security_audit_pkey
+ n42_user_roles          | n42_user_roles_active
+ n42_user_roles          | n42_user_roles_pkey
+ n42_users               | n42_users_pkey
+ n42_users               | n42_users_username_key
+ n42_web_sessions        | n42_web_sessions_pkey
+ n42_web_sessions        | n42_web_sessions_user
+ pipeline_runtime_status | pipeline_runtime_status_pkey
+ raw_syslogs             | idx_raw_event_locator
+ raw_syslogs             | idx_raw_pending_scope_time
+ raw_syslogs             | raw_syslogs_pkey
+ raw_syslogs             | uq_raw_creator_identity_v2
+ raw_syslogs             | uq_raw_creator_per_event
+ rule_group_states       | idx_rule_group_due
+ rule_group_states       | idx_rule_group_event
+ rule_group_states       | rule_group_states_pkey
+ rules                   | rules_pkey
+ rules                   | uq_rules_key_version
+ rules                   | uq_rules_one_enabled_revision
+(56 rows)
+
+ table_name | conname | contype | convalidated 
+------------+---------+---------+--------------
+(0 rows)
+
+       table_name        | row_count 
+-------------------------+-----------
+ alert_events            |         3
+ alert_state_history     |         4
+ alerts                  |         2
+ devices                 |         2
+ events                  |         4
+ pipeline_runtime_status |         2
+ raw_syslogs             |         7
+ rule_group_states       |         1
+ rules                   |         2
+(9 rows)
+
+  correlation_scope   | parse_status | row_count 
+----------------------+--------------+-----------
+ live                 | failed       |         1
+ live                 | partial      |         1
+ live                 | pending      |         1
+ live                 | reused       |         1
+ live                 | success      |         2
+ replay:kb01-batch-01 | success      |         1
+(6 rows)
+
+ orphan_events_missing_creator | linked_raws_missing_event | unlinked_raws_with_locator | alert_events_missing_alert_or_scope | alert_events_missing_event_or_scope | alert_event_count_mismatch | alert_evidence_view_mismatch 
+-------------------------------+---------------------------+----------------------------+-------------------------------------+-------------------------------------+----------------------------+------------------------------
+                             0 |                         0 |                          0 |                                   0 |                                   0 |                          0 |                            0
+(1 row)
+
+        raw_syslogs_digest        |          events_digest           |       alert_events_digest        
+----------------------------------+----------------------------------+----------------------------------
+ d20817d5b00940e31bbe1145009ae0e0 | 00db25234fc3e1991eb2974c54f41731 | b84a10fb919a35e6711f77f3e908a78f
+(1 row)
+==============================================================================
+[2026-12-25T14:16:52.852854+00:00] SCENARIO C — KIỂM CHỨNG MIGRATION THẤT BẠI, ROLLBACK & KHÔI PHỤC NHẤT QUÁN
+==============================================================================
+1. Tạo bản sao lưu pg_dump -Fc trước nâng cấp (/tmp/pre_upgrade.dump)...
+2. Bắt đúng lỗi migration mong đợi: {'caught': True, 'failed_version': '20261213_01_n42_67_events_query_index', 'failed_script': 'docker/migrations/20261213_n42_67_events_query_index.sql', 'sqlstate': '42P07', 'message': 'Migration 20261213_01_n42_67_events_query_index (docker/migrations/20261213_n42_67_events_query_index.sql) thất bại [SQLSTATE=42P07]: relation "events" already exists\n'}
+3A. Phục hồi bản nhất quán trước nâng cấp vào DB n42_pipeline_rollback...
+   -> Đối soát DB sau restore khớp 100% baseline (data + constraints): True
+3B. Chạy tiếp bộ migration chuẩn từ bước 5 trên DB dừng ở bước 4...
