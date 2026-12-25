@@ -36,7 +36,7 @@ Các chỉ tiêu sau là mục tiêu theo [AC-01 đến AC-08](docs/ACCEPTANCE_C
 - Tối thiểu 5 luật tương quan theo AC-05. W12 checkpoint phát hiện tương quan ít nhất 70%; W13 ít nhất 90% trên bộ kịch bản dương tính có nhãn đã chốt, báo cáo FP/FN riêng.
 - Giảm nhiễu ít nhất 70% theo công thức nghiệm thu.
 
-Bằng chứng demo hiện có: [N42-73 DB/API/UI](docs/N42-73_VALIDATION.md), [N42-76 restart receiver](N42-CICD/N42-76_RESTART_DEMO_HANDOVER.md), [N42-79 smoke UDP đến UI](https://nhutp2945-1793259952237.atlassian.net/browse/N42-79). Các lượt smoke có phạm vi và SHA riêng; KPI tải và tương quan được đánh giá theo báo cáo đo tương ứng.
+Bằng chứng demo hiện có: [N42-73 DB/API/UI](docs/N42-73_VALIDATION.md), [N42-76 restart receiver](docs/runbooks/N42-76_RESTART_DEMO_HANDOVER.md), [N42-79 smoke UDP đến UI](https://nhutp2945-1793259952237.atlassian.net/browse/N42-79). Các lượt smoke có phạm vi và SHA riêng; KPI tải và tương quan được đánh giá theo báo cáo đo tương ứng.
 
 ## 2. Kiến trúc triển khai
 
@@ -67,31 +67,45 @@ Xem [thiết kế backend hiện hành](docs/BACKEND_DESIGN_CURRENT.md), [Storag
 
 ```text
 telecom-alert-correlation-n42/
-├── .github/                  # CI GitHub Actions và mẫu PR
-├── app/
-│   ├── main.py               # FastAPI, routers và lifespan
-│   ├── api/                  # REST, SSE và health
-│   ├── receiver/             # UDP, queue consumer, file tailer
-│   ├── models/               # Event, RawEvent, model nghiệp vụ
-│   ├── pipeline/             # Raw-first normalization runtime
-│   ├── services/             # Parser, rule registry, correlation logic
-│   ├── handlers/             # Luật Link Flap và BGP peer down
-│   ├── store/                # Storage v2, read models, outbox
-│   ├── workers/              # Batch writer, correlation worker, timer
-│   ├── schemas/              # Hợp đồng API
-│   └── security/             # Local authentication và authorization
-├── frontend/                 # React, TypeScript, Vite
-├── docker/                   # Bootstrap, migrations, DB role
-├── docs/                     # Thiết kế, yêu cầu, quyết định và evidence
-├── N42-CICD/                 # Hồ sơ kiểm chứng và runbook bàn giao
-├── tests/                    # Unit, integration, fixtures, performance
-├── tools/                    # Công cụ QA, CI, kiểm tra dữ liệu nhạy cảm
-├── n42-ai-kit/               # Quy ước và hợp đồng kỹ thuật nội bộ
-├── docker-compose.pipeline.yml
-├── docker-compose.yml
-├── requirements.txt
-└── README.md
+├── app/                          Backend FastAPI
+│   ├── main.py                   Khởi tạo ứng dụng và vòng đời dịch vụ
+│   ├── api/                      REST, SSE và health
+│   ├── receiver/                 Nhận UDP và theo dõi tệp log
+│   ├── pipeline/                 Điều phối tiếp nhận và chuẩn hóa raw-first
+│   ├── services/                 Parser và logic nghiệp vụ
+│   ├── handlers/                 Logic riêng của từng luật tương quan
+│   ├── workers/                  Worker tương quan và tác vụ nền
+│   ├── store/                    Truy cập Storage v2 và outbox
+│   ├── models/                   Model dữ liệu nghiệp vụ
+│   ├── schemas/                  Hợp đồng dữ liệu API
+│   └── security/                 Xác thực và phân quyền
+├── frontend/
+│   ├── src/                      Giao diện React và kết nối API
+│   └── docs/                     Hướng dẫn demo frontend
+├── docker/                       Bootstrap, migrations và quyền DB
+├── docker-compose.pipeline.yml   Điểm chạy lab tích hợp
+├── docker-compose.yml            Hạ tầng và các profile QA
+├── tests/                        Kiểm thử và dữ liệu kiểm thử
+├── tools/                        Công cụ QA và tái hiện
+├── docs/                         Kiến trúc, yêu cầu, quyết định dự án
+│   ├── runbooks/                 Runbook vận hành và tái hiện
+│   ├── handoffs/                 Tài liệu bàn giao module
+│   └── evidence/                 Minh chứng kiểm thử theo ticket
+├── specs/                        Đặc tả theo tính năng
+├── N42-CICD/                     Kịch bản và cấu hình lab chuyên đề
+├── logs/
+│   └── generator/
+│       └── inputs/               Mẫu đầu vào cho bộ phát
+├── .github/                      Workflow CI và mẫu PR
+└── n42-ai-kit/                   Hướng dẫn làm việc nội bộ
 ```
+
+| Cần tìm | Điểm vào |
+| --- | --- |
+| Dựng demo Cisco | [Khởi chạy lab](#4-khởi-chạy-và-kiểm-chứng-trong-lab) và [guide diễn tập frontend](frontend/docs/N42-78-DEMO-GUIDE.md) |
+| Kiến trúc và hợp đồng | [Thiết kế backend](docs/BACKEND_DESIGN_CURRENT.md), [OpenAPI REST](docs/openapi-v1.yaml) và [OpenAPI SSE](docs/openapi-stream-v1.yaml) |
+| Yêu cầu và tiêu chí | [Tiêu chí nghiệm thu](docs/ACCEPTANCE_CRITERIA.md), [quyết định dự án](docs/DECISIONS.md) và [đặc tả theo tính năng](specs/README.md) |
+| Kiểm thử và bàn giao | [Kiểm thử và vận hành](#45-kiểm-thử-và-vận-hành) và [bảng tra cứu hồ sơ QA](#46-tra-cứu-hồ-sơ-demo-và-qa) |
 
 ## 4. Khởi chạy và kiểm chứng trong lab
 
@@ -160,7 +174,7 @@ Mở địa chỉ Vite in trên terminal, chọn API Lab trên màn hình hỗ t
 
 Chi tiết Event yêu cầu `event_timestamp` UTC; `received_at` UTC là tùy chọn để phân biệt locator trùng. Raw drill-down bắt buộc `received_at` UTC. ACK/CLOSE yêu cầu quyền và `expected_version` theo hợp đồng API.
 
-Swagger tại `http://127.0.0.1:18080/docs`. Route tùy thuộc feature flag và quyền hiện hành. Tham khảo [hợp đồng API](docs/openapi-v1.yaml), [hợp đồng stream](docs/openapi-stream-v1.yaml) và [bàn giao backend cho FE](N42-CICD/BACKEND_HANDOFF_FOR_FE_2026-12-21.md).
+Swagger tại `http://127.0.0.1:18080/docs`. Route tùy thuộc feature flag và quyền hiện hành. Tham khảo [hợp đồng API](docs/openapi-v1.yaml), [hợp đồng stream](docs/openapi-stream-v1.yaml) và [bàn giao backend cho FE](docs/handoffs/BACKEND_HANDOFF_FOR_FE_2026-12-21.md).
 
 ### 4.5 Kiểm thử và vận hành
 
@@ -175,6 +189,17 @@ npm run build
 Integration test DB cần cấu hình test cô lập tương ứng; ghi rõ các ca skip và kiểm tra job DB trên [GitHub Actions](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions). Xem [hướng dẫn CI](docs/GITHUB_ACTIONS_GUIDE.md) và [kiểm thử hiệu năng](tests/performance/README.md).
 
 Rate limit mặc định tắt. Khi khởi chạy Uvicorn trực tiếp dùng `--no-proxy-headers`; khi tin proxy cần cấu hình danh sách proxy được duyệt. Chi tiết trong [N42-40 và hướng dẫn vận hành](docs/BE_STARTUP_OPERATIONS.md).
+
+### 4.6 Tra cứu hồ sơ demo và QA
+
+Dùng bảng này để tìm hướng dẫn và nguồn đối soát theo ticket. Khi bổ sung kết quả, ghi SHA kiểm thử, môi trường, ngày chạy và đường dẫn tệp ngay trong hồ sơ tương ứng.
+
+| Jira | Runbook và minh chứng |
+| --- | --- |
+| N42-78 | [Guide diễn tập frontend](frontend/docs/N42-78-DEMO-GUIDE.md) · [Minh chứng giao diện N42-78](docs/evidence/n42-78/) · [Hồ sơ QA N42-73](docs/N42-73_VALIDATION.md) · [Tệp đối soát N42-73](docs/evidence/n42-73/) |
+| N42-83 | [Runbook ba tuyến ingest](docs/runbooks/N42-83_RUNBOOK.md) · [Log đối soát](N42-CICD/evidence/n42-83/) |
+| N42-76 | [Bàn giao kiểm chứng restart receiver](docs/runbooks/N42-76_RESTART_DEMO_HANDOVER.md) |
+| N42-55 | [Báo cáo kiểm tra toàn vẹn khi gián đoạn DB](docs/evidence/N42-55/DB_FAILOVER_INTEGRITY_REPORT.md) |
 
 ---
 ## 5. Quy chuẩn Đóng góp & Phát triển (Git Flow)

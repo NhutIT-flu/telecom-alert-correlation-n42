@@ -10,7 +10,7 @@ Hệ thống nội bộ có một người giám sát dùng tài khoản `admin`
 
 Trong giai đoạn phát triển, mỗi thành viên giữ lại một tài khoản admin đang dùng và tự xóa các tài khoản admin dư đã tạo trước đó trong DB phát triển cá nhân.
 
-DB demo dùng chung áp dụng [quy trình kiểm tra và thu hồi admin dư](PR66_ADMIN_OPERATIONS.md), có bước giữ tài khoản quản trị đã xác nhận đăng nhập được, sao lưu, xem trước bằng ROLLBACK và xác minh sau COMMIT.
+DB demo dùng chung áp dụng [quy trình kiểm tra và thu hồi admin dư](../runbooks/PR66_ADMIN_OPERATIONS.md), có bước giữ tài khoản quản trị đã xác nhận đăng nhập được, sao lưu, xem trước bằng ROLLBACK và xác minh sau COMMIT.
 
 ## 2. Kết nối và cấu hình FE
 
