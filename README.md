@@ -228,7 +228,7 @@ Mọi thành viên tuân thủ [Quy chuẩn Đóng góp (CONTRIBUTING.md)](CONTR
 | 1 | **Phạm Minh Nhựt** | `082205017237` | **Team Leader / PM & Quản trị Dự án** | Quản trị chung, Jira/Confluence, tiến độ, điều phối |
 | 2 | **Nguyễn Duy Minh** | `083205002424` | **Backend Engineer 3 (BE3)** | Correlation, grouping, rules, API liên quan và phân tích nghiệp vụ |
 | 3 | **Ngô Châu Kiệt** | `083205002376` | **QA Lead** | Test Case/coverage, fixtures, scenarios, CI coordination, load/evidence tooling |
-| 4 | **Phạm Hoàng Long** | `0822065010353` | **Backend Engineer 1 (BE1)** | UDP receiver và ingestion adapters |
+| 4 | **Phạm Hoàng Long** | `0822050103532` | **Backend Engineer 1 (BE1)** | UDP receiver và ingestion adapters |
 | 5 | **Phạm Tấn Thành** | `082205009270` | **Backend Engineer 2 (BE2)** | Parser/normalization và persistence/query; phân công từng ticket theo Jira |
 | 6 | **Lê Khắc Huy** | `082205014597` | **Frontend Engineer (FE)** | Dashboard và export |
 
