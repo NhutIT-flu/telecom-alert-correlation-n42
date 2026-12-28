@@ -1,9 +1,13 @@
 """Cross-API consistency verification for events, alerts, evidence, and raws (N42-112).
 
 Verifies on a real isolated TimescaleDB Storage v2 database that:
-- `events` list/detail return exact `(id, received_at)` locators and nullable `event_time`
-- `alerts` and `alert_events` trace to the exact `events` locators and `rules` revisions
-- Tie-breaker pagination (same timestamp, different IDs) never drops or duplicates items
+- `events` list/detail return exact `(id, received_at)` locators, handle nullable `event_time`,
+  return `409 AMBIGUOUS_EVENT_LOCATOR` when `(id, event_timestamp)` matches multiple `received_at`
+  rows without `received_at`, and disambiguate accurately when `received_at` is supplied
+- `alerts` list/detail and `alert_events` evidence reconcile field-by-field with SQL queries on
+  `(event_id, event_received_at, correlation_scope)` and stored `(rule_key, rule_version)` revisions
+- Alert filters, tie-breaker pagination, defensive empty-evidence read, invalid cursors (422),
+  malformed IDs, and valid non-existent IDs (404) behave per contract
 - Multi-scope (`live` vs `replay:*`) is enforced consistently across all read endpoints
 - `raw_payload` is never exposed on `/events` or `/alerts/{id}/events`, and `/events/{id}/raws`
   requires both `N42_ENABLE_RAW_READ_API=true` and `raw.read` permission in local auth mode
@@ -25,6 +29,7 @@ from uuid import UUID, uuid4
 from fastapi.testclient import TestClient
 import psycopg2
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT, make_dsn
+from psycopg2.extras import RealDictCursor
 import pytest
 
 from app.main import create_app
@@ -146,6 +151,7 @@ def _insert_raw_and_event(
     cur,
     *,
     event_id: UUID,
+    raw_id: UUID,
     received_at: datetime,
     event_time: datetime | None,
     time_status: str,
@@ -155,8 +161,9 @@ def _insert_raw_and_event(
     raw_payload: str,
     severity: int | None = 3,
     state: str = "DOWN",
+    message: str | None = None,
 ) -> UUID:
-    raw_id = uuid4()
+    msg = message or f"Interface TenGigE0/1/0/4 changed state to {state}"
     cur.execute(
         """
         INSERT INTO public.raw_syslogs (
@@ -194,7 +201,7 @@ def _insert_raw_and_event(
             json.dumps({"source_ip": "192.0.2.10"}),
             hostname,
             severity,
-            f"Interface TenGigE0/1/0/4 changed state to {state}",
+            msg,
         ),
     )
     cur.execute(
@@ -209,91 +216,141 @@ def _insert_raw_and_event(
 
 
 def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
-    """Fixed deterministic dataset covering tie timestamps, null event_time, multi/empty evidence, and two scopes."""
+    """Fixed deterministic dataset covering tie timestamps, ambiguous locators, null event_time,
+    multiple rule revisions, multi/empty evidence, and two correlation scopes."""
     t_tie = datetime(2026, 12, 24, 10, 0, 0, tzinfo=timezone.utc)
     t_older = datetime(2026, 12, 24, 9, 55, 0, tzinfo=timezone.utc)
+    t_ambig_ev = datetime(2026, 12, 24, 9, 50, 0, tzinfo=timezone.utc)
+    t_ambig_rx1 = datetime(2026, 12, 24, 9, 50, 1, tzinfo=timezone.utc)
+    t_ambig_rx2 = datetime(2026, 12, 24, 9, 50, 2, tzinfo=timezone.utc)
     t_replay = datetime(2026, 12, 24, 10, 5, 0, tzinfo=timezone.utc)
 
-    # Sort deterministic UUIDs so tie-breaker order is explicit
     ev_tie_low = UUID("11111111-1111-4111-8111-111111111111")
     ev_tie_high = UUID("22222222-2222-4222-8222-222222222222")
     ev_null_time = UUID("33333333-3333-4333-8333-333333333333")
     ev_replay = UUID("44444444-4444-4444-8444-444444444444")
+    ev_ambig = UUID("55555555-5555-4555-8555-555555555555")
+
+    raw_tie_low = UUID("01111111-1111-4111-8111-111111111111")
+    raw_tie_high = UUID("02222222-2222-4222-8222-222222222222")
+    raw_null = UUID("03333333-3333-4333-8333-333333333333")
+    raw_replay = UUID("04444444-4444-4444-8444-444444444444")
+    raw_ambig_1 = UUID("05555555-5555-4555-8555-555555555551")
+    raw_ambig_2 = UUID("05555555-5555-4555-8555-555555555552")
 
     alert_tie_low = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
     alert_tie_high = UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
     alert_empty = UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
     alert_replay = UUID("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
 
-    device_id = UUID("99999999-9999-4999-8999-999999999999")
+    device_r1 = UUID("99999999-9999-4999-8999-999999999999")
+    device_r2 = UUID("88888888-8888-4888-8888-888888888888")
 
     with psycopg2.connect(dsn) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO public.devices (id, hostname, source_metadata) "
-                "VALUES (%s::uuid, 'r1-consistency', '{}'::jsonb)",
-                (str(device_id),),
-            )
-            cur.execute(
-                """
-                INSERT INTO public.rules (
-                    id, rule_key, version, name, handler_key, handler_revision,
-                    alert_severity, enabled, definition, activated_at
+            for dev_id, host in ((device_r1, "r1-consistency"), (device_r2, "r2-consistency")):
+                cur.execute(
+                    "INSERT INTO public.devices (id, hostname, source_metadata) " "VALUES (%s::uuid, %s, '{}'::jsonb)",
+                    (str(dev_id), host),
                 )
-                VALUES (
-                    %s::uuid, 'link_flap', 'v2-consistency', 'Link Flap',
-                    'link_flap', 'rev-2', 3, true, '{}'::jsonb, %s
-                )
-                """,
-                (str(uuid4()), t_older),
-            )
 
-            raw_tie_low = _insert_raw_and_event(
+            # Two distinct rule revisions to verify alert detail / list revision traceability
+            for r_key, r_ver, r_name, h_key, h_rev, sev in (
+                ("link_flap", "v2-consistency", "Link Flap", "link_flap", "rev-2", 3),
+                ("bgp_peer_down", "v1-baseline", "BGP Peer Down", "bgp_peer_down", "rev-1", 2),
+            ):
+                cur.execute(
+                    """
+                    INSERT INTO public.rules (
+                        id, rule_key, version, name, handler_key, handler_revision,
+                        alert_severity, enabled, definition, activated_at
+                    )
+                    VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, true, '{}'::jsonb, %s)
+                    """,
+                    (str(uuid4()), r_key, r_ver, r_name, h_key, h_rev, sev, t_ambig_ev),
+                )
+
+            _insert_raw_and_event(
                 cur,
                 event_id=ev_tie_low,
+                raw_id=raw_tie_low,
                 received_at=t_tie,
                 event_time=t_tie,
                 time_status="parsed",
-                device_id=device_id,
+                device_id=device_r1,
                 hostname="r1-consistency",
                 correlation_scope="live",
                 raw_payload="<187>r1-consistency SECRET_RAW_TIE_LOW",
                 severity=3,
                 state="DOWN",
             )
-            raw_tie_high = _insert_raw_and_event(
+            _insert_raw_and_event(
                 cur,
                 event_id=ev_tie_high,
+                raw_id=raw_tie_high,
                 received_at=t_tie,
                 event_time=t_tie,
                 time_status="parsed",
-                device_id=device_id,
+                device_id=device_r1,
                 hostname="r1-consistency",
                 correlation_scope="live",
                 raw_payload="<187>r1-consistency SECRET_RAW_TIE_HIGH",
                 severity=3,
                 state="UP",
             )
-            raw_null = _insert_raw_and_event(
+            _insert_raw_and_event(
                 cur,
                 event_id=ev_null_time,
+                raw_id=raw_null,
                 received_at=t_older,
                 event_time=None,
                 time_status="unknown",
-                device_id=device_id,
+                device_id=device_r1,
                 hostname="r1-consistency",
                 correlation_scope="live",
                 raw_payload="r1-consistency SECRET_RAW_NULL_TIME",
                 severity=None,
                 state="DOWN",
             )
-            raw_replay = _insert_raw_and_event(
+            # Two live events sharing (id=ev_ambig, event_time=09:50:00Z) with distinct received_at
+            _insert_raw_and_event(
+                cur,
+                event_id=ev_ambig,
+                raw_id=raw_ambig_1,
+                received_at=t_ambig_rx1,
+                event_time=t_ambig_ev,
+                time_status="parsed",
+                device_id=device_r2,
+                hostname="r2-consistency",
+                correlation_scope="live",
+                raw_payload="<186>r2-consistency SECRET_RAW_AMBIG_RX1",
+                severity=2,
+                state="DOWN",
+                message="Ambiguous locator delivery rx1 DOWN",
+            )
+            _insert_raw_and_event(
+                cur,
+                event_id=ev_ambig,
+                raw_id=raw_ambig_2,
+                received_at=t_ambig_rx2,
+                event_time=t_ambig_ev,
+                time_status="parsed",
+                device_id=device_r2,
+                hostname="r2-consistency",
+                correlation_scope="live",
+                raw_payload="<186>r2-consistency SECRET_RAW_AMBIG_RX2",
+                severity=2,
+                state="UP",
+                message="Ambiguous locator delivery rx2 UP",
+            )
+            _insert_raw_and_event(
                 cur,
                 event_id=ev_replay,
+                raw_id=raw_replay,
                 received_at=t_replay,
                 event_time=t_replay,
                 time_status="parsed",
-                device_id=device_id,
+                device_id=device_r1,
                 hostname="r1-consistency",
                 correlation_scope="replay:n42-112",
                 raw_payload="<187>r1-consistency SECRET_RAW_REPLAY",
@@ -301,7 +358,7 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
                 state="DOWN",
             )
 
-            # Alert 1 (tie last_seen=t_tie, higher UUID): 3 correlated evidence events (2 share t_tie + 1 older)
+            # Alert 1 (tie last_seen=t_tie, higher UUID, rule link_flap@v2-consistency): 3 evidence events
             cur.execute(
                 """
                 INSERT INTO public.alerts (
@@ -335,7 +392,8 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
                     (str(alert_tie_high), str(eid), ts, rel, ts),
                 )
 
-            # Alert 2 (tie last_seen=t_tie, lower UUID): 1 evidence event
+            # Alert 2 (tie last_seen=t_tie, lower UUID, rule bgp_peer_down@v1-baseline, host r2-consistency):
+            # Links ONLY (ev_ambig, t_ambig_rx2) to prove composite locator join does not mix up t_ambig_rx1
             cur.execute(
                 """
                 INSERT INTO public.alerts (
@@ -345,13 +403,13 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
                     event_count, summary, evidence_review_required
                 )
                 VALUES (
-                    %s::uuid, 'Link flap low', 'link_flap', 'v2-consistency', 'live',
-                    '{"interface_name": "TenGigE0/1/0/4", "slot": "low"}'::jsonb,
-                    'r1-consistency', 'link_flap', 4, 'recovered', 'acknowledged', %s, %s,
-                    1, 'Tie last_seen alert low', false
+                    %s::uuid, 'BGP peer flap low', 'bgp_peer_down', 'v1-baseline', 'live',
+                    '{"peer_ip": "192.0.2.254", "slot": "low"}'::jsonb,
+                    'r2-consistency', 'bgp_peer_down', 2, 'recovered', 'acknowledged', %s, %s,
+                    1, 'Disambiguated evidence locator test', false
                 )
                 """,
-                (str(alert_tie_low), t_tie, t_tie),
+                (str(alert_tie_low), t_ambig_rx2, t_tie),
             )
             cur.execute(
                 """
@@ -361,7 +419,7 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
                 )
                 VALUES (%s::uuid, %s::uuid, %s, 'live', 'correlated', %s, true)
                 """,
-                (str(alert_tie_low), str(ev_tie_low), t_tie, t_tie),
+                (str(alert_tie_low), str(ev_ambig), t_ambig_rx2, t_ambig_rx2),
             )
 
             # Alert 3: Replay scope (must be invisible to all live APIs)
@@ -394,7 +452,9 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
             )
         conn.commit()
 
-        # Alert 4: Live alert with zero evidence rows
+        # Alert 4 (defensive read fixture for inconsistent/legacy empty-evidence state):
+        # Storage v2 enforces ck_alert_event_count_from_alert on normal writes; we temporarily
+        # disable that trigger during fixture setup solely to verify defensive API read behavior.
         with conn.cursor() as cur:
             cur.execute("ALTER TABLE public.alerts DISABLE TRIGGER ck_alert_event_count_from_alert")
             cur.execute(
@@ -409,7 +469,7 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
                     %s::uuid, 'Empty evidence alert', 'link_flap', 'v2-consistency', 'live',
                     '{"interface_name": "Gi0/0/9"}'::jsonb,
                     'r1-consistency', 'link_flap', 5, 'active', 'new', %s, %s,
-                    1, 'Zero evidence rows', true
+                    1, 'Inconsistent zero-evidence row defensive read test', true
                 )
                 """,
                 (str(alert_empty), t_older, t_older),
@@ -420,14 +480,20 @@ def _seed_consistency_dataset(dsn: str) -> dict[str, object]:
     return {
         "t_tie": t_tie,
         "t_older": t_older,
+        "t_ambig_ev": t_ambig_ev,
+        "t_ambig_rx1": t_ambig_rx1,
+        "t_ambig_rx2": t_ambig_rx2,
         "t_replay": t_replay,
         "ev_tie_low": ev_tie_low,
         "ev_tie_high": ev_tie_high,
         "ev_null_time": ev_null_time,
+        "ev_ambig": ev_ambig,
         "ev_replay": ev_replay,
         "raw_tie_low": raw_tie_low,
         "raw_tie_high": raw_tie_high,
         "raw_null": raw_null,
+        "raw_ambig_1": raw_ambig_1,
+        "raw_ambig_2": raw_ambig_2,
         "raw_replay": raw_replay,
         "alert_tie_low": alert_tie_low,
         "alert_tie_high": alert_tie_high,
@@ -452,14 +518,21 @@ def _client(
     return TestClient(create_app())
 
 
-def test_n42_112_events_alerts_evidence_consistency_and_tie_pagination(
+def _fetch_sql_rows(dsn: str, query: str, params: tuple = ()) -> list[dict]:
+    with psycopg2.connect(dsn) as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
+
+
+def test_n42_112_events_pagination_nullable_time_and_ambiguous_locator(
     timescaledb_dsn: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed = _seed_consistency_dataset(timescaledb_dsn)
     api = _client(monkeypatch, timescaledb_dsn, enable_raws=True)
 
-    # 1. Events list with limit=1 across tie timestamps + nullable event_time + scope isolation
+    # 1. Paginate all live events with limit=1 and reconcile item-by-item with Storage v2 SQL
     ev_items: list[dict] = []
     ev_cursor: str | None = None
     while True:
@@ -482,40 +555,86 @@ def test_n42_112_events_alerts_evidence_consistency_and_tie_pagination(
             break
         ev_cursor = body["next_cursor"]
 
-    assert [item["id"] for item in ev_items] == [
-        str(seed["ev_tie_high"]),
-        str(seed["ev_tie_low"]),
-        str(seed["ev_null_time"]),
-    ]
-    # Nullable event_time falls back to received_at with RECEIVED_FALLBACK
+    sql_events = _fetch_sql_rows(
+        timescaledb_dsn,
+        """
+        SELECT id::text AS id, received_at, event_time, effective_ts,
+               time_status, hostname, severity, message, attributes
+        FROM public.events
+        WHERE correlation_scope = 'live'
+          AND effective_ts >= '2026-12-24T09:00:00Z'::timestamptz
+          AND effective_ts < '2026-12-24T11:00:00Z'::timestamptz
+        ORDER BY effective_ts DESC, received_at DESC, id DESC
+        """,
+    )
+    assert len(ev_items) == len(sql_events) == 5
+    for api_item, sql_row in zip(ev_items, sql_events):
+        assert api_item["id"] == sql_row["id"]
+        assert datetime.fromisoformat(api_item["received_at"]) == sql_row["received_at"]
+        assert datetime.fromisoformat(api_item["event_timestamp"]) == sql_row["effective_ts"]
+        assert api_item["hostname"] == sql_row["hostname"]
+        assert api_item["severity"] == sql_row["severity"]
+        assert api_item["message"] == sql_row["message"]
+        assert api_item["state"] == sql_row["attributes"]["interface_state"]
+
+    # Verify nullable event_time fallback contract
     null_item = ev_items[2]
+    assert null_item["id"] == str(seed["ev_null_time"])
     assert null_item["timestamp_origin"] == "RECEIVED_FALLBACK"
     assert datetime.fromisoformat(null_item["event_timestamp"]) == seed["t_older"]
     assert datetime.fromisoformat(null_item["received_at"]) == seed["t_older"]
 
-    # Detail lookup by (id, event_timestamp) works for all live events and hides replay
-    for item in ev_items:
-        det = api.get(f"/api/v1/events/{item['id']}", params={"event_timestamp": item["event_timestamp"]})
+    # 2. Ambiguous (id, event_timestamp) with distinct received_at -> 409 without received_at, 200 with received_at
+    ambig_resp = api.get(
+        f"/api/v1/events/{seed['ev_ambig']}",
+        params={"event_timestamp": "2026-12-24T09:50:00Z"},
+    )
+    assert ambig_resp.status_code == 409
+    assert ambig_resp.json()["detail"]["code"] == "AMBIGUOUS_EVENT_LOCATOR"
+
+    rx1_resp = api.get(
+        f"/api/v1/events/{seed['ev_ambig']}",
+        params={"event_timestamp": "2026-12-24T09:50:00Z", "received_at": "2026-12-24T09:50:01Z"},
+    )
+    assert rx1_resp.status_code == 200
+    assert rx1_resp.json()["state"] == "DOWN"
+    assert rx1_resp.json()["message"] == "Ambiguous locator delivery rx1 DOWN"
+    assert datetime.fromisoformat(rx1_resp.json()["received_at"]) == seed["t_ambig_rx1"]
+    assert "raw_payload" not in rx1_resp.json()
+
+    rx2_resp = api.get(
+        f"/api/v1/events/{seed['ev_ambig']}",
+        params={"event_timestamp": "2026-12-24T09:50:00Z", "received_at": "2026-12-24T09:50:02Z"},
+    )
+    assert rx2_resp.status_code == 200
+    assert rx2_resp.json()["state"] == "UP"
+    assert rx2_resp.json()["message"] == "Ambiguous locator delivery rx2 UP"
+    assert datetime.fromisoformat(rx2_resp.json()["received_at"]) == seed["t_ambig_rx2"]
+
+    # Unique locators resolve without received_at
+    for uid, ts in (
+        (seed["ev_tie_high"], "2026-12-24T10:00:00Z"),
+        (seed["ev_tie_low"], "2026-12-24T10:00:00Z"),
+        (seed["ev_null_time"], "2026-12-24T09:55:00Z"),
+    ):
+        det = api.get(f"/api/v1/events/{uid}", params={"event_timestamp": ts})
         assert det.status_code == 200
-        assert det.json()["id"] == item["id"]
+        assert det.json()["id"] == str(uid)
         assert "raw_payload" not in det.json()
 
-    assert (
-        api.get(f"/api/v1/events/{seed['ev_replay']}", params={"event_timestamp": "2026-12-24T10:05:00Z"}).status_code
-        == 404
-    )
-    assert (
-        api.get(
-            "/api/v1/events", params={"from": "2026-12-24T09:00:00Z", "to": "2026-12-24T11:00:00Z", "cursor": "bad"}
-        ).status_code
-        == 422
-    )
 
-    # 2. Alerts list with limit=1 across tie `last_seen` + empty alert + scope isolation
+def test_n42_112_alerts_detail_revision_filters_and_evidence_sql_reconciliation(
+    timescaledb_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed = _seed_consistency_dataset(timescaledb_dsn)
+    api = _client(monkeypatch, timescaledb_dsn, enable_raws=True)
+
+    # 1. Alerts list pagination across tie `last_seen` reconciled against SQL
     al_items: list[dict] = []
     al_cursor: str | None = None
     while True:
-        params = {"limit": 1}
+        params: dict[str, object] = {"limit": 1}
         if al_cursor is not None:
             params["cursor"] = al_cursor
         resp = api.get("/api/v1/alerts", params=params)
@@ -528,14 +647,58 @@ def test_n42_112_events_alerts_evidence_consistency_and_tie_pagination(
             break
         al_cursor = body["next_cursor"]
 
-    assert [item["id"] for item in al_items] == [
-        str(seed["alert_tie_high"]),
-        str(seed["alert_tie_low"]),
-        str(seed["alert_empty"]),
-    ]
-    assert all(item["rule_key"] == "link_flap" and item["rule_version"] == "v2-consistency" for item in al_items)
+    sql_alerts = _fetch_sql_rows(
+        timescaledb_dsn,
+        """
+        SELECT a.id::text AS id, a.incident_name, a.rule_key, a.rule_version,
+               a.group_values, a.hostname, a.severity, a.signal_status,
+               a.workflow_status, a.state_version, a.first_seen, a.last_seen,
+               a.event_count, a.summary, a.evidence_review_required
+        FROM public.alerts a
+        JOIN public.rules r ON r.rule_key = a.rule_key AND r.version = a.rule_version
+        WHERE a.correlation_scope = 'live'
+        ORDER BY a.last_seen DESC, a.id DESC
+        """,
+    )
+    assert len(al_items) == len(sql_alerts) == 3
+    assert [item["id"] for item in al_items] == [row["id"] for row in sql_alerts]
 
-    # 3. Alert evidence pagination across tie `event_received_at` -> traces back to exact events without raw_payload
+    # 2. Alert detail endpoint reconciled field-by-field with stored alerts + rules revision
+    for sql_row in sql_alerts:
+        detail_resp = api.get(f"/api/v1/alerts/{sql_row['id']}")
+        assert detail_resp.status_code == 200
+        detail = detail_resp.json()
+        assert detail["id"] == sql_row["id"]
+        assert detail["incident_name"] == sql_row["incident_name"]
+        assert detail["rule_key"] == sql_row["rule_key"]
+        assert detail["rule_version"] == sql_row["rule_version"]
+        assert detail["group_values"] == sql_row["group_values"]
+        assert detail["hostname"] == sql_row["hostname"]
+        assert detail["severity"] == sql_row["severity"]
+        assert detail["signal_status"] == sql_row["signal_status"]
+        assert detail["workflow_status"] == sql_row["workflow_status"]
+        assert detail["state_version"] == sql_row["state_version"]
+        assert detail["event_count"] == sql_row["event_count"]
+        assert detail["summary"] == sql_row["summary"]
+        assert detail["evidence_review_required"] == sql_row["evidence_review_required"]
+
+    # 3. Alert list filters reconciled with SQL
+    filter_cases = [
+        ({"hostname": "r2-consistency"}, [str(seed["alert_tie_low"])]),
+        ({"rule_key": "bgp_peer_down"}, [str(seed["alert_tie_low"])]),
+        ({"signal_status": "recovered", "workflow_status": "acknowledged"}, [str(seed["alert_tie_low"])]),
+        (
+            {"signal_status": "active", "hostname": "r1-consistency"},
+            [str(seed["alert_tie_high"]), str(seed["alert_empty"])],
+        ),
+        ({"from": "2026-12-24T09:55:00Z", "to": "2026-12-24T10:00:00Z"}, [str(seed["alert_empty"])]),
+    ]
+    for filter_params, expected_ids in filter_cases:
+        f_resp = api.get("/api/v1/alerts", params=filter_params)
+        assert f_resp.status_code == 200
+        assert [item["id"] for item in f_resp.json()["items"]] == expected_ids
+
+    # 4. Evidence pagination reconciled item-by-item with SQL on (event_id, event_received_at, correlation_scope)
     linked_items: list[dict] = []
     ae_cursor: str | None = None
     while True:
@@ -554,23 +717,148 @@ def test_n42_112_events_alerts_evidence_consistency_and_tie_pagination(
             break
         ae_cursor = body["next_cursor"]
 
-    assert [item["event_id"] for item in linked_items] == [
-        str(seed["ev_tie_high"]),
-        str(seed["ev_tie_low"]),
-        str(seed["ev_null_time"]),
-    ]
-    # Cross-check nullable event_time in evidence projection vs events table
-    assert linked_items[2]["event_time"] is None
-    assert datetime.fromisoformat(linked_items[2]["effective_ts"]) == seed["t_older"]
+    sql_evidence_high = _fetch_sql_rows(
+        timescaledb_dsn,
+        """
+        SELECT ae.event_id::text AS event_id, ae.event_received_at, ae.correlation_scope,
+               ae.relation_type, ae.evidence_active, e.event_time,
+               COALESCE(e.event_time, e.received_at) AS effective_ts,
+               e.time_status, e.hostname, e.severity, e.message, e.attributes
+        FROM public.alert_events ae
+        JOIN public.events e
+          ON e.id = ae.event_id
+         AND e.received_at = ae.event_received_at
+         AND e.correlation_scope = ae.correlation_scope
+        WHERE ae.alert_id = %s::uuid
+          AND ae.correlation_scope = 'live'
+        ORDER BY ae.event_received_at DESC, ae.event_id DESC
+        """,
+        (str(seed["alert_tie_high"]),),
+    )
+    assert len(linked_items) == len(sql_evidence_high) == 3
+    for api_ev, sql_ev in zip(linked_items, sql_evidence_high):
+        assert api_ev["event_id"] == sql_ev["event_id"]
+        assert datetime.fromisoformat(api_ev["event_received_at"]) == sql_ev["event_received_at"]
+        assert api_ev["relation_type"] == sql_ev["relation_type"]
+        assert api_ev["evidence_active"] == sql_ev["evidence_active"]
+        if sql_ev["event_time"] is None:
+            assert api_ev["event_time"] is None
+        else:
+            assert datetime.fromisoformat(api_ev["event_time"]) == sql_ev["event_time"]
+        assert datetime.fromisoformat(api_ev["effective_ts"]) == sql_ev["effective_ts"]
+        assert api_ev["hostname"] == sql_ev["hostname"]
+        assert api_ev["severity"] == sql_ev["severity"]
+        assert api_ev["message"] == sql_ev["message"]
 
-    # Empty evidence alert returns empty list; replay alert returns 404
+    # Alert 2 links ONLY (ev_ambig, t_ambig_rx2) -> verify composite join does not leak t_ambig_rx1
+    ambig_ev_resp = api.get(f"/api/v1/alerts/{seed['alert_tie_low']}/events")
+    assert ambig_ev_resp.status_code == 200
+    ambig_ev_items = ambig_ev_resp.json()["items"]
+    assert len(ambig_ev_items) == 1
+    assert ambig_ev_items[0]["event_id"] == str(seed["ev_ambig"])
+    assert datetime.fromisoformat(ambig_ev_items[0]["event_received_at"]) == seed["t_ambig_rx2"]
+    assert ambig_ev_items[0]["message"] == "Ambiguous locator delivery rx2 UP"
+    assert ambig_ev_items[0]["attributes"]["interface_state"] == "UP"
+
+    # Defensive read on inconsistent empty-evidence row returns 200 with empty items
     assert api.get(f"/api/v1/alerts/{seed['alert_empty']}/events").json() == {
         "items": [],
         "has_more": False,
         "next_cursor": None,
     }
-    assert api.get(f"/api/v1/alerts/{seed['alert_replay']}").status_code == 404
-    assert api.get(f"/api/v1/alerts/{seed['alert_replay']}/events").status_code == 404
+
+
+def test_n42_112_error_matrix_invalid_cursors_malformed_and_missing_ids(
+    timescaledb_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed = _seed_consistency_dataset(timescaledb_dsn)
+    api = _client(monkeypatch, timescaledb_dsn, enable_raws=True)
+
+    # 1. Invalid cursors on events, alerts, and alert evidence -> 422
+    bad_ev = api.get(
+        "/api/v1/events",
+        params={"from": "2026-12-24T09:00:00Z", "to": "2026-12-24T11:00:00Z", "cursor": "bad-cursor"},
+    )
+    assert bad_ev.status_code == 422
+    assert bad_ev.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    ev_page1 = api.get(
+        "/api/v1/events",
+        params={"from": "2026-12-24T09:00:00Z", "to": "2026-12-24T11:00:00Z", "limit": 1},
+    ).json()
+    ev_mismatch = api.get(
+        "/api/v1/events",
+        params={
+            "from": "2026-12-24T09:00:00Z",
+            "to": "2026-12-24T11:00:00Z",
+            "hostname": "r2-consistency",
+            "cursor": ev_page1["next_cursor"],
+        },
+    )
+    assert ev_mismatch.status_code == 422
+    assert ev_mismatch.json()["detail"]["code"] == "CURSOR_FILTER_MISMATCH"
+
+    bad_al = api.get("/api/v1/alerts", params={"cursor": "bad-cursor"})
+    assert bad_al.status_code == 422
+    assert bad_al.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    al_page1 = api.get("/api/v1/alerts", params={"limit": 1}).json()
+    al_mismatch = api.get(
+        "/api/v1/alerts",
+        params={"hostname": "r2-consistency", "cursor": al_page1["next_cursor"]},
+    )
+    assert al_mismatch.status_code == 422
+    assert al_mismatch.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    bad_ae = api.get(f"/api/v1/alerts/{seed['alert_tie_high']}/events", params={"cursor": "bad-cursor"})
+    assert bad_ae.status_code == 422
+    assert bad_ae.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    ae_page1 = api.get(f"/api/v1/alerts/{seed['alert_tie_high']}/events", params={"limit": 1}).json()
+    ae_cross = api.get(
+        f"/api/v1/alerts/{seed['alert_tie_low']}/events",
+        params={"cursor": ae_page1["next_cursor"]},
+    )
+    assert ae_cross.status_code == 422
+    assert ae_cross.json()["detail"]["code"] == "INVALID_CURSOR"
+
+    # 2. Malformed UUIDs: FastAPI UUID path annotations return 422; `/{id:uuid}` converter returns 404
+    for path_422, q_params in (
+        ("/api/v1/alerts/not-a-uuid", {}),
+        ("/api/v1/alerts/not-a-uuid/events", {}),
+        ("/api/v1/alerts/not-a-uuid/history", {}),
+        ("/api/v1/events/not-a-uuid/raws", {"received_at": "2026-12-24T10:00:00Z"}),
+    ):
+        r422 = api.get(path_422, params=q_params)
+        assert r422.status_code == 422
+        assert r422.json()["detail"][0]["type"] == "uuid_parsing"
+
+    r_ev_malformed = api.get(
+        "/api/v1/events/not-a-uuid",
+        params={"event_timestamp": "2026-12-24T10:00:00Z"},
+    )
+    assert r_ev_malformed.status_code == 404
+
+    # 3. Valid non-existent UUID and replay-scope UUIDs -> 404 with contract error codes
+    missing_id = UUID("ffffffff-ffff-4fff-8fff-ffffffffffff")
+    for missing_ev, ts in (
+        (missing_id, "2026-12-24T10:00:00Z"),
+        (seed["ev_replay"], "2026-12-24T10:05:00Z"),
+    ):
+        ev_404 = api.get(f"/api/v1/events/{missing_ev}", params={"event_timestamp": ts})
+        assert ev_404.status_code == 404
+        assert ev_404.json()["detail"]["code"] == "EVENT_NOT_FOUND"
+
+        raw_404 = api.get(f"/api/v1/events/{missing_ev}/raws", params={"received_at": ts})
+        assert raw_404.status_code == 404
+        assert raw_404.json()["detail"]["code"] == "EVENT_NOT_FOUND"
+
+    for missing_al in (missing_id, seed["alert_replay"]):
+        for suffix in ("", "/events", "/history"):
+            al_404 = api.get(f"/api/v1/alerts/{missing_al}{suffix}")
+            assert al_404.status_code == 404
+            assert al_404.json()["detail"]["code"] == "ALERT_NOT_FOUND"
 
 
 def test_n42_112_raw_payload_only_exposed_via_authorized_raws_endpoint(
@@ -615,17 +903,23 @@ def test_n42_112_raw_payload_only_exposed_via_authorized_raws_endpoint(
         == 403
     )
 
-    # 3. Granting `raw.read` returns exact raw_id and raw_payload for live event, and 404 for replay event
+    # 3. Granting `raw.read` returns exact raw_id and raw_payload for each `(event_id, received_at)` locator
     actor["permissions"] = {"event.read", "alert.read", "raw.read"}
-    raw_ok = api_local.get(
-        f"/api/v1/events/{seed['ev_tie_high']}/raws",
-        params={"received_at": "2026-12-24T10:00:00Z"},
-    )
-    assert raw_ok.status_code == 200
-    raw_body = raw_ok.json()
-    assert raw_body["total"] == 1
-    assert raw_body["items"][0]["raw_id"] == str(seed["raw_tie_high"])
-    assert raw_body["items"][0]["raw_payload"] == "<187>r1-consistency SECRET_RAW_TIE_HIGH"
+    for ev_id, rx_str, expected_raw_id, expected_payload in (
+        (seed["ev_tie_high"], "2026-12-24T10:00:00Z", seed["raw_tie_high"], "<187>r1-consistency SECRET_RAW_TIE_HIGH"),
+        (seed["ev_ambig"], "2026-12-24T09:50:01Z", seed["raw_ambig_1"], "<186>r2-consistency SECRET_RAW_AMBIG_RX1"),
+        (seed["ev_ambig"], "2026-12-24T09:50:02Z", seed["raw_ambig_2"], "<186>r2-consistency SECRET_RAW_AMBIG_RX2"),
+    ):
+        raw_ok = api_local.get(
+            f"/api/v1/events/{ev_id}/raws",
+            params={"received_at": rx_str},
+        )
+        assert raw_ok.status_code == 200
+        raw_body = raw_ok.json()
+        assert raw_body["total"] == 1
+        assert raw_body["items"][0]["raw_id"] == str(expected_raw_id)
+        assert raw_body["items"][0]["raw_payload"] == expected_payload
+        assert raw_body["items"][0]["is_creator"] is True
 
     assert (
         api_local.get(
