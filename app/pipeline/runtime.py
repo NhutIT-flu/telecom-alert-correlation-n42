@@ -42,7 +42,7 @@ class ReceiptQueue(asyncio.Queue):
 
 
 class NormalizationRuntime:
-    def __init__(self, store, *, inventory=None, scope="live", queue_size=10000, retry_base=0.25):
+    def __init__(self, store, *, inventory=None, scope="live", queue_size=10000, retry_base=0.25, network_domains=None):
         if scope != "live":
             from uuid import UUID
 
@@ -52,6 +52,7 @@ class NormalizationRuntime:
         if type(queue_size) is not int or queue_size < 1:
             raise ValueError("queue_size must be positive")
         self.store, self.scope = store, scope
+        self.network_domains = network_domains
         self.inventory = inventory or SourceInventory()
         self.coverage = NormalizationCoverage(self.inventory)
         self.queue = ReceiptQueue(maxsize=queue_size)
@@ -161,7 +162,9 @@ class NormalizationRuntime:
         else:
             context = self.inventory.resolve(raw)
             event = self.normalizer(raw, source_timezone=context.source_timezone)
-        mapped = map_normalized_event(raw, event, context=context, scope=self.scope)
+        mapped = map_normalized_event(
+            raw, event, context=context, scope=self.scope, network_domains=self.network_domains
+        )
         if diagnostic and mapped.event_row is not None:
             mapped.event_row["source_metadata"]["diagnostics"].append(diagnostic)
         await self._db(self.store.finalize, receipt, mapped)

@@ -161,8 +161,7 @@ RE_PORT_SHORT = re.compile(
 
 # Regex bóc cảnh báo xung đột IP Cisco Nexus (%IP-4-DUPADDR)
 RE_IP_DUPADDR = re.compile(
-    rf"^Duplicate\s+address\s+(?P<dup_ip>\S+)\s+on\s+(?P<iface>{_IFACE_PATTERN})\s*,\s*"
-    r"sourced\s+by\s+(?P<mac>[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\b",
+    rf"^Duplicate\s+address\s+(?P<dup_ip>\S+)\s+on\s+(?P<iface>{_IFACE_PATTERN})" r"(?=\s*(?:,|$))\s*(?P<tail>.*)$",
     re.IGNORECASE,
 )
 
@@ -415,16 +414,33 @@ def _extract_cisco_details(
 
     # 2. Nhóm cảnh báo xung đột IP (%IP-4-DUPADDR)
     if fac == "IP" and code == "DUPADDR":
+        if len(re.findall(r"\bDuplicate\s+address\b", clean_msg, re.IGNORECASE)) != 1:
+            return "ip_conflict", None, None, None, None, "partial", "ambiguous_conflict_fields"
         m_dup = RE_IP_DUPADDR.match(clean_msg)
         if m_dup:
             dup_ip_str = m_dup.group("dup_ip").strip()
             iface = m_dup.group("iface").strip()
-            mac = m_dup.group("mac").strip().lower()
+            tail = m_dup.group("tail").strip()
+            mac_match = re.fullmatch(r",\s*sourced\s+by\s+(\S+)", tail, re.IGNORECASE)
+            mac = mac_match[1].lower() if mac_match else None
+            from app.pipeline.ip_conflict_mapping import canonical_mac
+
+            mac_valid = canonical_mac(mac) is not None
             try:
                 dup_ip_norm = str(ipaddress.ip_address(dup_ip_str))
             except ValueError:
                 return "ip_conflict", None, None, None, None, "partial", "missing_conflict_fields"
             if iface:
+                if not mac_valid:
+                    return (
+                        "ip_conflict",
+                        iface,
+                        None,
+                        dup_ip_norm,
+                        None,
+                        "partial",
+                        "invalid_mac" if tail else "missing_mac",
+                    )
                 return "ip_conflict", iface, None, dup_ip_norm, mac, "parsed", None
         return "ip_conflict", None, None, None, None, "partial", "missing_conflict_fields"
 

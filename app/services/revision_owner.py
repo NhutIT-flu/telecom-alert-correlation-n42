@@ -30,6 +30,8 @@ class RevisionOwner:
             name: (str(event.device_id) if event.device_id else None) if name == "device_id" else event.fields.get(name)
             for name in rule.group_by
         }
+        if rule.handler_key == "ip_conflict" and type(values.get("vlan_id")) is int:
+            values["vlan_id"] = str(values["vlan_id"])
         if all(isinstance(value, str) and value.strip() for value in values.values()):
             return json.dumps(values)
         return None

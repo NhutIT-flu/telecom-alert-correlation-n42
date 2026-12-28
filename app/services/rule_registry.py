@@ -277,11 +277,14 @@ def _build_link_flap(definition: LinkFlapDefinition) -> LinkFlapHandler:
 
 
 def default_registrations() -> tuple[HandlerRegistration, ...]:
+    from app.handlers.ip_conflict import IpConflictHandler
+    from app.models.ip_conflict_rule import IpConflictDefinition
     from app.handlers.bgp_peer_down import BgpPeerDownHandler
     from app.models.bgp_rule import BgpDefinition
     from app.services.bgp_profile import lab_devices
 
     return (
+        HandlerRegistration("ip_conflict", "1", IpConflictDefinition, IpConflictHandler, supports_recovery=True),
         HandlerRegistration("link_flap", "1", LinkFlapDefinition, _build_link_flap, supports_recovery=True),
         HandlerRegistration(
             "bgp_peer_down",

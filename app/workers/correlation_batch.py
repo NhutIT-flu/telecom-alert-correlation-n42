@@ -251,6 +251,17 @@ class BatchExecutor:
                     dispositions[-1].update(kind="NOT_APPLICABLE", reason_code="BEFORE_CURRENT_COVERAGE_EPOCH")
                     continue
                 group = group_for(candidate, event)
+                if rule.handler_key == "ip_conflict":
+                    from app.store.ip_conflict_batch import evaluate_ip_conflict_event
+
+                    self.metrics.counts["handler_calls"] += 1
+                    result = evaluate_ip_conflict_event(
+                        transaction, candidate, group, event, timer_decision, receipt["clock_verified"], owner
+                    )
+                    rebuilt.append(result)
+                    if result["status"] in ("CLOSED_CONFLICT", "PRE_HANDOFF"):
+                        dispositions[-1].update(kind="NOT_APPLICABLE", reason_code=result["reason_code"])
+                    continue
                 if rule.handler_key == "bgp_peer_down":
                     from app.store.bgp_batch import evaluate_bgp_event
 

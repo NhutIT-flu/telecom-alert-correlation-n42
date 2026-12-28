@@ -97,6 +97,10 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
     from app.handlers.link_flap import LinkFlapHandler
 
     from app.handlers.bgp_peer_down import BgpPeerDownHandler
+    from app.handlers.ip_conflict import IpConflictHandler
+
+    if isinstance(rule.handler, IpConflictHandler):
+        return classify_ip_conflict_input(event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified)
 
     if isinstance(rule.handler, BgpPeerDownHandler):
         return classify_bgp_input(event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified)
@@ -127,6 +131,41 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
             except ValueError:
                 return InputDecision("INVALID_FOR_RULE", "INVALID_FIELD_VALUE")
     return decision
+
+
+def classify_ip_conflict_input(event, *, scope, source_cutoff, time_verified):
+    from ipaddress import ip_address
+
+    if event.correlation_scope != scope or event.event_type != "ip_conflict_observation":
+        return InputDecision("NOT_APPLICABLE", "UNSUPPORTED_EVENT_TYPE")
+    if event.device_id is None:
+        return InputDecision("INVALID_FOR_RULE", "MISSING_DEVICE")
+    fields = event.fields
+    vrf, vlan = fields.get("vrf"), fields.get("vlan_id")
+    if not isinstance(vrf, str) or not vrf.strip():
+        return InputDecision("INVALID_FOR_RULE", "MISSING_NETWORK_DOMAIN")
+    if type(vlan) is not int or not 1 <= vlan <= 4094:
+        return InputDecision("INVALID_FOR_RULE", "INVALID_VLAN")
+    try:
+        ip = ip_address(fields.get("duplicate_ip"))
+    except (TypeError, ValueError):
+        return InputDecision("INVALID_FOR_RULE", "INVALID_DUPLICATE_IP")
+    if ip.version != 4:
+        return InputDecision("INVALID_FOR_RULE", "UNSUPPORTED_IP_VERSION")
+    if str(ip) != fields["duplicate_ip"]:
+        return InputDecision("INVALID_FOR_RULE", "INVALID_DUPLICATE_IP")
+    if not all(
+        isinstance(event.source_metadata.get(name), str)
+        and event.source_metadata[name].strip()
+        and event.source_metadata[name] != "unconfigured"
+        for name in ("network_domain_version", "network_domain_reference")
+    ):
+        return InputDecision("INVALID_FOR_RULE", "UNVERIFIED_NETWORK_DOMAIN")
+    if not has_source_time_evidence(event, clock_verified=time_verified):
+        return InputDecision("INVALID_FOR_RULE", "UNKNOWN_EVENT_TIME")
+    if event.event_time > source_cutoff:
+        return InputDecision("DEFER", "NOT_FINALIZED_YET")
+    return InputDecision("APPLY")
 
 
 def classify_bgp_input(event, *, scope, source_cutoff, time_verified):

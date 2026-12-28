@@ -45,6 +45,7 @@ from app.api.validation import request_validation_handler
 from app.api.pipeline_health import router as pipeline_health_router
 from app.api.ingest_limits import IngestBodyLimit
 from app.pipeline.runtime import NormalizationRuntime
+from app.pipeline.ip_conflict_mapping import load_network_domains
 from app.pipeline.source_context import SourceInventory
 from app.store.normalization import NormalizationStore
 from app.store import alert_stream as alert_stream_store
@@ -294,6 +295,7 @@ async def _pipeline_lifespan(application: FastAPI):
             pipeline = NormalizationRuntime(
                 normalization_store,
                 inventory=inventory,
+                network_domains=load_network_domains(os.getenv("N42_IP_CONFLICT_NETWORK_CONTEXT_FILE")),
                 scope=os.getenv("N42_CORRELATION_SCOPE", "live"),
                 queue_size=_parse_int_env("N42_NORMALIZATION_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, min_value=1),
             )

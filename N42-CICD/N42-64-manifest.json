@@ -1,0 +1,98 @@
+{
+  "task": "N42-64",
+  "baseline": "c91da0feb5b513a3ef604cb6fadb6aaa060aa865",
+  "branch": "feature/N42-64-ip-conflict-rule",
+  "working_tree": "validated_pre_commit_snapshot",
+  "recorded_at_utc": "2026-12-28T11:37:15.337872+00:00",
+  "environment": {
+    "python": "3.12.16",
+    "pytest": "9.2.0",
+    "pydantic": "2.14.3",
+    "psycopg2": "2.9.10 (dt dec pq3 ext lo64)"
+  },
+  "profile": {
+    "rule_version": "1",
+    "handler_revision": "1",
+    "window_seconds": 60,
+    "threshold_count": 1,
+    "quiet_seconds": 300,
+    "severity": 4,
+    "seed_enabled": false
+  },
+  "replay_fixture": {
+    "version": "kb04-test-v1",
+    "corpus": [
+      [
+        100,
+        "aabb.ccdd.1234"
+      ],
+      [
+        100,
+        null
+      ],
+      [
+        200,
+        "aabb.ccdd.5678"
+      ],
+      [
+        300,
+        null
+      ]
+    ],
+    "sha256": "766fdc6df85af89eab76c38b2d2a1891e48659b6d8b348103c13aebea3be0d36",
+    "label_unit": "incident_group",
+    "expected_per_run": {
+      "TP": 2,
+      "FP": 0,
+      "FN": 0
+    },
+    "runs": 2,
+    "scope": "distinct replay UUID per run"
+  },
+  "files": {
+    "app/handlers/ip_conflict.py": "b1ad5505a6906d9a2823e707194a7f9cde66110ec87ec80bf169defb5ccf639b",
+    "app/main.py": "f64cea5d18e541e2c7c02391a6f43e1b24718ac173760a74ba510ece06b58573",
+    "app/models/correlation_batch.py": "d226efde91acfd5d974bf7d2d8a48120586bc81a88c1f43d80f51b5f0956c568",
+    "app/models/ip_conflict_rule.py": "f91d27392c1d6692213822819a9fcc2bccb0dbec7ed03f883ec0027a9dc93007",
+    "app/pipeline/ip_conflict_mapping.py": "8a34bcde97435b26e72fe5313b56bf4ff075a4d55ef71e4b6737d819a2e45078",
+    "app/pipeline/runtime.py": "acf8cebdd34bb854913d9006b860be73458af9d5d28505b0f13519526382ebe0",
+    "app/pipeline/storage_mapping.py": "73a74af47b043be10eeba48a9fff5a96cefef23eeb78ceac2785f6f7df169979",
+    "app/services/cisco_parser.py": "4db60539981e11960e4ffe6d17288c6e59164bef140997cc70e680d0a3fe11ca",
+    "app/services/correlation_input.py": "a1e27242aaa37e8b169ecbb3209d2a92a0d7a9a92ec7cbb3f81292e5b8177807",
+    "app/services/ip_conflict_history.py": "2143a08538053fddcd100a93b7c493de4685f1a78ced3c995a6a930ab63ab4b8",
+    "app/services/revision_owner.py": "76024a03c2d03ce5f67afb8be8c6da1fbe65e692cf43f6f1154a8d2995370be3",
+    "app/services/rule_registry.py": "638c61ab24018f3639244520d252a8021b890a3c47c60e9c4cff4b9d69cf705b",
+    "app/store/correlation_batch.py": "cf4cf860d1b64a39fe2b27f2ab15fdb0f3451082ae9ae5f119e4f0b15d229eab",
+    "app/store/ip_conflict_batch.py": "98040fd05a0c284e62af576af9f75e2667905a43829b54d84761c970fb58b28f",
+    "app/store/postgres_correlation.py": "ac0eca6e45e71a8cb210b43fd6861dd15ff367c8bba4b14b9a5c89fb473d44fb",
+    "app/workers/correlation_batch.py": "e1d5d1f84de48e56faa8c9e19ccc7bd305f3b204f67e83bea261ac5284c57602",
+    "docker/migrations/20261227_n42_64_ip_conflict_draft.sql": "6e041a473271ed13442c924c1552e553b4e3558b4df6f8ae26fa6daae9dcfb93",
+    "tests/test_ip_conflict_bootstrap.py": "1e85edeac53755dbdbad494f4fc8ee6bd0173cb97d8aca748ef6aac2d39290d6",
+    "tests/test_ip_conflict_core.py": "8a59c0d4caea92e0ec8a7bfaa42de9e76bc2cd7c37a051ed8381e21e955be9de",
+    "tests/test_ip_conflict_definition.py": "3c8d2946d4d28ead36a163c80fd344d5d2d3cab5dc8b29b3ee581e8a25a1039e",
+    "tests/test_ip_conflict_history.py": "9c8e4050d9dbbe65a677f73e6b21119796db4c77c3fcac46c3e1f1e906952768",
+    "tests/test_ip_conflict_ingest_integration.py": "3ebaa463713b876498099e4be7ee42ccb50a2106d45b217e97b1b96a0e07b2d2",
+    "tests/test_ip_conflict_mapping.py": "3e3fc38c315d75a4258822d734ce4cf8050942b251c2f84635afc23c2e97979f",
+    "tests/test_ip_conflict_parser.py": "614f95000d37cf5b78974e62acbfc63c9c692bf4e036e257bc8720fe83872cc9",
+    "tests/test_ip_conflict_postgres.py": "0d54ad37baef744e154f477088b4ef5c9e0a353a44c2c386e32602977ed47a41",
+    "tests/test_ip_conflict_runtime.py": "25722dacdcde318f26a10d663b78adc9d3cebd5fb8a17985976077812f56c1df"
+  },
+  "qa_acceptance": "not independently executed or signed off",
+  "validation": {
+    "regression": {
+      "passed": 385,
+      "warnings": 2,
+      "skipped": 0,
+      "seconds": 228.99,
+      "log": "N42-64-final-tests.log"
+    },
+    "supplemental_ingest_replay": {
+      "passed": 2,
+      "seconds": 2.24,
+      "log": "N42-64-replay-tests.log"
+    },
+    "black_check": "passed: 25 Python files",
+    "flake8": "passed",
+    "git_diff_check": "passed"
+  }
+}

@@ -84,6 +84,25 @@ class PostgresCorrelationStore:
                 row = cursor.fetchone()
                 if row is None or row[0] != expected_version or not row[1] or not row[2]:
                     return False
+                if row[6] == "ip_conflict":
+                    from app.store.ip_conflict_batch import restore_ip_conflict_checkpoint, timer_safe
+
+                    state = restore_ip_conflict_checkpoint((row[5], row[4], row[0]))
+                    if state.phase == "ACTIVE" or state.deadline is not None:
+                        return False
+                    cursor.execute(
+                        """SELECT 1 FROM pipeline_runtime_status WHERE component='correlation'
+                        AND correlation_scope=%s AND details->'inflight' IS NOT NULL
+                        AND (%s IS NULL OR details->'inflight'->>'batch_id' IS DISTINCT FROM %s)""",
+                        (
+                            self.scope,
+                            str(allow_batch_id) if allow_batch_id else None,
+                            str(allow_batch_id) if allow_batch_id else None,
+                        ),
+                    )
+                    if cursor.fetchone():
+                        return False
+                    return timer_safe(cursor, self.scope, group, rule_id, datetime.max.replace(tzinfo=timezone.utc))
                 if row[6] == "bgp_peer_down":
                     from app.store.bgp_batch import can_evict_bgp_group
 
@@ -305,13 +324,25 @@ class PostgresCorrelationStore:
         from app.services.handler_contract import GroupIdentity
 
         if isinstance(group_key, GroupIdentity):
-            from app.store.bgp_batch import restore_bgp_checkpoint
-
-            return restore_bgp_checkpoint(row)
+            return self.restore_handler_checkpoint(rule_id, row)
         if row is None:
             return Checkpoint(0, (), True)
         schema_version, payload, checkpoint_version = row
         return restore_checkpoint(group_key, payload, checkpoint_version, schema_version)
+
+    def restore_handler_checkpoint(self, rule_id, row):
+        if self._registry_snapshot is None:
+            raise RuntimeError("checkpoint restore requires a pinned registry")
+        handler_key = self._registry_snapshot.by_id(UUID(str(rule_id))).handler_key
+        if handler_key == "ip_conflict":
+            from app.store.ip_conflict_batch import restore_ip_conflict_checkpoint
+
+            return restore_ip_conflict_checkpoint(row)
+        if handler_key == "bgp_peer_down":
+            from app.store.bgp_batch import restore_bgp_checkpoint
+
+            return restore_bgp_checkpoint(row)
+        raise ValueError("unsupported generic checkpoint handler")
 
     def has_alert_history(self, group_key: GroupKey) -> bool:
         self._require_owner()
@@ -653,9 +684,12 @@ class PostgresCorrelationStore:
         if checkpoint.version != expected_version + 1:
             raise RuntimeError("checkpoint generation must advance exactly once per operation")
         from app.models.bgp_rule import BgpState
+        from app.models.ip_conflict_rule import IpConflictState
 
         payload = (
-            checkpoint.model_dump(mode="json") if isinstance(checkpoint, BgpState) else checkpoint_payload(checkpoint)
+            checkpoint.model_dump(mode="json")
+            if isinstance(checkpoint, (BgpState, IpConflictState))
+            else checkpoint_payload(checkpoint)
         )
         encoded = json.dumps(payload)
         if len(encoded.encode()) > 262_144:
@@ -796,6 +830,12 @@ class PostgresCorrelationStore:
             ):
                 return 0
         from app.store.bgp_batch import run_bgp_deadlines
+        from app.store.ip_conflict_batch import run_ip_conflict_deadlines
+
+        if self._registry_snapshot is not None and any(
+            rule.handler_key == "ip_conflict" for rule in self._registry_snapshot.rules
+        ):
+            resolved += run_ip_conflict_deadlines(self, cursor, decision, limit=limit, touched=touched)
 
         if self._registry_snapshot is None or any(
             rule.handler_key == "bgp_peer_down" for rule in self._registry_snapshot.rules

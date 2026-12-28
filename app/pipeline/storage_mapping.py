@@ -8,6 +8,7 @@ from app.models.raw_event import RawEvent
 from app.pipeline.bgp_mapping import map_bgp_observation
 from app.pipeline.contracts import MappedNormalization
 from app.pipeline.source_context import SourceContext
+from app.pipeline.ip_conflict_mapping import load_network_domains, map_ip_conflict
 
 PARSER_REVISION = "normalization-adapter-1"
 PHYSICAL_INTERFACE = re.compile(
@@ -21,7 +22,7 @@ SOURCE_TIMESTAMP = re.compile(
 
 
 def map_normalized_event(
-    raw: RawEvent, event: Event, *, context: SourceContext, scope: str = "live"
+    raw: RawEvent, event: Event, *, context: SourceContext, scope: str = "live", network_domains=None
 ) -> MappedNormalization:
     if event.parse_status == "fallback":
         return MappedNormalization("failed", event.parse_error or "fallback", None)
@@ -105,6 +106,12 @@ def map_normalized_event(
             diagnostics.append("AMBIGUOUS_INTERFACE_LAYER")
         if "interface_name" not in fields or "interface_state" not in fields:
             diagnostics.append("MISSING_GROUP_FIELD")
+    elif event.vendor == "cisco" and event.mnemonic == "IP-4-DUPADDR" and event.category == "ip_conflict":
+        event_type = "ip_conflict_observation"
+        domains = network_domains if network_domains is not None else load_network_domains(None)
+        fields, ip_diagnostics = map_ip_conflict(event, device_id=device_id, domains=domains)
+        diagnostics.extend(ip_diagnostics)
+        metadata.update(network_domain_version=domains.version, network_domain_reference=domains.reference)
     elif event.vendor == "cisco" and event.mnemonic in ("BGP-5-ADJCHANGE", "ROUTING-BGP-5-ADJCHANGE"):
         from app.services.bgp_profile import profile_allowed
 

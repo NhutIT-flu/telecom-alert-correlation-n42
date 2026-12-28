@@ -55,7 +55,7 @@ def fingerprint(event: NormalizedEvent) -> str:
 def group_for(candidate: RuleCandidate, event: NormalizedEvent) -> GroupKey:
     rule = candidate.rule
     version = canonical_rule_version(rule.version)
-    if rule.handler_key == "bgp_peer_down":
+    if rule.handler_key in ("bgp_peer_down", "ip_conflict"):
         from app.services.handler_contract import GroupIdentity
 
         return GroupIdentity(
@@ -64,7 +64,8 @@ def group_for(candidate: RuleCandidate, event: NormalizedEvent) -> GroupKey:
             rule.handler_revision,
             event.correlation_scope,
             tuple(
-                (name, str(event.device_id) if name == "device_id" else event.fields[name]) for name in rule.group_by
+                (name, str(event.device_id) if name == "device_id" else str(event.fields[name]))
+                for name in rule.group_by
             ),
         )
     return GroupKey(
@@ -83,13 +84,36 @@ def input_guard(event: NormalizedEvent, rule_id: UUID | str, reason_code: str) -
     bgp = event.event_type in ("bgp_session_observation", "bgp_session_diagnostic")
     instance, peer = event.fields.get("routing_instance"), event.fields.get("peer_ip")
     known_bgp = bgp and all(isinstance(x, str) and x.strip() for x in (instance, peer))
+    ip_group = {
+        name: str(event.fields[name])
+        for name in ("vrf", "vlan_id", "duplicate_ip")
+        if event.fields.get(name) is not None
+    }
+    from ipaddress import IPv4Address
+
+    try:
+        valid_ip = str(IPv4Address(event.fields.get("duplicate_ip"))) == event.fields.get("duplicate_ip")
+    except (ValueError, TypeError):
+        valid_ip = False
+    known_ip = (
+        event.event_type == "ip_conflict_observation"
+        and len(ip_group) == 3
+        and valid_ip
+        and isinstance(event.fields.get("vrf"), str)
+        and bool(event.fields["vrf"].strip())
+        and type(event.fields.get("vlan_id")) is int
+        and 1 <= event.fields["vlan_id"] <= 4094
+    )
     return {
+        **(ip_group if known_ip else {}),
         **({"routing_instance": instance, "peer_ip": peer} if known_bgp else {}),
         "kind": "BLOCKED_FOR_QUIET",
         "rule_id": str(rule_id),
         "reason_code": reason_code,
         "scope_kind": (
-            "group" if event.device_id and (known_name or known_bgp) else ("device" if event.device_id else "scope")
+            "group"
+            if event.device_id and (known_name or known_bgp or known_ip)
+            else ("device" if event.device_id else "scope")
         ),
         "device_id": str(event.device_id) if event.device_id else None,
         "interface_name": name if known_name else None,
