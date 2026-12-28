@@ -13,6 +13,7 @@ import type { DataSourceMode } from '../hooks/useAlertEvents';
 import type { CorrelationAlert, PipelineHealthSnapshot } from '../types/correlation';
 import { correlationAlertService, pipelineService } from '../services';
 import { formatApiErrorLabel } from '../services/api';
+import { DataSourceBadge } from './common/DataSourceBadge';
 
 interface PipelineOverviewPanelProps {
   sourceMode: DataSourceMode;
@@ -129,9 +130,10 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
     >
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
             <Radio className="w-4 h-4 text-cyan-400" strokeWidth={1.5} />
             <span>Tổng quan Pipeline thời gian thực</span>
+            <DataSourceBadge mode="api" />
           </div>
           <p className="text-xs text-slate-400 mt-1">
             Luồng xử lý Raw Syslog → Normalized Event → Correlated Alert (đồng bộ từ{' '}
@@ -271,7 +273,7 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
             {healthError ? healthError : `${activeDevices} / ${totalDevices}`}
           </div>
           <div className="text-xs text-slate-500 mt-0.5">
-            {healthError ? 'Không có quyền truy cập pipeline health' : `${allowedIps} IP UDP được phép`}
+            {healthError ? healthError : `${allowedIps} IP UDP được phép`}
           </div>
         </div>
 
@@ -284,7 +286,7 @@ export const PipelineOverviewPanel: React.FC<PipelineOverviewPanelProps> = ({
             {committedRaws}
           </div>
           <div className="text-xs text-slate-500 mt-0.5">
-            {healthError ? 'Không có quyền truy cập pipeline health' : `UDP từ chối: ${rejectedUdp}`}
+            {healthError ? healthError : `UDP từ chối: ${rejectedUdp}`}
           </div>
         </div>
       </div>

@@ -525,6 +525,11 @@ export function useAlertEvents(
           return;
         }
 
+        seenKeysRef.current.clear();
+        setEvents([]);
+        setNextCursor(null);
+        setHasNextPage(false);
+        setTotalMatched(null);
         const message =
           err instanceof Error ? err.message : 'Lỗi không xác định khi truy vấn sự kiện.';
         setError(message);
@@ -555,6 +560,11 @@ export function useAlertEvents(
   const applyFilters = useCallback(() => {
     setLoading(true);
     setError(null);
+    seenKeysRef.current.clear();
+    setEvents([]);
+    setNextCursor(null);
+    setHasNextPage(false);
+    setTotalMatched(null);
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(filterCriteria, sourceMode);
@@ -567,6 +577,11 @@ export function useAlertEvents(
   const resetFilters = useCallback(() => {
     setLoading(true);
     setError(null);
+    seenKeysRef.current.clear();
+    setEvents([]);
+    setNextCursor(null);
+    setHasNextPage(false);
+    setTotalMatched(null);
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(DEFAULT_FILTER_CRITERIA, sourceMode);
@@ -581,6 +596,11 @@ export function useAlertEvents(
     if (loading) return;
     setLoading(true);
     setError(null);
+    seenKeysRef.current.clear();
+    setEvents([]);
+    setNextCursor(null);
+    setHasNextPage(false);
+    setTotalMatched(null);
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, sourceMode);

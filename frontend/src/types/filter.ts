@@ -18,6 +18,7 @@ export interface FilterCriteria {
   endTime?: string;        // ISO 8601 UTC - Thời điểm kết thúc
   hostname?: string;       // Lọc theo tên thiết bị (ví dụ: R1-CORE, SW-DIST)
   vendor?: string;         // Lọc theo Vendor: CISCO | HUAWEI | LINUX | RFC5424 | RFC3164 | ALL
+  category?: string;       // Lọc theo phân loại sự kiện (lọc cục bộ trên trang hiện tại)
   severity?: number[];     // Lọc theo mảng Severity RFC 5424 (0: Emergency ... 7: Debug)
 }
 
@@ -37,5 +38,6 @@ export const DEFAULT_FILTER_CRITERIA: FilterCriteria = {
   endTime: '',
   hostname: '',
   vendor: '',
+  category: '',
   severity: [],
 };

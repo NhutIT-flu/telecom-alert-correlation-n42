@@ -21,7 +21,7 @@ import type { StatisticsQuery } from '../types/statistics';
 import { SEVERITY_COLOR_GROUP } from '../types';
 import { useAlertEvents } from '../hooks';
 import { useAlertStatistics } from '../hooks/useAlertStatistics';
-import { SeverityBadge, AlertDetailDrawer } from '../components/common';
+import { SeverityBadge, AlertDetailDrawer, DataSourceBadge } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
 import { PipelineOverviewPanel } from '../components/PipelineOverviewPanel';
@@ -62,6 +62,7 @@ export const DashboardOverviewPage: React.FC = () => {
   const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
   const [openAlerts, setOpenAlerts] = useState<number | null>(null);
   const [messageRate, setMessageRate] = useState<number | null>(null);
+  const [pipelineHealthError, setPipelineHealthError] = useState<boolean>(false);
   const throughputSampleRef = useRef<{ value: number; at: number } | null>(null);
 
   const buildAllTimeStatsQuery = useCallback((): StatisticsQuery => {
@@ -113,6 +114,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
       try {
         const health = await pipelineService.getHealth(controller.signal);
+        if (!stopped) setPipelineHealthError(false);
         const udpAccepted = health.udp_receiver?.accepted_packets;
         const rawCommitted = health.raw_committed ?? health.raw_writer?.committed_raws;
         const counter =
@@ -133,7 +135,10 @@ export const DashboardOverviewPage: React.FC = () => {
           throughputSampleRef.current = { value: counter, at: now };
         }
       } catch {
-        if (!stopped) setMessageRate(null);
+        if (!stopped) {
+          setMessageRate(null);
+          setPipelineHealthError(true);
+        }
       } finally {
         loadRunning = false;
         if (!stopped) {
@@ -155,10 +160,17 @@ export const DashboardOverviewPage: React.FC = () => {
       appliedCriteria.startTime?.trim() ||
         appliedCriteria.endTime?.trim() ||
         appliedCriteria.hostname?.trim() ||
+        appliedCriteria.category?.trim() ||
         (appliedCriteria.vendor && appliedCriteria.vendor !== 'ALL') ||
         (appliedCriteria.severity && appliedCriteria.severity.length > 0)
     );
   }, [appliedCriteria]);
+
+  const displayedEvents = useMemo(() => {
+    const cat = appliedCriteria.category?.trim().toLowerCase();
+    if (!cat) return events;
+    return events.filter((e) => (e.category || '').toLowerCase().includes(cat));
+  }, [appliedCriteria.category, events]);
 
   // Xử lý phím tắt mở chi tiết dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
   const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
@@ -171,10 +183,11 @@ export const DashboardOverviewPage: React.FC = () => {
   // Tổng số sự kiện đã nhận từ trước đến nay (không phụ thuộc pageSize của trang 1)
   const totalReceivedEvents = allTimeStats?.summary.total ?? null;
   const totalEventsDisplay = totalReceivedEvents !== null ? totalReceivedEvents : '—';
-  const systemStatus = error ? 'DEGRADED' : 'HEALTHY';
+  const isSystemDegraded = Boolean(error) || pipelineHealthError;
+  const systemStatus = isSystemDegraded ? 'DEGRADED' : 'HEALTHY';
 
   // Thống kê phân bố mức độ RFC 5424 trên trang dữ liệu hiện hành
-  const knownSeverityEvents = events.filter((e) => e.severity >= 0 && e.severity <= 7);
+  const knownSeverityEvents = displayedEvents.filter((e) => e.severity >= 0 && e.severity <= 7);
   const criticalCount = knownSeverityEvents.filter(
     (e) => SEVERITY_COLOR_GROUP(e.severity) === 'critical'
   ).length;
@@ -195,41 +208,37 @@ export const DashboardOverviewPage: React.FC = () => {
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+          <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
             <span>Dòng thời gian cảnh báo mạng viễn thông</span>
+            <DataSourceBadge mode="api" />
             {error ? (
               <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
-                <Server className="w-3 h-3 mr-1" /> API Lab (Lỗi kết nối)
+                <Server className="w-3 h-3 mr-1" /> Lỗi kết nối API
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  <Server className="w-3 h-3 mr-1" /> API Lab
+              sseStatus !== 'idle' && (
+                <span
+                  className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
+                    sseStatus === 'connected'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : sseStatus === 'connecting' || sseStatus === 'reconnecting'
+                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                        : sseStatus === 'paused'
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                  }`}
+                >
+                  {sseStatus === 'connected'
+                    ? 'SSE: Đã kết nối'
+                    : sseStatus === 'connecting'
+                      ? 'SSE: Đang kết nối...'
+                      : sseStatus === 'reconnecting'
+                        ? 'SSE: Đang kết nối lại...'
+                        : sseStatus === 'paused'
+                          ? 'SSE: Tạm dừng'
+                          : 'SSE: Mất kết nối'}
                 </span>
-                {sseStatus !== 'idle' && (
-                  <span
-                    className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
-                      sseStatus === 'connected'
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : sseStatus === 'connecting' || sseStatus === 'reconnecting'
-                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
-                          : sseStatus === 'paused'
-                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                    }`}
-                  >
-                    {sseStatus === 'connected'
-                      ? 'SSE: Đã kết nối'
-                      : sseStatus === 'connecting'
-                        ? 'SSE: Đang kết nối...'
-                        : sseStatus === 'reconnecting'
-                          ? 'SSE: Đang kết nối lại...'
-                          : sseStatus === 'paused'
-                            ? 'SSE: Tạm dừng'
-                            : 'SSE: Mất kết nối'}
-                  </span>
-                )}
-              </span>
+              )
             )}
           </h2>
           <p className="text-sm text-slate-400">
@@ -332,12 +341,12 @@ export const DashboardOverviewPage: React.FC = () => {
         {/* KPI 4: Trạng thái hệ thống */}
         <div
           className={`p-4 rounded-xl bg-[#141619] border ${
-            error ? 'border-amber-500/40' : 'border-emerald-500/30'
+            isSystemDegraded ? 'border-amber-500/40' : 'border-emerald-500/30'
           }`}
         >
           <div
             className={`flex items-center justify-between mb-2 ${
-              error ? 'text-amber-400' : 'text-emerald-400'
+              isSystemDegraded ? 'text-amber-400' : 'text-emerald-400'
             }`}
           >
             <span className="text-xs font-semibold uppercase tracking-wider">Trạng thái hệ thống</span>
@@ -345,13 +354,17 @@ export const DashboardOverviewPage: React.FC = () => {
           </div>
           <div
             className={`text-base font-bold mt-1 ${
-              error ? 'text-amber-400' : 'text-emerald-400'
+              isSystemDegraded ? 'text-amber-400' : 'text-emerald-400'
             }`}
           >
             {systemStatus}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            Đang kết nối Query API
+            {pipelineHealthError
+              ? 'Lỗi kết nối Pipeline Health'
+              : error
+                ? 'Lỗi kết nối Query API'
+                : 'Đang kết nối Query API'}
           </div>
         </div>
       </div>
@@ -387,7 +400,7 @@ export const DashboardOverviewPage: React.FC = () => {
         onChange={setFilterCriteria}
         onApply={applyFilters}
         onReset={resetFilters}
-        totalFilteredCount={events.length}
+        totalFilteredCount={displayedEvents.length}
         totalCount={totalMatched !== null ? totalMatched : undefined}
         singleSeverityMode={sourceMode === 'api'}
       />
@@ -411,7 +424,7 @@ export const DashboardOverviewPage: React.FC = () => {
               </span>
               <span className="text-slate-600">|</span>
               <span>
-                Hiển thị <b className="text-cyan-400">{events.length}</b> bản ghi
+                Hiển thị <b className="text-cyan-400">{displayedEvents.length}</b> bản ghi
                 {totalMatched !== null ? ` / ${totalMatched}` : ''}
               </span>
             </div>
@@ -428,12 +441,34 @@ export const DashboardOverviewPage: React.FC = () => {
           ) : error ? (
             /* 2. TRẠNG THÁI LỖI (ERROR STATE — Giữ bộ lọc khi thử lại) */
             <div role="alert" className="p-12 text-center space-y-4">
-              <div className="w-12 h-12 bg-red-500/10 text-red-400 rounded-full flex items-center justify-center mx-auto border border-red-500/20">
+              <div
+                className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto border ${
+                  error.includes('401') || error.includes('403')
+                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
+                    : 'bg-red-500/10 text-red-400 border-red-500/20'
+                }`}
+              >
                 <AlertTriangle className="w-6 h-6" />
               </div>
               <div>
-                <h4 className="text-white font-semibold text-sm">Không thể nạp dữ liệu sự kiện</h4>
-                <p className="text-xs text-red-400/90 mt-1 max-w-md mx-auto">{error}</p>
+                <h4 className="text-white font-semibold text-sm">
+                  {error.includes('403')
+                    ? 'Chưa được cấp quyền xem sự kiện (HTTP 403)'
+                    : error.includes('401')
+                      ? 'Yêu cầu xác thực để xem sự kiện (HTTP 401)'
+                      : error.includes('Timeout') || error.includes('quá thời gian')
+                        ? 'Yêu cầu truy vấn sự kiện quá thời gian chờ'
+                        : 'Không thể nạp dữ liệu sự kiện'}
+                </h4>
+                <p
+                  className={`text-xs mt-1 max-w-md mx-auto ${
+                    error.includes('401') || error.includes('403')
+                      ? 'text-amber-300/90'
+                      : 'text-red-400/90'
+                  }`}
+                >
+                  {error}
+                </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
@@ -446,7 +481,7 @@ export const DashboardOverviewPage: React.FC = () => {
                 </button>
               </div>
             </div>
-          ) : events.length === 0 && hasActiveFilters ? (
+          ) : displayedEvents.length === 0 && hasActiveFilters ? (
             /* 3. TRẠNG THÁI RỖNG CHUYÊN BIỆT DO BỘ LỌC (EMPTY FILTER STATE) */
             <div role="status" aria-live="polite" className="p-12 text-center space-y-4">
               <div className="w-12 h-12 bg-cyan-950/40 text-cyan-400 rounded-full flex items-center justify-center mx-auto border border-cyan-500/30">
@@ -502,7 +537,7 @@ export const DashboardOverviewPage: React.FC = () => {
                 </div>
               )}
             </div>
-          ) : events.length === 0 ? (
+          ) : displayedEvents.length === 0 ? (
             /* 4. TRẠNG THÁI RỖNG DỮ LIỆU GỐC (EMPTY DATASET STATE) */
             <div role="status" className="p-12 text-center space-y-3">
               <div className="w-12 h-12 bg-zinc-900 text-slate-500 rounded-full flex items-center justify-center mx-auto">
@@ -542,7 +577,7 @@ export const DashboardOverviewPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800 font-sans">
-                    {events.map((evt) => {
+                    {displayedEvents.map((evt) => {
                       const isSelected =
                         selectedEventForDrawer?.id === evt.id &&
                         (selectedEventForDrawer?.received_at ?? '') === (evt.received_at ?? '');
@@ -608,7 +643,7 @@ export const DashboardOverviewPage: React.FC = () => {
               >
                 <div className="flex items-center space-x-3 text-slate-400">
                   <span>
-                    Hiển thị <b className="text-white font-mono">{events.length}</b> bản ghi trên trang{' '}
+                    Hiển thị <b className="text-white font-mono">{displayedEvents.length}</b> bản ghi trên trang{' '}
                     <b className="text-cyan-400 font-mono">{pageNumber}</b>
                     {totalMatched !== null && (
                       <>

@@ -10,7 +10,8 @@ import {
 import type { AlertEvent, FilterCriteria } from '../types';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
 import { alertService } from '../services';
-import { AlertDetailDrawer, SeverityBadge } from '../components/common';
+import { classifyApiError, isRequestCanceled, type ClassifiedApiError } from '../services/api';
+import { AlertDetailDrawer, ApiErrorBanner, DataSourceBadge, SeverityBadge } from '../components/common';
 
 const RANGE_OPTIONS = [
   { value: '24h', label: '24 giờ qua', ms: 24 * 3600 * 1000 },
@@ -37,7 +38,7 @@ export const AlertSearchPage: React.FC = () => {
 
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ClassifiedApiError | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [cursorStack, setCursorStack] = useState<(string | null)[]>([]);
@@ -122,14 +123,17 @@ export const AlertSearchPage: React.FC = () => {
         setNextCursor(res.nextCursor);
         setHasMore(res.hasMore);
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || isRequestCanceled(err)) return;
+        const classified = classifyApiError(err);
         setEvents([]);
         setNextCursor(null);
         setHasMore(false);
-        setCursorStack([]);
-        setCurrentCursor(null);
         ipResultsRef.current = null;
-        setError(err instanceof Error ? err.message : 'Truy vấn sự kiện thất bại.');
+        if (classified.code === 'CURSOR_FILTER_MISMATCH') {
+          setCursorStack([]);
+          setCurrentCursor(null);
+        }
+        setError(classified);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -192,9 +196,10 @@ export const AlertSearchPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+        <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
           <Filter className="w-5 h-5 text-cyan-400" />
           <span>Bộ lọc &amp; Tra cứu sự kiện đa chiều (Event Explorer)</span>
+          <DataSourceBadge mode="api" />
         </h2>
         <p className="text-sm text-slate-400">
           Truy vấn trực tiếp <code className="text-slate-300">GET /api/v1/events</code> theo khoảng
@@ -307,9 +312,12 @@ export const AlertSearchPage: React.FC = () => {
       </form>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
-          {error}
-        </div>
+        <ApiErrorBanner
+          kind={error.kind}
+          status={error.status}
+          message={error.message}
+          onRetry={() => void executeQuery(currentCursor)}
+        />
       )}
 
       {/* Results Table */}

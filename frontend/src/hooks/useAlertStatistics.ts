@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchAlertStatistics } from '../api/statisticsApi';
+import {
+  fetchAlertStatistics,
+  STATISTICS_REQUEST_TIMEOUT_MS,
+} from '../api/statisticsApi';
+import { classifyApiError, type ApiErrorKind } from '../services/api';
 import type { DataSourceMode } from './useAlertEvents';
 import type {
   AlertStatisticsResponse,
@@ -17,6 +21,8 @@ interface UseAlertStatisticsResult {
   data: AlertStatisticsResponse | null;
   isLoading: boolean;
   error: string | null;
+  errorKind: ApiErrorKind | null;
+  errorStatus: number | null;
   lastUpdated: string | null;
   refetch: () => void;
 }
@@ -43,6 +49,8 @@ export function useAlertStatistics({
   const [data, setData] = useState<AlertStatisticsResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<ApiErrorKind | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [resultKey, setResultKey] = useState<string | null>(null);
   const [lastUpdatedKey, setLastUpdatedKey] = useState<string | null>(null);
@@ -75,6 +83,8 @@ export function useAlertStatistics({
       }
       setIsLoading(true);
       setError(null);
+      setErrorKind(null);
+      setErrorStatus(null);
 
       const request = (async () => {
         try {
@@ -93,11 +103,13 @@ export function useAlertStatistics({
         } catch (err) {
           if (isAbortError(err)) return;
           if (currentRequestId !== requestIdRef.current) return;
-          const message =
-            err instanceof Error
-              ? err.message
-              : 'Không thể tải dữ liệu thống kê cảnh báo.';
-          setError(message);
+          const classified = classifyApiError(err, {
+            timeoutMs: STATISTICS_REQUEST_TIMEOUT_MS,
+          });
+          setData(null);
+          setError(classified.message);
+          setErrorKind(classified.kind);
+          setErrorStatus(classified.status ?? null);
           setResultKey(requestKey);
         } finally {
           if (currentRequestId === requestIdRef.current) {
@@ -116,17 +128,21 @@ export function useAlertStatistics({
     let stopped = false;
     let pollTimer: number | null = null;
 
-    const schedulePoll = () => {
+    const schedulePoll = (startedAt: number) => {
       if (stopped || refreshIntervalMs <= 0) return;
+      const elapsed = Date.now() - startedAt;
+      const delay = Math.max(0, refreshIntervalMs - elapsed);
       pollTimer = window.setTimeout(() => {
+        const nextStartedAt = Date.now();
         void load(false, false).finally(() => {
-          if (!stopped) schedulePoll();
+          if (!stopped) schedulePoll(nextStartedAt);
         });
-      }, refreshIntervalMs);
+      }, delay);
     };
 
     const initialTimer = window.setTimeout(() => {
-      void load(true, true).finally(schedulePoll);
+      const startedAt = Date.now();
+      void load(true, true).finally(() => schedulePoll(startedAt));
     }, 0);
 
     if (refreshIntervalMs <= 0) {
@@ -151,9 +167,11 @@ export function useAlertStatistics({
     data: resultKey === requestKey ? data : null,
     isLoading: isLoading || resultKey !== requestKey,
     error: resultKey === requestKey ? error : null,
+    errorKind: resultKey === requestKey ? errorKind : null,
+    errorStatus: resultKey === requestKey ? errorStatus : null,
     lastUpdated: lastUpdatedKey === requestKey ? lastUpdated : null,
     refetch: () => {
-      void load(false, true);
+      void load(true, true);
     },
   };
 }
