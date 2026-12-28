@@ -49,7 +49,7 @@ Full pytest đã chạy lại toàn bộ trên bản sửa cuối và thoát mã
 - Flake8: 0; Black: 220 files unchanged.
 - Không sửa code trong lúc lượt xác minh cuối đang chạy.
 
-Bằng chứng cuối: `reports/full-verified.log`, `reports/full-verified.xml`, `reports/linux-verified.log`, `reports/linux-verified.xml`, `reports/unittest-verified.log`, `reports/flake8-verified.log`, `reports/black-verified.log`.
+Bằng chứng cuối: [full-verified.log](evidence/final/full-verified.log), [full-verified.xml](evidence/final/full-verified.xml), [linux-verified.log](evidence/final/linux-verified.log), [linux-verified.xml](evidence/final/linux-verified.xml).
 
 Các lượt thất bại ở trên được giữ làm lịch sử chẩn đoán, không phải trạng thái hiện tại.
 
@@ -60,7 +60,7 @@ Các lượt thất bại ở trên được giữ làm lịch sử chẩn đoá
 - `N42-CICD/pipeline-final.xml`, `N42-CICD/pipeline-final.log`: 19 ca trọng tâm.
 - `reports/linux-jenkins.xml`, `reports/linux-jenkins.log`: 5 ca Linux.
 - `reports/unittest-local.log`, `reports/security-regressions.log`, `reports/security-local.log`.
-- `reports/environment.json`, `reports/python-packages.txt`: phiên bản thực tế.
+- [environment.json](evidence/final/environment.json), [python-packages.txt](evidence/final/python-packages.txt): phiên bản thực tế.
 
 ## Còn ngoài kiểm thử local
 
@@ -69,4 +69,4 @@ Các lượt thất bại ở trên được giữ làm lịch sử chẩn đoá
 - Database/container test được giữ để tái lập; DB lab của người dùng không bị thay đổi.
 
 
-Bằng chứng cuối đã đóng gói tại `N42-CICD/evidence/final/` để reviewer đọc trên GitHub. Các đường dẫn reports trong phần lịch sử là artifact local.
+Bằng chứng cuối đã đóng gói tại [`N42-CICD/evidence/final/`](evidence/final/) để reviewer đọc trên GitHub. Các đường dẫn reports trong phần lịch sử là artifact local.
