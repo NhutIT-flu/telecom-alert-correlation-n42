@@ -4,10 +4,13 @@ Thực hiện cho ticket Jira N42-113 (BE2 - Phạm Tấn Thành).
 Đặc điểm:
   - Không sửa đổi các tệp SQL hiện có của dự án.
   - Lưu lịch sử phiên bản và SHA-256 tại bảng riêng `n42_meta.schema_migrations`
-    (chỉ tạo khi chạy runner, giữ nguyên 9 bảng `public` khi chạy bootstrap verify).
+    (chỉ tạo sau khi preflight hợp lệ, giữ nguyên 9 bảng `public` khi chạy bootstrap verify).
+  - Kiểm tra nghiêm ngặt toàn bộ khóa chính, khóa locator UNIQUE, unique partial indexes,
+    10 khóa ngoại (gồm tính DEFERRABLE của `fk_event_creator_v2`) và CHECK cốt lõi trước khi
+    cho phép ghi nhận `baseline_adopted`.
+  - Kiểm tra nghiêm ngặt lịch sử migration trước khi chạy bất kỳ SQL nào: từ chối version lạ,
+    sai thứ tự, trùng sequence, bước bị thiếu/khuyết giữa chừng và sai lệch SHA-256.
   - Bọc mỗi bước migration cùng bản ghi version trong một transaction PostgreSQL nguyên tử.
-  - Nhận diện an toàn baseline Storage v2 đã tồn tại trên DB lab hiện hữu, kiểm tra
-    chạy lại idempotent/no-op và từ chối nếu tệp migration đã áp bị thay đổi checksum.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ import hashlib
 from pathlib import Path
 import re
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,13 +50,130 @@ UPGRADE_ADDED_TABLES = (
     "n42_web_sessions",
 )
 
+# Khóa chính ('p') và khóa duy nhất ('u') bắt buộc của baseline Storage v2:
+# (table_name, contype, ordered_columns)
+REQUIRED_BASELINE_KEY_CONSTRAINTS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("devices", "p", ("id",)),
+    ("devices", "u", ("hostname",)),
+    ("events", "p", ("id", "received_at")),
+    ("events", "u", ("id", "received_at", "correlation_scope")),
+    ("raw_syslogs", "p", ("raw_id",)),
+    ("raw_syslogs", "u", ("raw_id", "event_id", "event_received_at", "correlation_scope", "parse_status")),
+    ("rules", "p", ("id",)),
+    ("rules", "u", ("rule_key", "version")),
+    ("alerts", "p", ("id",)),
+    ("alerts", "u", ("id", "correlation_scope")),
+    ("alert_events", "p", ("alert_id", "event_id", "event_received_at")),
+    ("alert_state_history", "p", ("id",)),
+    ("alert_state_history", "u", ("alert_id", "state_version")),
+    ("rule_group_states", "p", ("rule_id", "correlation_scope", "group_values")),
+    ("pipeline_runtime_status", "p", ("component", "correlation_scope")),
+)
+
+# Định danh tên ràng buộc locator cốt lõi bắt buộc phải tồn tại đúng tên
+REQUIRED_NAMED_KEY_CONSTRAINTS: Tuple[Tuple[str, str, str], ...] = (
+    ("events", "pk_events_v2", "p"),
+    ("events", "uq_events_scope_v2", "u"),
+    ("raw_syslogs", "uq_raw_creator_identity_v2", "u"),
+    ("rules", "uq_rules_key_version", "u"),
+    ("alerts", "uq_alert_id_scope", "u"),
+    ("alert_events", "pk_alert_events_v2", "p"),
+)
+
+# Toàn bộ 10 khóa ngoại bắt buộc của Storage v2:
+# (src_table, src_cols, dst_table, dst_cols, must_be_deferrable_deferred, expected_name_or_none)
+REQUIRED_BASELINE_FOREIGN_KEYS: Tuple[Tuple[str, Tuple[str, ...], str, Tuple[str, ...], bool, Optional[str]], ...] = (
+    ("events", ("device_id",), "devices", ("id",), False, None),
+    (
+        "events",
+        ("creator_raw_id", "id", "received_at", "correlation_scope", "normalization_status"),
+        "raw_syslogs",
+        ("raw_id", "event_id", "event_received_at", "correlation_scope", "parse_status"),
+        True,
+        "fk_event_creator_v2",
+    ),
+    (
+        "raw_syslogs",
+        ("event_id", "event_received_at", "correlation_scope"),
+        "events",
+        ("id", "received_at", "correlation_scope"),
+        False,
+        "fk_raw_event_v2",
+    ),
+    (
+        "alerts",
+        ("root_cause_alert_id", "correlation_scope"),
+        "alerts",
+        ("id", "correlation_scope"),
+        False,
+        "fk_alert_root_cause_scope",
+    ),
+    (
+        "alerts",
+        ("rule_key", "rule_version"),
+        "rules",
+        ("rule_key", "version"),
+        False,
+        "fk_alerts_rule_revision",
+    ),
+    (
+        "alert_events",
+        ("alert_id", "correlation_scope"),
+        "alerts",
+        ("id", "correlation_scope"),
+        False,
+        "fk_alert_events_alert_v2",
+    ),
+    (
+        "alert_events",
+        ("event_id", "event_received_at", "correlation_scope"),
+        "events",
+        ("id", "received_at", "correlation_scope"),
+        False,
+        "fk_alert_events_event_v2",
+    ),
+    ("alert_state_history", ("alert_id",), "alerts", ("id",), False, None),
+    ("rule_group_states", ("rule_id",), "rules", ("id",), False, None),
+    (
+        "rule_group_states",
+        ("last_event_id", "last_event_received_at", "correlation_scope"),
+        "events",
+        ("id", "received_at", "correlation_scope"),
+        False,
+        "fk_rule_group_event_v2",
+    ),
+)
+
+# Các unique partial index cốt lõi bắt buộc của Storage v2
+REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES: Tuple[Tuple[str, str], ...] = (
+    ("raw_syslogs", "uq_raw_creator_per_event"),
+    ("rules", "uq_rules_one_enabled_revision"),
+    ("alerts", "uq_alerts_open_group"),
+)
+
+# Các CHECK constraint cốt lõi không thay đổi tên xuyên suốt chuỗi nâng cấp Storage v2
+REQUIRED_BASELINE_CHECK_CONSTRAINTS: Tuple[Tuple[str, str], ...] = (
+    ("events", "ck_events_v2_time"),
+    ("events", "ck_events_v2_json"),
+    ("raw_syslogs", "ck_raw_event_locator_v2"),
+    ("raw_syslogs", "ck_raw_parse_link_v2"),
+    ("raw_syslogs", "ck_raw_creator_time_v2"),
+    ("alerts", "ck_alert_close_requires_recovery"),
+    ("alert_events", "ck_alert_events_effective_v2"),
+    ("rule_group_states", "ck_rule_group_locator_v2"),
+)
+
 
 class MigrationError(RuntimeError):
     """Lỗi cơ sở của trình chạy migration Storage v2."""
 
 
 class MigrationIntegrityError(MigrationError):
-    """Lỗi khi lược đồ hiện hữu không khớp tiền điều kiện Storage v2."""
+    """Lỗi khi lược đồ hiện hữu không khớp tiền điều kiện hoặc ràng buộc Storage v2."""
+
+
+class MigrationHistoryError(MigrationIntegrityError):
+    """Lỗi khi bảng lịch sử migration chứa version lạ, sai thứ tự hoặc bị khuyết bước."""
 
 
 class MigrationChecksumError(MigrationError):
@@ -180,7 +300,7 @@ def ensure_tracking_table(conn: Any) -> None:
             cur.execute("CREATE SCHEMA IF NOT EXISTS n42_meta;")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS n42_meta.schema_migrations (
-                    sequence_no INTEGER NOT NULL,
+                    sequence_no INTEGER NOT NULL UNIQUE CHECK (sequence_no > 0),
                     version VARCHAR(120) PRIMARY KEY,
                     script_path TEXT NOT NULL,
                     checksum_sha256 CHAR(64) NOT NULL,
@@ -208,25 +328,134 @@ def get_recorded_migrations(conn: Any) -> List[Dict[str, Any]]:
             return []
         cur.execute("""
             SELECT sequence_no, version, script_path, checksum_sha256,
-                   execution_mode, applied_by, applied_at::text, execution_ms
+                   execution_mode, applied_by, applied_at::text,
+                   EXTRACT(EPOCH FROM applied_at)::double precision AS applied_at_epoch,
+                   execution_ms
             FROM n42_meta.schema_migrations
-            ORDER BY sequence_no ASC, version ASC;
+            ORDER BY sequence_no ASC, applied_at ASC, version ASC;
             """)
-        columns = [
-            "sequence_no",
-            "version",
-            "script_path",
-            "checksum_sha256",
-            "execution_mode",
-            "applied_by",
-            "applied_at",
-            "execution_ms",
-        ]
-        return [dict(zip(columns, row)) for row in cur.fetchall()]
+        rows: List[Dict[str, Any]] = []
+        for row in cur.fetchall():
+            rows.append(
+                {
+                    "sequence_no": int(row[0]),
+                    "version": row[1],
+                    "script_path": row[2],
+                    "checksum_sha256": row[3],
+                    "execution_mode": row[4],
+                    "applied_by": row[5],
+                    "applied_at": row[6],
+                    "applied_at_epoch": float(row[7]) if row[7] is not None else None,
+                    "execution_ms": int(row[8]),
+                }
+            )
+        return rows
+
+
+def validate_migration_history(
+    recorded_list: Sequence[Dict[str, Any]],
+    migrations: Sequence[MigrationSpec] = STORAGE_V2_MIGRATIONS,
+    root: Path = REPO_ROOT,
+) -> None:
+    """Kiểm tra nghiêm ngặt tính hợp lệ, thứ tự liên tục 1..k và SHA-256 của lịch sử migration.
+
+    Từ chối ngay trước khi chạy SQL nếu phát hiện:
+      - Phiên bản lạ không thuộc manifest `migrations`.
+      - Trùng `sequence_no` hoặc `sequence_no` không khớp định nghĩa của phiên bản.
+      - Lịch sử không bắt đầu từ bước 1 hoặc bị thiếu/khuyết bước ở giữa (ví dụ có bước 5 nhưng mất bước 4).
+      - Sai thứ tự thời gian (`applied_at` của bước sau nhỏ hơn bước trước) hoặc `execution_mode` sai quy ước.
+      - Checksum SHA-256 trong DB không khớp tệp SQL trên đĩa.
+    """
+    if not recorded_list:
+        return
+
+    spec_by_version = {spec.version: spec for spec in migrations}
+
+    # 1. Từ chối mọi version lạ không có trong manifest
+    unknown_versions = [rec["version"] for rec in recorded_list if rec["version"] not in spec_by_version]
+    if unknown_versions:
+        raise MigrationHistoryError(
+            f"Lịch sử migration không hợp lệ — phát hiện version lạ không thuộc manifest: {unknown_versions}."
+        )
+
+    # 2. Từ chối trùng sequence_no
+    seen_seq: set[int] = set()
+    duplicate_seqs: List[int] = []
+    for rec in recorded_list:
+        seq = int(rec["sequence_no"])
+        if seq in seen_seq and seq not in duplicate_seqs:
+            duplicate_seqs.append(seq)
+        seen_seq.add(seq)
+    if duplicate_seqs:
+        raise MigrationHistoryError(
+            f"Lịch sử migration không hợp lệ — trùng sequence_no trong schema_migrations: {duplicate_seqs}."
+        )
+
+    if len(recorded_list) > len(migrations):
+        raise MigrationHistoryError(
+            f"Lịch sử migration có số bản ghi ({len(recorded_list)}) "
+            f"vượt quá tổng số bước manifest ({len(migrations)})."
+        )
+
+    # 3. Kiểm tra mỗi dòng phải khớp đúng sequence_no chuẩn của chính version đó (bắt lỗi hoán đổi thứ tự)
+    mismatched_order: List[str] = []
+    for rec in recorded_list:
+        spec = spec_by_version[rec["version"]]
+        if int(rec["sequence_no"]) != spec.sequence_no:
+            mismatched_order.append(
+                f"{rec['version']} (recorded sequence_no={rec['sequence_no']}, expected={spec.sequence_no})"
+            )
+    if mismatched_order:
+        raise MigrationHistoryError(f"Lịch sử migration sai thứ tự sequence_no: {', '.join(mismatched_order)}.")
+
+    # 4. Bắt buộc các bản ghi đã lưu phải tạo thành đúng tiền tố liên tục từ bước đầu 1..k (không khuyết bước)
+    sorted_records = sorted(recorded_list, key=lambda r: int(r["sequence_no"]))
+    expected_prefix = list(migrations[: len(sorted_records)])
+    for idx, (rec, expected_spec) in enumerate(zip(sorted_records, expected_prefix)):
+        if rec["version"] != expected_spec.version or int(rec["sequence_no"]) != expected_spec.sequence_no:
+            recorded_versions = [r["version"] for r in sorted_records]
+            raise MigrationHistoryError(
+                f"Lịch sử migration bị thiếu bước hoặc không liên tục tại vị trí #{idx + 1}: "
+                f"kỳ vọng '{expected_spec.version}' (seq={expected_spec.sequence_no}), "
+                f"thực tế thấy '{rec['version']}' (seq={rec['sequence_no']}); lịch sử hiện tại={recorded_versions}."
+            )
+
+        # Kiểm tra execution_mode hợp lệ (chỉ bước baseline mới được phép là baseline_adopted)
+        mode = rec.get("execution_mode")
+        if expected_spec.is_baseline:
+            if mode not in ("applied", "baseline_adopted"):
+                raise MigrationHistoryError(
+                    f"execution_mode không hợp lệ cho bước baseline {expected_spec.version}: {mode!r}."
+                )
+        elif mode != "applied":
+            raise MigrationHistoryError(
+                f"Bước non-baseline {expected_spec.version} không được phép có execution_mode={mode!r}."
+            )
+
+        # Kiểm tra thứ tự thời gian thực thi không bị chèn lùi bất thường
+        if idx > 0:
+            prev_epoch = sorted_records[idx - 1].get("applied_at_epoch")
+            curr_epoch = rec.get("applied_at_epoch")
+            if prev_epoch is not None and curr_epoch is not None and curr_epoch < prev_epoch:
+                raise MigrationHistoryError(
+                    f"Lịch sử migration sai thứ tự thời gian applied_at: bước {rec['version']} "
+                    f"({rec['applied_at']}) nhỏ hơn bước trước {sorted_records[idx - 1]['version']} "
+                    f"({sorted_records[idx - 1]['applied_at']})."
+                )
+
+    # 5. Kiểm tra toàn vẹn checksum SHA-256 của toàn bộ tiền tố đã áp
+    for rec in sorted_records:
+        spec = spec_by_version[rec["version"]]
+        expected_sha = spec.sha256(root)
+        if rec["checksum_sha256"] != expected_sha:
+            raise MigrationChecksumError(
+                f"Checksum SHA-256 không khớp cho migration đã áp {rec['version']}: "
+                f"DB={rec['checksum_sha256']} != file={expected_sha}"
+            )
 
 
 def inspect_baseline_state(conn: Any) -> str:
-    """Phân loại trạng thái baseline hiện tại của DB: 'empty', 'storage_v2', hoặc báo lỗi."""
+    """Phân loại và xác thực đầy đủ ràng buộc của baseline Storage v2: 'empty', 'storage_v2', hoặc báo lỗi."""
     with conn.cursor() as cur:
         cur.execute("""
             SELECT table_name
@@ -264,6 +493,19 @@ def inspect_baseline_state(conn: Any) -> str:
                 f"Bảng public.events còn chứa cột legacy N42-16 ({legacy_cols}); từ chối nâng cấp Storage v2."
             )
 
+        # Kiểm tra domain n42_correlation_scope
+        cur.execute("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_type t
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = 'public' AND t.typname = 'n42_correlation_scope' AND t.typtype = 'd'
+            );
+            """)
+        if not cur.fetchone()[0]:
+            raise MigrationIntegrityError("Thiếu domain bắt buộc public.n42_correlation_scope của Storage v2.")
+
+        # Kiểm tra hypertable events phân vùng theo received_at
         cur.execute("""
             SELECT d.column_name
             FROM timescaledb_information.hypertables h
@@ -277,6 +519,126 @@ def inspect_baseline_state(conn: Any) -> str:
         if not dim_row or dim_row[0] != "received_at":
             raise MigrationIntegrityError("Bảng public.events không phải hypertable phân vùng theo received_at.")
 
+        # Đọc toàn bộ PK, UNIQUE, FK, CHECK trong schema public cùng thứ tự cột và trạng thái convalidated
+        cur.execute("""
+            SELECT src.relname AS src_table,
+                   con.conname,
+                   con.contype::text,
+                   con.convalidated,
+                   con.condeferrable,
+                   con.condeferred,
+                   ARRAY(
+                       SELECT a.attname::text
+                       FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                       JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                       ORDER BY k.ord
+                   ) AS src_cols,
+                   COALESCE(dst.relname, '') AS dst_table,
+                   CASE WHEN con.confrelid <> 0 THEN
+                       ARRAY(
+                           SELECT a.attname::text
+                           FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+                           JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                           ORDER BY k.ord
+                       )
+                   ELSE ARRAY[]::text[] END AS dst_cols
+            FROM pg_constraint con
+            JOIN pg_class src ON src.oid = con.conrelid
+            JOIN pg_namespace nsp ON nsp.oid = src.relnamespace
+            LEFT JOIN pg_class dst ON dst.oid = con.confrelid
+            WHERE nsp.nspname = 'public'
+              AND con.contype IN ('p', 'u', 'f', 'c');
+            """)
+        constraint_rows = cur.fetchall()
+
+        unvalidated = [f"{r[0]}.{r[1]}" for r in constraint_rows if not bool(r[3])]
+        if unvalidated:
+            raise MigrationIntegrityError(
+                f"Baseline Storage v2 có ràng buộc chưa được validate (convalidated=false): {sorted(unvalidated)}."
+            )
+
+        key_signatures = {(r[0], r[2], tuple(r[6])) for r in constraint_rows if r[2] in ("p", "u") and bool(r[3])}
+        missing_keys = [
+            f"{tbl}({contype}:{','.join(cols)})"
+            for (tbl, contype, cols) in REQUIRED_BASELINE_KEY_CONSTRAINTS
+            if (tbl, contype, cols) not in key_signatures
+        ]
+        if missing_keys:
+            raise MigrationIntegrityError(
+                f"Baseline Storage v2 thiếu khóa chính / khóa locator UNIQUE bắt buộc: {missing_keys}."
+            )
+
+        named_keys_present = {(r[0], r[1], r[2]) for r in constraint_rows if r[2] in ("p", "u") and bool(r[3])}
+        missing_named_keys = [
+            f"{tbl}.{cname}({ctype})"
+            for (tbl, cname, ctype) in REQUIRED_NAMED_KEY_CONSTRAINTS
+            if (tbl, cname, ctype) not in named_keys_present
+        ]
+        if missing_named_keys:
+            raise MigrationIntegrityError(
+                f"Baseline Storage v2 thiếu định danh khóa locator bắt buộc: {missing_named_keys}."
+            )
+
+        # Đối chiếu toàn bộ 10 khóa ngoại bắt buộc (cột nguồn, bảng đích, cột đích, tính deferrable và tên nếu quy định)
+        fk_rows = [r for r in constraint_rows if r[2] == "f" and bool(r[3])]
+        missing_fks: List[str] = []
+        for src_tbl, src_cols, dst_tbl, dst_cols, must_defer, expected_name in REQUIRED_BASELINE_FOREIGN_KEYS:
+            matched = False
+            for r in fk_rows:
+                r_src_tbl, r_name, _, _, r_deferrable, r_deferred, r_src_cols, r_dst_tbl, r_dst_cols = r
+                if (
+                    r_src_tbl == src_tbl
+                    and tuple(r_src_cols) == src_cols
+                    and r_dst_tbl == dst_tbl
+                    and tuple(r_dst_cols) == dst_cols
+                    and (expected_name is None or r_name == expected_name)
+                    and (not must_defer or (bool(r_deferrable) and bool(r_deferred)))
+                ):
+                    matched = True
+                    break
+            if not matched:
+                label = expected_name or f"{src_tbl}({','.join(src_cols)})->{dst_tbl}({','.join(dst_cols)})"
+                if must_defer:
+                    label += " [DEFERRABLE INITIALLY DEFERRED]"
+                missing_fks.append(label)
+        if missing_fks:
+            raise MigrationIntegrityError(
+                f"Baseline Storage v2 thiếu khóa ngoại (FK) bắt buộc hoặc sai thuộc tính deferrable: {missing_fks}."
+            )
+
+        # Kiểm tra các CHECK constraint cốt lõi
+        present_checks = {(r[0], r[1]) for r in constraint_rows if r[2] == "c" and bool(r[3])}
+        missing_checks = [
+            f"{tbl}.{cname}"
+            for (tbl, cname) in REQUIRED_BASELINE_CHECK_CONSTRAINTS
+            if (tbl, cname) not in present_checks
+        ]
+        if missing_checks:
+            raise MigrationIntegrityError(f"Baseline Storage v2 thiếu ràng buộc CHECK cốt lõi: {missing_checks}.")
+
+        # Kiểm tra 3 unique partial index bắt buộc (indisunique=true, indisvalid=true, indpred IS NOT NULL)
+        cur.execute("""
+            SELECT tbl.relname AS table_name, idx_cls.relname AS index_name
+            FROM pg_index i
+            JOIN pg_class tbl ON tbl.oid = i.indrelid
+            JOIN pg_namespace nsp ON nsp.oid = tbl.relnamespace
+            JOIN pg_class idx_cls ON idx_cls.oid = i.indexrelid
+            WHERE nsp.nspname = 'public'
+              AND i.indisunique
+              AND i.indisvalid
+              AND i.indpred IS NOT NULL;
+            """)
+        valid_partial_unique_indexes = {(r[0], r[1]) for r in cur.fetchall()}
+        missing_partial_uqs = [
+            f"{tbl}.{iname}"
+            for (tbl, iname) in REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES
+            if (tbl, iname) not in valid_partial_unique_indexes
+        ]
+        if missing_partial_uqs:
+            raise MigrationIntegrityError(
+                f"Baseline Storage v2 thiếu hoặc hỏng unique partial index bắt buộc: {missing_partial_uqs}."
+            )
+
     return "storage_v2"
 
 
@@ -285,7 +647,7 @@ def run_storage_v2_migrations(
     migrations: Sequence[MigrationSpec] = STORAGE_V2_MIGRATIONS,
     root: Path = REPO_ROOT,
 ) -> List[MigrationStepOutcome]:
-    """Thực thi tuần tự chuỗi migration Storage v2 với khóa tư vấn và transaction nguyên tử."""
+    """Thực thi tuần tự chuỗi migration Storage v2 với khóa tư vấn, preflight nghiêm ngặt và transaction nguyên tử."""
     old_autocommit = conn.autocommit
     if getattr(conn, "status", 0) != 0:
         conn.rollback()
@@ -301,25 +663,24 @@ def run_storage_v2_migrations(
                 raise MigrationError("Không lấy được advisory lock migration (đang có tiến trình migration khác chạy).")
         conn.commit()
 
-        ensure_tracking_table(conn)
-        conn.autocommit = False
-
+        # Preflight 1: Đọc và kiểm tra tính hợp lệ của lịch sử migration TRƯỚC khi tạo/sửa bất kỳ bảng nào
         recorded_list = get_recorded_migrations(conn)
-        conn.commit()
+        conn.rollback()
+        validate_migration_history(recorded_list, migrations=migrations, root=root)
         recorded_by_version = {item["version"]: item for item in recorded_list}
 
-        # Kiểm tra toàn vẹn SHA-256 của mọi phiên bản đã áp trước khi chạy bước mới.
-        spec_by_version = {spec.version: spec for spec in migrations}
-        for version, record in recorded_by_version.items():
-            spec = spec_by_version.get(version)
-            if spec is None:
-                continue
-            expected_sha = spec.sha256(root)
-            if record["checksum_sha256"] != expected_sha:
-                raise MigrationChecksumError(
-                    f"Checksum SHA-256 không khớp cho migration đã áp {version}: "
-                    f"DB={record['checksum_sha256']} != file={expected_sha}"
-                )
+        # Preflight 2: Nếu bước baseline chưa được ghi nhận, kiểm tra toàn bộ ràng buộc baseline TRƯỚC khi
+        # tạo n42_meta.schema_migrations để bảo đảm khi từ chối không làm thay đổi schema hay tạo bảng thừa.
+        prechecked_baseline_state: Optional[str] = None
+        for spec in migrations:
+            if spec.is_baseline and spec.version not in recorded_by_version:
+                prechecked_baseline_state = inspect_baseline_state(conn)
+                conn.rollback()
+                break
+
+        # Sau khi vượt qua toàn bộ kiểm tra preflight, mới khởi tạo bảng tracking (nếu chưa có)
+        ensure_tracking_table(conn)
+        conn.autocommit = False
 
         for spec in migrations:
             checksum = spec.sha256(root)
@@ -339,7 +700,11 @@ def run_storage_v2_migrations(
             started = time.monotonic()
             try:
                 if spec.is_baseline:
-                    baseline_state = inspect_baseline_state(conn)
+                    baseline_state = (
+                        prechecked_baseline_state
+                        if prechecked_baseline_state is not None
+                        else inspect_baseline_state(conn)
+                    )
                     if baseline_state == "storage_v2":
                         execution_mode = "baseline_adopted"
                         elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -460,7 +825,10 @@ def collect_reconciliation_snapshot(conn: Any) -> Dict[str, Any]:
                 """)
             snapshot["public_views"] = [row[0] for row in cur.fetchall()]
 
-            snapshot["recorded_migrations"] = get_recorded_migrations(conn)
+            recorded = get_recorded_migrations(conn)
+            for item in recorded:
+                item.pop("applied_at_epoch", None)
+            snapshot["recorded_migrations"] = recorded
 
             # Số dòng từng bảng hiện có trong public
             row_counts: Dict[str, int] = {}

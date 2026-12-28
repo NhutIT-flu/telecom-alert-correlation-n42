@@ -1,13 +1,13 @@
 ==============================================================================
-[2026-12-25T14:16:33.704367+00:00] N42-113 STORAGE V2 MIGRATION UPGRADE VERIFICATION
+[2026-12-28T07:59:36.880373+00:00] N42-113 STORAGE V2 MIGRATION UPGRADE VERIFICATION
 ==============================================================================
 Git Branch : feature/N42-113-storage-v2-migration-upgrade
-Base SHA   : 35f53ae91f272339927a42af99f5425da7726a4e
+Base SHA   : f00681be82f968dad3f64ab0ae6066c3b3950be0
 DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
 ==============================================================================
-[2026-12-25T14:16:33.704384+00:00] SCENARIO A — CLONE VOLUME LAB HIỆN HỮU & NÂNG CẤP STORAGE V2
+[2026-12-28T07:59:36.880393+00:00] SCENARIO A — CLONE VOLUME LAB HIỆN HỮU & NÂNG CẤP STORAGE V2
 ==============================================================================
-1. Sao chép chỉ đọc từ volume 'telecom-alert-correlation-n42_n42-db-data' sang 'n42-113-volcopy-b4701becd6'...
+1. Sao chép chỉ đọc từ volume 'telecom-alert-correlation-n42_n42-db-data' sang 'n42-113-volcopy-3689ed6f6d'...
 --- SQL đối soát TRƯỚC nâng cấp (Bản sao volume lab) ---
  database_name | checked_by |                                        pg_version                                        
 ---------------+------------+------------------------------------------------------------------------------------------
@@ -118,6 +118,38 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_one_enabled_revision
 (39 rows)
 
+       table_name        |                         conname                         | contype | convalidated | condeferrable | condeferred 
+-------------------------+---------------------------------------------------------+---------+--------------+---------------+-------------
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey      | f       | t            | f             | f
+ alert_events            | fk_alert_events_alert_v2                                | f       | t            | f             | f
+ alert_events            | fk_alert_events_event_v2                                | f       | t            | f             | f
+ alert_events            | pk_alert_events_v2                                      | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_fkey                       | f       | t            | f             | f
+ alert_state_history     | alert_state_history_pkey                                | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_state_version_key          | u       | t            | f             | f
+ alerts                  | fk_alert_root_cause_scope                               | f       | t            | f             | f
+ alerts                  | fk_alerts_rule_revision                                 | f       | t            | f             | f
+ alerts                  | alerts_pkey                                             | p       | t            | f             | f
+ alerts                  | uq_alert_id_scope                                       | u       | t            | f             | f
+ devices                 | devices_pkey                                            | p       | t            | f             | f
+ devices                 | devices_hostname_key                                    | u       | t            | f             | f
+ events                  | events_device_id_fkey                                   | f       | t            | f             | f
+ events                  | fk_event_creator_v2                                     | f       | t            | t             | t
+ events                  | pk_events_v2                                            | p       | t            | f             | f
+ events                  | uq_events_scope_v2                                      | u       | t            | f             | f
+ pipeline_runtime_status | pipeline_runtime_status_pkey                            | p       | t            | f             | f
+ raw_syslogs             | fk_raw_event_v2                                         | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey       | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_pkey                                        | p       | t            | f             | f
+ raw_syslogs             | uq_raw_creator_identity_v2                              | u       | t            | f             | f
+ rule_group_states       | fk_rule_group_event_v2                                  | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey | f       | t            | f             | f
+ rule_group_states       | rule_group_states_rule_id_fkey                          | f       | t            | f             | f
+ rule_group_states       | rule_group_states_pkey                                  | p       | t            | f             | f
+ rules                   | rules_pkey                                              | p       | t            | f             | f
+ rules                   | uq_rules_key_version                                    | u       | t            | f             | f
+(28 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -164,6 +196,24 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  migration_tracking_table 
 --------------------------
  present
+(1 row)
+
+ sequence_no |                version                |  execution_mode  |  sha256_prefix   | applied_by | execution_ms 
+-------------+---------------------------------------+------------------+------------------+------------+--------------
+           1 | 20261201_01_storage_v2_fresh          | baseline_adopted | a704a4ea8fccf821 | n42        |            0
+           2 | 20261210_01_n42_38_activation_guard   | applied          | 611f6dd1460068a5 | n42        |            3
+           3 | 20261210_02_n42_38_seed_rules         | applied          | e20566db9904ed68 | n42        |            3
+           4 | 20261210_03_n42_65_evidence_roles     | applied          | 94687c3c3ae29042 | n42        |            4
+           5 | 20261213_01_n42_67_events_query_index | applied          | 4bd16dfafd790958 | n42        |            2
+           6 | 20261213_02_default_rules             | applied          | 2f3c29ca0d14e078 | n42        |            2
+           7 | 20261215_01_n42_004_event_stream      | applied          | 48a5852a36da3f2a | n42        |           46
+           8 | 20261215_02_n42_alert_stream          | applied          | 1b66790fa4475540 | n42        |           60
+           9 | 20261215_03_n42_user_auth             | applied          | 969464312be02513 | n42        |           78
+(9 rows)
+
+ recorded_count | min_seq | max_seq | contiguous_from_step1 
+----------------+---------+---------+-----------------------
+              9 |       1 |       9 | t
 (1 row)
 
        table_name        
@@ -284,6 +334,55 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_one_enabled_revision
 (56 rows)
 
+       table_name        |                             conname                             | contype | convalidated | condeferrable | condeferred 
+-------------------------+-----------------------------------------------------------------+---------+--------------+---------------+-------------
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey              | f       | t            | f             | f
+ alert_events            | fk_alert_events_alert_v2                                        | f       | t            | f             | f
+ alert_events            | fk_alert_events_event_v2                                        | f       | t            | f             | f
+ alert_events            | pk_alert_events_v2                                              | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_fkey                               | f       | t            | f             | f
+ alert_state_history     | alert_state_history_pkey                                        | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_state_version_key                  | u       | t            | f             | f
+ alert_stream_counter    | alert_stream_counter_pkey                                       | p       | t            | f             | f
+ alert_stream_outbox     | alert_stream_outbox_alert_id_state_version_fkey                 | f       | t            | f             | f
+ alert_stream_outbox     | alert_stream_outbox_pkey                                        | p       | t            | f             | f
+ alert_stream_outbox     | alert_stream_outbox_alert_id_state_version_key                  | u       | t            | f             | f
+ alerts                  | fk_alert_root_cause_scope                                       | f       | t            | f             | f
+ alerts                  | fk_alerts_rule_revision                                         | f       | t            | f             | f
+ alerts                  | alerts_pkey                                                     | p       | t            | f             | f
+ alerts                  | uq_alert_id_scope                                               | u       | t            | f             | f
+ devices                 | devices_pkey                                                    | p       | t            | f             | f
+ devices                 | devices_hostname_key                                            | u       | t            | f             | f
+ event_stream_counter    | event_stream_counter_pkey                                       | p       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_event_id_event_received_at_correlation_fkey | f       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_id_received_at_correlation_scope_fkey       | f       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_pkey                                        | p       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_event_id_event_received_at_correlation__key | u       | t            | f             | f
+ events                  | events_device_id_fkey                                           | f       | t            | f             | f
+ events                  | fk_event_creator_v2                                             | f       | t            | t             | t
+ events                  | pk_events_v2                                                    | p       | t            | f             | f
+ events                  | uq_events_scope_v2                                              | u       | t            | f             | f
+ n42_security_audit      | n42_security_audit_pkey                                         | p       | t            | f             | f
+ n42_user_roles          | n42_user_roles_granted_by_fkey                                  | f       | t            | f             | f
+ n42_user_roles          | n42_user_roles_user_id_fkey                                     | f       | t            | f             | f
+ n42_user_roles          | n42_user_roles_pkey                                             | p       | t            | f             | f
+ n42_users               | n42_users_pkey                                                  | p       | t            | f             | f
+ n42_users               | n42_users_username_key                                          | u       | t            | f             | f
+ n42_web_sessions        | n42_web_sessions_user_id_fkey                                   | f       | t            | f             | f
+ n42_web_sessions        | n42_web_sessions_pkey                                           | p       | t            | f             | f
+ pipeline_runtime_status | pipeline_runtime_status_pkey                                    | p       | t            | f             | f
+ raw_syslogs             | fk_raw_event_v2                                                 | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey               | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_pkey                                                | p       | t            | f             | f
+ raw_syslogs             | uq_raw_creator_identity_v2                                      | u       | t            | f             | f
+ rule_group_states       | fk_rule_group_event_v2                                          | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey         | f       | t            | f             | f
+ rule_group_states       | rule_group_states_rule_id_fkey                                  | f       | t            | f             | f
+ rule_group_states       | rule_group_states_pkey                                          | p       | t            | f             | f
+ rules                   | rules_pkey                                                      | p       | t            | f             | f
+ rules                   | uq_rules_key_version                                            | u       | t            | f             | f
+(45 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -316,7 +415,7 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  8220a82708b234441e0303dc3728e966 | c3e0e1e6b88cc55a46c93a32fa28327d | empty
 (1 row)
 ==============================================================================
-[2026-12-25T14:16:38.197049+00:00] SCENARIO B — DB LAB CÔ LẬP ĐA CHUNK (20261201 -> 20261215) & CHẠY LẠI
+[2026-12-28T07:59:46.764552+00:00] SCENARIO B — DB LAB CÔ LẬP ĐA CHUNK (20261201 -> 20261215) & CHẠY LẠI
 ==============================================================================
 1. Kiểm chứng 20261201_n42_storage_v2_verify.sql trên baseline sạch: True
 --- SQL đối soát TRƯỚC nâng cấp (Baseline 20261201 đã nạp dữ liệu đa chunk) ---
@@ -426,6 +525,44 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_one_enabled_revision
 (37 rows)
 
+       table_name        |                         conname                          | contype | convalidated | condeferrable | condeferred 
+-------------------------+----------------------------------------------------------+---------+--------------+---------------+-------------
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey       | f       | t            | f             | f
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey1      | f       | t            | f             | f
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey2      | f       | t            | f             | f
+ alert_events            | fk_alert_events_alert_v2                                 | f       | t            | f             | f
+ alert_events            | fk_alert_events_event_v2                                 | f       | t            | f             | f
+ alert_events            | pk_alert_events_v2                                       | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_fkey                        | f       | t            | f             | f
+ alert_state_history     | alert_state_history_pkey                                 | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_state_version_key           | u       | t            | f             | f
+ alerts                  | fk_alert_root_cause_scope                                | f       | t            | f             | f
+ alerts                  | fk_alerts_rule_revision                                  | f       | t            | f             | f
+ alerts                  | alerts_pkey                                              | p       | t            | f             | f
+ alerts                  | uq_alert_id_scope                                        | u       | t            | f             | f
+ devices                 | devices_pkey                                             | p       | t            | f             | f
+ devices                 | devices_hostname_key                                     | u       | t            | f             | f
+ events                  | events_device_id_fkey                                    | f       | t            | f             | f
+ events                  | fk_event_creator_v2                                      | f       | t            | t             | t
+ events                  | pk_events_v2                                             | p       | t            | f             | f
+ events                  | uq_events_scope_v2                                       | u       | t            | f             | f
+ pipeline_runtime_status | pipeline_runtime_status_pkey                             | p       | t            | f             | f
+ raw_syslogs             | fk_raw_event_v2                                          | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey        | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey1       | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey2       | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_pkey                                         | p       | t            | f             | f
+ raw_syslogs             | uq_raw_creator_identity_v2                               | u       | t            | f             | f
+ rule_group_states       | fk_rule_group_event_v2                                   | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey  | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey1 | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey2 | f       | t            | f             | f
+ rule_group_states       | rule_group_states_rule_id_fkey                           | f       | t            | f             | f
+ rule_group_states       | rule_group_states_pkey                                   | p       | t            | f             | f
+ rules                   | rules_pkey                                               | p       | t            | f             | f
+ rules                   | uq_rules_key_version                                     | u       | t            | f             | f
+(34 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -478,6 +615,24 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  migration_tracking_table 
 --------------------------
  present
+(1 row)
+
+ sequence_no |                version                |  execution_mode  |  sha256_prefix   | applied_by | execution_ms 
+-------------+---------------------------------------+------------------+------------------+------------+--------------
+           1 | 20261201_01_storage_v2_fresh          | baseline_adopted | a704a4ea8fccf821 | n42_lab    |            0
+           2 | 20261210_01_n42_38_activation_guard   | applied          | 611f6dd1460068a5 | n42_lab    |            2
+           3 | 20261210_02_n42_38_seed_rules         | applied          | e20566db9904ed68 | n42_lab    |            2
+           4 | 20261210_03_n42_65_evidence_roles     | applied          | 94687c3c3ae29042 | n42_lab    |            4
+           5 | 20261213_01_n42_67_events_query_index | applied          | 4bd16dfafd790958 | n42_lab    |          321
+           6 | 20261213_02_default_rules             | applied          | 2f3c29ca0d14e078 | n42_lab    |            2
+           7 | 20261215_01_n42_004_event_stream      | applied          | 48a5852a36da3f2a | n42_lab    |           48
+           8 | 20261215_02_n42_alert_stream          | applied          | 1b66790fa4475540 | n42_lab    |           59
+           9 | 20261215_03_n42_user_auth             | applied          | 969464312be02513 | n42_lab    |           80
+(9 rows)
+
+ recorded_count | min_seq | max_seq | contiguous_from_step1 
+----------------+---------+---------+-----------------------
+              9 |       1 |       9 | t
 (1 row)
 
        table_name        
@@ -598,6 +753,63 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_one_enabled_revision
 (56 rows)
 
+       table_name        |                             conname                             | contype | convalidated | condeferrable | condeferred 
+-------------------------+-----------------------------------------------------------------+---------+--------------+---------------+-------------
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey              | f       | t            | f             | f
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey1             | f       | t            | f             | f
+ alert_events            | alert_events_id_received_at_correlation_scope_fkey2             | f       | t            | f             | f
+ alert_events            | fk_alert_events_alert_v2                                        | f       | t            | f             | f
+ alert_events            | fk_alert_events_event_v2                                        | f       | t            | f             | f
+ alert_events            | pk_alert_events_v2                                              | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_fkey                               | f       | t            | f             | f
+ alert_state_history     | alert_state_history_pkey                                        | p       | t            | f             | f
+ alert_state_history     | alert_state_history_alert_id_state_version_key                  | u       | t            | f             | f
+ alert_stream_counter    | alert_stream_counter_pkey                                       | p       | t            | f             | f
+ alert_stream_outbox     | alert_stream_outbox_alert_id_state_version_fkey                 | f       | t            | f             | f
+ alert_stream_outbox     | alert_stream_outbox_pkey                                        | p       | t            | f             | f
+ alert_stream_outbox     | alert_stream_outbox_alert_id_state_version_key                  | u       | t            | f             | f
+ alerts                  | fk_alert_root_cause_scope                                       | f       | t            | f             | f
+ alerts                  | fk_alerts_rule_revision                                         | f       | t            | f             | f
+ alerts                  | alerts_pkey                                                     | p       | t            | f             | f
+ alerts                  | uq_alert_id_scope                                               | u       | t            | f             | f
+ devices                 | devices_pkey                                                    | p       | t            | f             | f
+ devices                 | devices_hostname_key                                            | u       | t            | f             | f
+ event_stream_counter    | event_stream_counter_pkey                                       | p       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_event_id_event_received_at_correlation_fkey | f       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_id_received_at_correlation_scope_fkey       | f       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_id_received_at_correlation_scope_fkey1      | f       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_id_received_at_correlation_scope_fkey2      | f       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_pkey                                        | p       | t            | f             | f
+ event_stream_outbox     | event_stream_outbox_event_id_event_received_at_correlation__key | u       | t            | f             | f
+ events                  | events_device_id_fkey                                           | f       | t            | f             | f
+ events                  | fk_event_creator_v2                                             | f       | t            | t             | t
+ events                  | pk_events_v2                                                    | p       | t            | f             | f
+ events                  | uq_events_scope_v2                                              | u       | t            | f             | f
+ n42_security_audit      | n42_security_audit_pkey                                         | p       | t            | f             | f
+ n42_user_roles          | n42_user_roles_granted_by_fkey                                  | f       | t            | f             | f
+ n42_user_roles          | n42_user_roles_user_id_fkey                                     | f       | t            | f             | f
+ n42_user_roles          | n42_user_roles_pkey                                             | p       | t            | f             | f
+ n42_users               | n42_users_pkey                                                  | p       | t            | f             | f
+ n42_users               | n42_users_username_key                                          | u       | t            | f             | f
+ n42_web_sessions        | n42_web_sessions_user_id_fkey                                   | f       | t            | f             | f
+ n42_web_sessions        | n42_web_sessions_pkey                                           | p       | t            | f             | f
+ pipeline_runtime_status | pipeline_runtime_status_pkey                                    | p       | t            | f             | f
+ raw_syslogs             | fk_raw_event_v2                                                 | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey               | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey1              | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_id_received_at_correlation_scope_fkey2              | f       | t            | f             | f
+ raw_syslogs             | raw_syslogs_pkey                                                | p       | t            | f             | f
+ raw_syslogs             | uq_raw_creator_identity_v2                                      | u       | t            | f             | f
+ rule_group_states       | fk_rule_group_event_v2                                          | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey         | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey1        | f       | t            | f             | f
+ rule_group_states       | rule_group_states_id_received_at_correlation_scope_fkey2        | f       | t            | f             | f
+ rule_group_states       | rule_group_states_rule_id_fkey                                  | f       | t            | f             | f
+ rule_group_states       | rule_group_states_pkey                                          | p       | t            | f             | f
+ rules                   | rules_pkey                                                      | p       | t            | f             | f
+ rules                   | uq_rules_key_version                                            | u       | t            | f             | f
+(53 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -635,10 +847,20 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  d20817d5b00940e31bbe1145009ae0e0 | 00db25234fc3e1991eb2974c54f41731 | b84a10fb919a35e6711f77f3e908a78f
 (1 row)
 ==============================================================================
-[2026-12-25T14:16:52.852854+00:00] SCENARIO C — KIỂM CHỨNG MIGRATION THẤT BẠI, ROLLBACK & KHÔI PHỤC NHẤT QUÁN
+[2026-12-28T08:00:01.564036+00:00] SCENARIO C — KIỂM CHỨNG MIGRATION THẤT BẠI, ROLLBACK & KHÔI PHỤC NHẤT QUÁN
 ==============================================================================
 1. Tạo bản sao lưu pg_dump -Fc trước nâng cấp (/tmp/pre_upgrade.dump)...
 2. Bắt đúng lỗi migration mong đợi: {'caught': True, 'failed_version': '20261213_01_n42_67_events_query_index', 'failed_script': 'docker/migrations/20261213_n42_67_events_query_index.sql', 'sqlstate': '42P07', 'message': 'Migration 20261213_01_n42_67_events_query_index (docker/migrations/20261213_n42_67_events_query_index.sql) thất bại [SQLSTATE=42P07]: relation "events" already exists\n'}
 3A. Phục hồi bản nhất quán trước nâng cấp vào DB n42_pipeline_rollback...
    -> Đối soát DB sau restore khớp 100% baseline (data + constraints): True
 3B. Chạy tiếp bộ migration chuẩn từ bước 5 trên DB dừng ở bước 4...
+==============================================================================
+[2026-12-28T08:00:15.448140+00:00] SCENARIO D — KIỂM CHỨNG TỪ CHỐI BASELINE THIẾU RÀNG BUỘC & LỊCH SỬ MIGRATION SAI
+==============================================================================
+[Baseline Guard] missing_fk_event_creator_v2: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu khóa ngoại (FK) bắt buộc hoặc sai thuộc tính deferrable: ['fk_event_creator_v2 [DEFERRABLE INITIALLY DEFERRED]'].
+[Baseline Guard] missing_pk_alert_events_v2: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu khóa chính / khóa locator UNIQUE bắt buộc: ['alert_events(p:alert_id,event_id,event_received_at)'].
+[Baseline Guard] missing_uq_raw_creator_per_event: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc hỏng unique partial index bắt buộc: ['raw_syslogs.uq_raw_creator_per_event'].
+[History Guard] unknown_version: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration không hợp lệ — phát hiện version lạ không thuộc manifest: ['20261299_99_unknown_patch'].
+[History Guard] missing_step4_with_step5_present: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration bị thiếu bước hoặc không liên tục tại vị trí #4: kỳ vọng '20261210_03_n42_65_evidence_roles' (seq=4), thực tế thấy '20261213_01_n42_67_events_query_index' (seq=5); lịch sử hiện tại=['20261201_01_storage_v2_fresh', '20261210_01_n42_38_activation_guard', '20261210_02_n42_38_seed_rules', '20261213_01_n42_67_events_query_index'].
+[History Guard] missing_step1_baseline: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration bị thiếu bước hoặc không liên tục tại vị trí #1: kỳ vọng '20261201_01_storage_v2_fresh' (seq=1), thực tế thấy '20261210_01_n42_38_activation_guard' (seq=2); lịch sử hiện tại=['20261210_01_n42_38_activation_guard', '20261210_02_n42_38_seed_rules', '20261210_03_n42_65_evidence_roles', '20261213_01_n42_67_events_query_index'].
+[History Guard] swapped_sequence_order_step2_step3: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration sai thứ tự sequence_no: 20261210_02_n42_38_seed_rules (recorded sequence_no=2, expected=3), 20261210_01_n42_38_activation_guard (recorded sequence_no=3, expected=2).

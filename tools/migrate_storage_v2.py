@@ -28,6 +28,7 @@ from app.store.migration_runner import (  # noqa: E402
     get_recorded_migrations,
     run_storage_v2_migrations,
     serialize_outcomes,
+    validate_migration_history,
 )
 
 
@@ -40,7 +41,28 @@ def resolve_dsn(explicit_dsn: Optional[str]) -> str:
 
 
 def cmd_status(conn) -> int:
-    recorded = {item["version"]: item for item in get_recorded_migrations(conn)}
+    recorded_list = get_recorded_migrations(conn)
+    history_valid = True
+    history_error: Optional[str] = None
+    try:
+        validate_migration_history(recorded_list, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+    except MigrationError as exc:
+        history_valid = False
+        history_error = str(exc)
+
+    recorded = {item["version"]: item for item in recorded_list}
+    spec_versions = {spec.version for spec in STORAGE_V2_MIGRATIONS}
+    unknown_records = [
+        {
+            "sequence_no": item["sequence_no"],
+            "version": item["version"],
+            "script_path": item["script_path"],
+            "applied_at": item["applied_at"],
+        }
+        for item in recorded_list
+        if item["version"] not in spec_versions
+    ]
+
     rows = []
     for spec in STORAGE_V2_MIGRATIONS:
         disk_sha = spec.sha256(ROOT)
@@ -61,8 +83,19 @@ def cmd_status(conn) -> int:
                 "applied_at": rec["applied_at"] if rec else None,
             }
         )
-    print(json.dumps({"migrations": rows}, ensure_ascii=False, indent=2))
-    return 0
+    print(
+        json.dumps(
+            {
+                "history_valid": history_valid,
+                "history_error": history_error,
+                "unknown_recorded_versions": unknown_records,
+                "migrations": rows,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0 if history_valid else 1
 
 
 def cmd_upgrade(conn, output_path: Optional[Path]) -> int:

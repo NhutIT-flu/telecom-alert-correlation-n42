@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import subprocess
+from typing import Any, Dict, List
 import uuid
 
 import pytest
@@ -14,8 +15,8 @@ from app.store.migration_runner import (
     CORE_STORAGE_V2_TABLES,
     MigrationChecksumError,
     MigrationExecutionError,
+    MigrationHistoryError,
     MigrationIntegrityError,
-    MigrationSpec,
     STORAGE_V2_MIGRATIONS,
     UPGRADE_ADDED_TABLES,
     collect_reconciliation_snapshot,
@@ -23,6 +24,7 @@ from app.store.migration_runner import (
     get_recorded_migrations,
     run_storage_v2_migrations,
     strip_outer_transaction,
+    validate_migration_history,
 )
 from tools.migrate_storage_v2 import resolve_dsn
 from tools.verify_n42_113_upgrade import seed_synthetic_baseline_dataset, verify_post_upgrade_features
@@ -47,6 +49,25 @@ def _docker_available() -> bool:
         return res.returncode == 0
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
+
+
+def _build_valid_history_prefix(count: int) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    for idx, spec in enumerate(STORAGE_V2_MIGRATIONS[:count]):
+        records.append(
+            {
+                "sequence_no": spec.sequence_no,
+                "version": spec.version,
+                "script_path": spec.relative_path,
+                "checksum_sha256": spec.sha256(ROOT),
+                "execution_mode": "baseline_adopted" if spec.is_baseline else "applied",
+                "applied_by": "n42",
+                "applied_at": f"2026-12-25T14:00:0{idx}+00:00",
+                "applied_at_epoch": 1798207200.0 + idx,
+                "execution_ms": 5,
+            }
+        )
+    return records
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +103,63 @@ def test_strip_outer_transaction_preserves_plpgsql_blocks() -> None:
 
     sample_without_outer = "ALTER TABLE public.alerts DROP CONSTRAINT ck_test;\n"
     assert strip_outer_transaction(sample_without_outer) == sample_without_outer
+
+
+def test_validate_migration_history_rejects_unknown_missing_and_out_of_order() -> None:
+    validate_migration_history([], migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+    valid_five = _build_valid_history_prefix(5)
+    validate_migration_history(valid_five, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 1. Version lạ
+    with_unknown = list(valid_five) + [
+        {
+            "sequence_no": 6,
+            "version": "20261299_99_rogue_version",
+            "script_path": "docker/migrations/rogue.sql",
+            "checksum_sha256": "f" * 64,
+            "execution_mode": "applied",
+            "applied_by": "n42",
+            "applied_at": "2026-12-25T14:00:09+00:00",
+            "applied_at_epoch": 1798207209.0,
+            "execution_ms": 1,
+        }
+    ]
+    with pytest.raises(MigrationHistoryError, match="20261299_99_rogue_version"):
+        validate_migration_history(with_unknown, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 2. Còn bước 5 nhưng mất dòng bước 4 (khuyết bước ở giữa)
+    missing_step4 = [rec for rec in valid_five if rec["sequence_no"] != 4]
+    with pytest.raises(MigrationHistoryError, match="thiếu bước"):
+        validate_migration_history(missing_step4, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 3. Mất bước đầu baseline (bắt đầu từ bước 2)
+    missing_step1 = valid_five[1:]
+    with pytest.raises(MigrationHistoryError, match="thiếu bước"):
+        validate_migration_history(missing_step1, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 4. Hoán đổi sai thứ tự sequence_no giữa bước 2 và bước 3
+    swapped_seq = [dict(rec) for rec in valid_five]
+    swapped_seq[1]["sequence_no"], swapped_seq[2]["sequence_no"] = 3, 2
+    with pytest.raises(MigrationHistoryError, match="sai thứ tự"):
+        validate_migration_history(swapped_seq, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 5. Trùng sequence_no
+    dup_seq = [dict(rec) for rec in valid_five[:3]]
+    dup_seq[2]["sequence_no"] = 2
+    with pytest.raises(MigrationHistoryError, match="trùng sequence_no"):
+        validate_migration_history(dup_seq, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 6. Sai thứ tự thời gian applied_at (bước 4 có thời gian áp dụng lùi trước bước 3)
+    inverted_time = [dict(rec) for rec in valid_five]
+    inverted_time[3]["applied_at_epoch"] = inverted_time[2]["applied_at_epoch"] - 10.0
+    with pytest.raises(MigrationHistoryError, match="applied_at"):
+        validate_migration_history(inverted_time, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+    # 7. Bước non-baseline nhưng ghi execution_mode = baseline_adopted
+    bad_mode = [dict(rec) for rec in valid_five]
+    bad_mode[1]["execution_mode"] = "baseline_adopted"
+    with pytest.raises(MigrationHistoryError, match="execution_mode"):
+        validate_migration_history(bad_mode, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
 
 
 def test_compare_pre_post_snapshots_detects_drift_and_validates_success() -> None:
@@ -201,18 +279,159 @@ def test_upgrade_on_populated_baseline_preserves_data_and_is_idempotent(tmp_path
             assert after["data_digests"] == after_rerun["data_digests"]
 
             # 6. Thay đổi nội dung một tệp đã áp -> phải bị chặn bởi MigrationChecksumError
-            tampered_file = tmp_path / "tampered.sql"
-            tampered_file.write_text("SELECT 1;\n", encoding="utf-8")
-            tampered_spec = [
-                MigrationSpec(
-                    sequence_no=2,
-                    version="20261210_01_n42_38_activation_guard",
-                    relative_path="tampered.sql",
-                    description="Tampered check",
-                )
-            ]
+            # (test với đầy đủ tiền tố 1..9 đã áp nhưng bước 2 bị sửa nội dung)
+            for spec in STORAGE_V2_MIGRATIONS:
+                dst = tmp_path / spec.relative_path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if spec.sequence_no == 2:
+                    dst.write_text("SELECT 1;\n", encoding="utf-8")
+                else:
+                    dst.write_text(spec.resolve_path(ROOT).read_text(encoding="utf-8"), encoding="utf-8")
             with pytest.raises(MigrationChecksumError):
-                run_storage_v2_migrations(conn, migrations=tampered_spec, root=tmp_path)
+                run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS, root=tmp_path)
+        finally:
+            conn.close()
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Requires Docker Engine for TimescaleDB integration")
+def test_baseline_missing_required_fk_or_locator_is_rejected_without_recording() -> None:
+    """Bản sao TimescaleDB bị bỏ FK bắt buộc hoặc khóa locator không được phép ghi baseline_adopted."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    postgres = pytest.importorskip("testcontainers.postgres")
+
+    with postgres.PostgresContainer(IMAGE, dbname="n42_bguard", username="n42", password=uuid.uuid4().hex) as container:
+        url = container.get_connection_url().replace("+psycopg2", "")
+        conn = psycopg2.connect(url)
+        try:
+            apply_init_ddl(conn)
+            seed_synthetic_baseline_dataset(conn)
+            clean_snap = collect_reconciliation_snapshot(conn)
+
+            # Ca 1: Bỏ FK bắt buộc fk_event_creator_v2
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.events DROP CONSTRAINT fk_event_creator_v2;")
+            broken_fk_snap = collect_reconciliation_snapshot(conn)
+
+            with pytest.raises(MigrationIntegrityError, match="fk_event_creator_v2"):
+                run_storage_v2_migrations(conn, root=ROOT)
+
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('n42_meta.schema_migrations');")
+                assert cur.fetchone()[0] is None
+            assert get_recorded_migrations(conn) == []
+            after_fk_reject = collect_reconciliation_snapshot(conn)
+            assert after_fk_reject["public_tables"] == broken_fk_snap["public_tables"]
+            assert after_fk_reject["constraints"] == broken_fk_snap["constraints"]
+            assert after_fk_reject["data_digests"] == clean_snap["data_digests"]
+
+            # Khôi phục fk_event_creator_v2, rồi thử Ca 2: bỏ khóa chính locator pk_alert_events_v2
+            with conn.cursor() as cur:
+                cur.execute(
+                    "ALTER TABLE public.events ADD CONSTRAINT fk_event_creator_v2 "
+                    "FOREIGN KEY(creator_raw_id,id,received_at,correlation_scope,normalization_status) "
+                    "REFERENCES public.raw_syslogs(raw_id,event_id,event_received_at,correlation_scope,parse_status) "
+                    "DEFERRABLE INITIALLY DEFERRED;"
+                )
+                cur.execute("ALTER TABLE public.alert_events DROP CONSTRAINT pk_alert_events_v2;")
+
+            with pytest.raises(MigrationIntegrityError, match="alert_events"):
+                run_storage_v2_migrations(conn, root=ROOT)
+            assert get_recorded_migrations(conn) == []
+
+            # Khôi phục pk_alert_events_v2, rồi thử Ca 3: bỏ unique partial index uq_raw_creator_per_event
+            with conn.cursor() as cur:
+                cur.execute(
+                    "ALTER TABLE public.alert_events ADD CONSTRAINT pk_alert_events_v2 "
+                    "PRIMARY KEY(alert_id,event_id,event_received_at);"
+                )
+                cur.execute("DROP INDEX public.uq_raw_creator_per_event;")
+
+            with pytest.raises(MigrationIntegrityError, match="uq_raw_creator_per_event"):
+                run_storage_v2_migrations(conn, root=ROOT)
+            assert get_recorded_migrations(conn) == []
+        finally:
+            conn.close()
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Requires Docker Engine for TimescaleDB integration")
+def test_invalid_migration_history_stops_before_sql_and_preserves_schema_and_history() -> None:
+    """Lịch sử migration có version lạ, mất bước giữa/đầu hoặc sai thứ tự phải dừng trước khi chạy SQL."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    postgres = pytest.importorskip("testcontainers.postgres")
+
+    with postgres.PostgresContainer(IMAGE, dbname="n42_hguard", username="n42", password=uuid.uuid4().hex) as container:
+        url = container.get_connection_url().replace("+psycopg2", "")
+        conn = psycopg2.connect(url)
+        try:
+            apply_init_ddl(conn)
+            seed_synthetic_baseline_dataset(conn)
+            # Áp hợp lệ 5 bước đầu (tới 20261213_01_n42_67_events_query_index; chưa tạo các bảng stream/auth bước 7..9)
+            outcomes = run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS[:5], root=ROOT)
+            assert len(outcomes) == 5
+            base_snap = collect_reconciliation_snapshot(conn)
+            assert len(base_snap["public_tables"]) == 9
+
+            # Ca 1: Còn bước 5 nhưng mất dòng bước 4
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM n42_meta.schema_migrations WHERE sequence_no = 4;")
+                saved_step4 = cur.fetchone()
+                cur.execute("DELETE FROM n42_meta.schema_migrations WHERE sequence_no = 4;")
+            gap_history = collect_reconciliation_snapshot(conn)["recorded_migrations"]
+
+            with pytest.raises(MigrationHistoryError, match="thiếu bước"):
+                run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+            after_gap = collect_reconciliation_snapshot(conn)
+            assert after_gap["public_tables"] == base_snap["public_tables"]
+            assert after_gap["constraints"] == base_snap["constraints"]
+            assert after_gap["data_digests"] == base_snap["data_digests"]
+            assert after_gap["recorded_migrations"] == gap_history
+
+            # Khôi phục bước 4, thử Ca 2: Chèn version lạ
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO n42_meta.schema_migrations
+                        (sequence_no, version, script_path, checksum_sha256,
+                         execution_mode, applied_by, applied_at, execution_ms)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+                    """,
+                    saved_step4,
+                )
+                cur.execute(
+                    """
+                    INSERT INTO n42_meta.schema_migrations
+                        (sequence_no, version, script_path, checksum_sha256, execution_mode, execution_ms)
+                    VALUES (6, '20261299_99_unknown', 'docker/migrations/x.sql', %s, 'applied', 1);
+                    """,
+                    ("b" * 64,),
+                )
+            unknown_history = collect_reconciliation_snapshot(conn)["recorded_migrations"]
+
+            with pytest.raises(MigrationHistoryError, match="20261299_99_unknown"):
+                run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+            after_unknown = collect_reconciliation_snapshot(conn)
+            assert after_unknown["public_tables"] == base_snap["public_tables"]
+            assert after_unknown["recorded_migrations"] == unknown_history
+
+            # Xóa version lạ, thử Ca 3: Hoán đổi sai thứ tự sequence_no bước 2 và bước 3
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM n42_meta.schema_migrations WHERE version = '20261299_99_unknown';")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 999 WHERE sequence_no = 2;")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 2 WHERE sequence_no = 3;")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 3 WHERE sequence_no = 999;")
+            swapped_history = collect_reconciliation_snapshot(conn)["recorded_migrations"]
+
+            with pytest.raises(MigrationHistoryError, match="sai thứ tự"):
+                run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+
+            after_swapped = collect_reconciliation_snapshot(conn)
+            assert after_swapped["public_tables"] == base_snap["public_tables"]
+            assert after_swapped["recorded_migrations"] == swapped_history
         finally:
             conn.close()
 

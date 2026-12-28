@@ -1,8 +1,9 @@
 -- =============================================================================
 -- N42-113: SQL đối soát chỉ đọc (Read-only Reconciliation SQL) cho Storage v2
 -- Mục đích: Chạy trước và sau khi nâng cấp migration trên bản sao DB lab để
---           đối soát phiên bản migration, bảng, hypertable/chunk, chỉ mục,
---           constraints, số bản ghi, locator và quan hệ toàn vẹn dữ liệu.
+--           đối soát phiên bản migration, tính liên tục lịch sử, bảng,
+--           hypertable/chunk, chỉ mục, khóa locator/FK bắt buộc, số bản ghi
+--           và quan hệ toàn vẹn dữ liệu.
 -- Lưu ý bảo mật: Không xuất raw_payload, password_hash hay token ra kết quả.
 -- =============================================================================
 
@@ -10,15 +11,18 @@
 SELECT current_database() AS database_name, current_user AS checked_by, version() AS pg_version;
 SELECT extname, extversion FROM pg_extension ORDER BY extname;
 
--- 2. Trạng thái phiên bản migration (nếu đã chạy migration runner)
+-- 2. Trạng thái bảng lịch sử phiên bản migration
 SELECT CASE
          WHEN to_regclass('n42_meta.schema_migrations') IS NOT NULL THEN 'present'
          ELSE 'not_initialized'
        END AS migration_tracking_table;
 
--- Khi bảng n42_meta.schema_migrations tồn tại, chạy truy vấn dưới để xem chi tiết:
--- SELECT sequence_no, version, execution_mode, checksum_sha256, applied_by, applied_at, execution_ms
--- FROM n42_meta.schema_migrations ORDER BY sequence_no;
+-- Khi bảng n42_meta.schema_migrations đã tồn tại, tự động in danh sách phiên bản & kiểm tra tính liên tục 1..k:
+SELECT 'SELECT sequence_no, version, execution_mode, left(checksum_sha256, 16) AS sha256_prefix, applied_by, execution_ms FROM n42_meta.schema_migrations ORDER BY sequence_no;'
+WHERE to_regclass('n42_meta.schema_migrations') IS NOT NULL \gexec
+
+SELECT 'SELECT count(*) AS recorded_count, COALESCE(min(sequence_no), 0) AS min_seq, COALESCE(max(sequence_no), 0) AS max_seq, (count(*) = 0 OR (min(sequence_no) = 1 AND max(sequence_no) = count(*))) AS contiguous_from_step1 FROM n42_meta.schema_migrations;'
+WHERE to_regclass('n42_meta.schema_migrations') IS NOT NULL \gexec
 
 -- 3. Danh sách bảng và view trong schema public
 SELECT table_name
@@ -60,7 +64,20 @@ FROM pg_indexes
 WHERE schemaname = 'public'
 ORDER BY tablename, indexname;
 
--- 6. Kiểm tra toàn bộ constraints chưa validate (kỳ vọng: 0 dòng)
+-- 6. Kiểm tra khóa locator, 10 khóa ngoại (FK) bắt buộc và constraints chưa validate
+SELECT rel.relname AS table_name,
+       con.conname,
+       con.contype::text,
+       con.convalidated,
+       con.condeferrable,
+       con.condeferred
+FROM pg_constraint con
+JOIN pg_class rel ON rel.oid = con.conrelid
+JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+WHERE nsp.nspname = 'public'
+  AND con.contype IN ('p', 'u', 'f')
+ORDER BY rel.relname, con.contype, con.conname;
+
 SELECT rel.relname AS table_name, con.conname, con.contype::text, con.convalidated
 FROM pg_constraint con
 JOIN pg_class rel ON rel.oid = con.conrelid
@@ -161,4 +178,3 @@ SELECT
     to_char(event_received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
     correlation_scope::text, relation_type, evidence_active::text),
     E'\n' ORDER BY alert_id, event_received_at, event_id)) FROM public.alert_events), 'empty') AS alert_events_digest;
-

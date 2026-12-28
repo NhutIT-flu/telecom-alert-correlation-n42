@@ -17,6 +17,13 @@ Thực hiện tự động trên các container TimescaleDB cô lập (không ch
      đã commit, xác nhận rollback nguyên tử bước 5 & trạng thái version dừng ở bước 4,
      kiểm chứng cả 2 nhánh phục hồi: (C1) restore `pg_dump` về đúng bản baseline trước
      nâng cấp theo runbook TimescaleDB và (C2) sửa lỗi rồi chạy tiếp từ bước 5 tới đích.
+  4. Kịch bản D (Kiểm chứng từ chối Preflight trên bản sao TimescaleDB):
+     - D1/D2: Bản sao baseline bị bỏ FK bắt buộc (`fk_event_creator_v2`), bỏ khóa chính
+       bảng nối (`pk_alert_events_v2`) hoặc bỏ unique partial index (`uq_raw_creator_per_event`)
+       -> từ chối ngay, không tạo/ghi `baseline_adopted`, giữ nguyên schema & dữ liệu.
+     - D3: Bản sao có lịch sử migration sai (version lạ, mất bước 4 khi đã có bước 5,
+       mất bước 1 baseline, hoán đổi sai thứ tự `sequence_no` bước 2 và 3) -> từ chối
+       trước khi chạy bất kỳ SQL nào, giữ nguyên schema `public` và lịch sử đã ghi.
 """
 
 from __future__ import annotations
@@ -44,7 +51,8 @@ if str(ROOT) not in sys.path:
 from app.store.migration_runner import (  # noqa: E402
     MigrationChecksumError,
     MigrationExecutionError,
-    MigrationSpec,
+    MigrationHistoryError,
+    MigrationIntegrityError,
     STORAGE_V2_MIGRATIONS,
     collect_reconciliation_snapshot,
     compare_pre_post_snapshots,
@@ -880,19 +888,16 @@ def run_synthetic_populated_upgrade_scenario(recorder: TranscriptRecorder) -> Di
             # Kiểm tra chặn sai lệch checksum SHA-256 khi tệp đã áp bị thay đổi
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_root = Path(tmp_dir)
-                tampered_rel = "tampered.sql"
-                (tmp_root / tampered_rel).write_text("-- tampered content\nSELECT 1;\n", encoding="utf-8")
-                tampered_specs = [
-                    MigrationSpec(
-                        sequence_no=2,
-                        version="20261210_01_n42_38_activation_guard",
-                        relative_path=tampered_rel,
-                        description="Tampered probe",
-                    )
-                ]
+                for spec in STORAGE_V2_MIGRATIONS:
+                    dst = tmp_root / spec.relative_path
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if spec.sequence_no == 2:
+                        dst.write_text("-- tampered content\nSELECT 1;\n", encoding="utf-8")
+                    else:
+                        dst.write_text(spec.resolve_path(ROOT).read_text(encoding="utf-8"), encoding="utf-8")
                 checksum_guard_triggered = False
                 try:
-                    run_storage_v2_migrations(conn, migrations=tampered_specs, root=tmp_root)
+                    run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS, root=tmp_root)
                 except MigrationChecksumError:
                     checksum_guard_triggered = True
         finally:
@@ -1262,6 +1267,238 @@ def run_failure_and_rollback_scenario(recorder: TranscriptRecorder) -> Dict[str,
         run_docker("rm", "-f", ctr_name, check=False)
 
 
+def run_preflight_guard_scenarios(recorder: TranscriptRecorder) -> Dict[str, Any]:
+    """Kịch bản D: Kiểm chứng từ chối baseline thiếu ràng buộc và lịch sử migration sai trên bản sao TimescaleDB."""
+    recorder.section("SCENARIO D — KIỂM CHỨNG TỪ CHỐI BASELINE THIẾU RÀNG BUỘC & LỊCH SỬ MIGRATION SAI")
+    suffix = uuid.uuid4().hex[:10]
+    ctr_name = f"n42-113-guard-db-{suffix}"
+    port = pick_free_port()
+    owner_secret = uuid.uuid4().hex
+
+    run_docker(
+        "run",
+        "-d",
+        "--name",
+        ctr_name,
+        "-p",
+        f"127.0.0.1:{port}:5432",
+        "-e",
+        "POSTGRES_DB=n42_guard",
+        "-e",
+        "POSTGRES_USER=n42_lab",
+        "-e",
+        f"POSTGRES_PASSWORD={owner_secret}",
+        "--mount",
+        f"type=bind,src={FRESH_SCHEMA_PATH},dst=/docker-entrypoint-initdb.d/10-storage.sql,readonly",
+        PINNED_IMAGE,
+    )
+    try:
+        wait_for_postgres_tcp("127.0.0.1", port, "n42_lab", owner_secret, "n42_guard")
+
+        conn = psycopg2.connect(
+            host="127.0.0.1",
+            port=port,
+            user="n42_lab",
+            password=owner_secret,
+            dbname="n42_guard",
+        )
+        try:
+            seed_synthetic_baseline_dataset(conn)
+            clean_baseline = collect_reconciliation_snapshot(conn)
+
+            # --- Phần 1: Baseline thiếu ràng buộc bắt buộc (trước khi có schema_migrations) ---
+            baseline_checks: List[Dict[str, Any]] = []
+            constraint_probes = [
+                (
+                    "missing_fk_event_creator_v2",
+                    "ALTER TABLE public.events DROP CONSTRAINT fk_event_creator_v2;",
+                    "ALTER TABLE public.events ADD CONSTRAINT fk_event_creator_v2 "
+                    "FOREIGN KEY(creator_raw_id,id,received_at,correlation_scope,normalization_status) "
+                    "REFERENCES public.raw_syslogs(raw_id,event_id,event_received_at,correlation_scope,parse_status) "
+                    "DEFERRABLE INITIALLY DEFERRED;",
+                    "fk_event_creator_v2",
+                ),
+                (
+                    "missing_pk_alert_events_v2",
+                    "ALTER TABLE public.alert_events DROP CONSTRAINT pk_alert_events_v2;",
+                    "ALTER TABLE public.alert_events ADD CONSTRAINT pk_alert_events_v2 "
+                    "PRIMARY KEY(alert_id,event_id,event_received_at);",
+                    "alert_events",
+                ),
+                (
+                    "missing_uq_raw_creator_per_event",
+                    "DROP INDEX public.uq_raw_creator_per_event;",
+                    "CREATE UNIQUE INDEX uq_raw_creator_per_event "
+                    "ON public.raw_syslogs(event_id,event_received_at) "
+                    "WHERE parse_status IN ('success','partial');",
+                    "uq_raw_creator_per_event",
+                ),
+            ]
+
+            for case_name, drop_sql, restore_sql, expected_token in constraint_probes:
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute(drop_sql)
+                snap_broken = collect_reconciliation_snapshot(conn)
+
+                rejected = False
+                err_msg = ""
+                try:
+                    run_storage_v2_migrations(conn, root=ROOT)
+                except MigrationIntegrityError as exc:
+                    rejected = expected_token in str(exc)
+                    err_msg = str(exc)
+
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute("SELECT to_regclass('n42_meta.schema_migrations');")
+                    tracking_table_exists = cur.fetchone()[0] is not None
+                recorded_after = get_recorded_migrations(conn)
+                snap_after_reject = collect_reconciliation_snapshot(conn)
+
+                schema_and_data_preserved = (
+                    not tracking_table_exists
+                    and recorded_after == []
+                    and snap_after_reject["public_tables"] == snap_broken["public_tables"]
+                    and snap_after_reject["constraints"] == snap_broken["constraints"]
+                    and snap_after_reject["data_digests"] == clean_baseline["data_digests"]
+                )
+                case_ok = bool(rejected and schema_and_data_preserved)
+                recorder.note(
+                    f"[Baseline Guard] {case_name}: rejected={rejected}, "
+                    f"no_baseline_recorded={not tracking_table_exists and recorded_after == []}, "
+                    f"preserved={schema_and_data_preserved} | reason={err_msg}"
+                )
+                baseline_checks.append(
+                    {
+                        "case": case_name,
+                        "passed": case_ok,
+                        "rejected": rejected,
+                        "tracking_table_created": tracking_table_exists,
+                        "recorded_migrations_count": len(recorded_after),
+                        "schema_and_data_preserved": schema_and_data_preserved,
+                        "error": err_msg,
+                    }
+                )
+
+                # Khôi phục ràng buộc vừa bỏ để bản sao trở lại baseline chuẩn cho ca kế tiếp
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute(restore_sql)
+
+            # Xác nhận sau khi khôi phục đủ ràng buộc, áp thử 5 bước đầu thành công để dựng nền kiểm tra lịch sử
+            prefix_outcomes = run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS[:5], root=ROOT)
+            assert len(prefix_outcomes) == 5
+            base_step5_snap = collect_reconciliation_snapshot(conn)
+
+            # --- Phần 2: Lịch sử migration sai (version lạ, khuyết bước 4 khi có bước 5, thiếu bước 1, sai thứ tự) ---
+            history_checks: List[Dict[str, Any]] = []
+
+            def _verify_history_rejection(case_name: str, expected_substr: str) -> Dict[str, Any]:
+                before_try_snap = collect_reconciliation_snapshot(conn)
+                before_try_history = before_try_snap["recorded_migrations"]
+                caught = False
+                err_text = ""
+                try:
+                    run_storage_v2_migrations(conn, migrations=STORAGE_V2_MIGRATIONS, root=ROOT)
+                except MigrationHistoryError as exc:
+                    caught = expected_substr in str(exc)
+                    err_text = str(exc)
+                after_try_snap = collect_reconciliation_snapshot(conn)
+                preserved = (
+                    after_try_snap["public_tables"] == base_step5_snap["public_tables"]
+                    and after_try_snap["constraints"] == base_step5_snap["constraints"]
+                    and after_try_snap["public_indexes"] == base_step5_snap["public_indexes"]
+                    and after_try_snap["data_digests"] == base_step5_snap["data_digests"]
+                    and after_try_snap["recorded_migrations"] == before_try_history
+                )
+                ok = bool(caught and preserved)
+                recorder.note(
+                    f"[History Guard] {case_name}: caught={caught}, "
+                    f"schema_and_history_preserved={preserved} | reason={err_text}"
+                )
+                return {
+                    "case": case_name,
+                    "passed": ok,
+                    "caught": caught,
+                    "schema_and_history_preserved": preserved,
+                    "error": err_text,
+                }
+
+            # D3.1: Version lạ trong n42_meta.schema_migrations
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO n42_meta.schema_migrations
+                        (sequence_no, version, script_path, checksum_sha256, execution_mode, execution_ms)
+                    VALUES (6, '20261299_99_unknown_patch', 'docker/migrations/unknown.sql', %s, 'applied', 1);
+                    """,
+                    ("a" * 64,),
+                )
+            history_checks.append(_verify_history_rejection("unknown_version", "20261299_99_unknown_patch"))
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM n42_meta.schema_migrations WHERE version = '20261299_99_unknown_patch';")
+
+            # D3.2: Còn bước 5 nhưng mất dòng bước 4 (khuyết bước ở giữa [1, 2, 3, 5])
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM n42_meta.schema_migrations WHERE sequence_no = 4;")
+                step4_row = cur.fetchone()
+                cur.execute("DELETE FROM n42_meta.schema_migrations WHERE sequence_no = 4;")
+            history_checks.append(_verify_history_rejection("missing_step4_with_step5_present", "thiếu bước"))
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO n42_meta.schema_migrations
+                        (sequence_no, version, script_path, checksum_sha256,
+                         execution_mode, applied_by, applied_at, execution_ms)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+                    """,
+                    step4_row,
+                )
+
+            # D3.3: Mất dòng bước 1 baseline nhưng còn bước 2..5 ([2, 3, 4, 5])
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM n42_meta.schema_migrations WHERE sequence_no = 1;")
+                step1_row = cur.fetchone()
+                cur.execute("DELETE FROM n42_meta.schema_migrations WHERE sequence_no = 1;")
+            history_checks.append(_verify_history_rejection("missing_step1_baseline", "thiếu bước"))
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO n42_meta.schema_migrations
+                        (sequence_no, version, script_path, checksum_sha256,
+                         execution_mode, applied_by, applied_at, execution_ms)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+                    """,
+                    step1_row,
+                )
+
+            # D3.4: Hoán đổi sai thứ tự sequence_no giữa bước 2 và bước 3
+            with conn.cursor() as cur:
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 999 WHERE sequence_no = 2;")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 2 WHERE sequence_no = 3;")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 3 WHERE sequence_no = 999;")
+            history_checks.append(_verify_history_rejection("swapped_sequence_order_step2_step3", "sai thứ tự"))
+            with conn.cursor() as cur:
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 999 WHERE sequence_no = 2;")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 2 WHERE sequence_no = 3;")
+                cur.execute("UPDATE n42_meta.schema_migrations SET sequence_no = 3 WHERE sequence_no = 999;")
+        finally:
+            conn.close()
+
+        passed = bool(
+            all(item["passed"] for item in baseline_checks) and all(item["passed"] for item in history_checks)
+        )
+        return {
+            "passed": passed,
+            "baseline_constraint_rejection_cases": baseline_checks,
+            "invalid_history_rejection_cases": history_checks,
+        }
+    finally:
+        run_docker("rm", "-f", ctr_name, check=False)
+
+
 def compute_migration_manifest_hashes() -> List[Dict[str, Any]]:
     return [
         {
@@ -1302,12 +1539,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     scenario_a = run_existing_volume_clone_scenario(recorder)
     scenario_b = run_synthetic_populated_upgrade_scenario(recorder)
     scenario_c = run_failure_and_rollback_scenario(recorder)
+    scenario_d = run_preflight_guard_scenarios(recorder)
 
     finished_at = datetime.now(timezone.utc).isoformat()
     overall_passed = bool(
         (not scenario_a.get("executed") or scenario_a.get("passed"))
         and scenario_b.get("passed")
         and scenario_c.get("passed")
+        and scenario_d.get("passed")
     )
 
     runner_sha = hashlib.sha256((ROOT / "app" / "store" / "migration_runner.py").read_bytes()).hexdigest()
@@ -1327,6 +1566,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "scenario_a_existing_lab_volume_clone": scenario_a,
         "scenario_b_populated_multichunk_upgrade": scenario_b,
         "scenario_c_failure_rollback_and_recovery": scenario_c,
+        "scenario_d_preflight_baseline_and_history_guards": scenario_d,
     }
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
