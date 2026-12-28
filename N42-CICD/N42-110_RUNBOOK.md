@@ -30,7 +30,7 @@ $env:N42_TEST_DB_DSN = "postgresql://postgres:n42test@127.0.0.1:25433/postgres"
 docker rm -f n42-110-test-db
 ```
 
-Kết quả mong đợi: **130 passed, 0 failed, 0 skipped** (log bằng chứng: `N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`, xác nhận cả 2 ca TimescaleDB của N42-110 đều chạy và PASS).
+Kết quả mong đợi: **133 passed, 0 failed, 0 skipped** (log bằng chứng UTF-8: `N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`, xác nhận **11/11** ca của N42-110 gồm 2 ca TimescaleDB thật đều chạy và PASS).
 
 ---
 
@@ -83,7 +83,7 @@ Kết quả mong đợi: `verification_passed=true`, exit code `0`, đối soát
 ## 3. Tái chạy chế độ Lab thật PNETLab (`n42-11-xrv` + `n42-11-jvrr`)
 
 1. Khởi động Server N42 raw-first như Mục 2 trên cổng API `8000` và UDP `5514` (ghi log ra `N42-CICD\evidence\n42-110\n42-110-stage2-server.txt`).
-2. Đăng ký 2 thiết bị `n42-11-xrv` (`vendor="cisco"`, `allowed_ips=["127.0.0.1","192.168.79.171"]`, `timezone_name="UTC"`, `interface_layer="physical"`) và `n42-11-jvrr` (`vendor="juniper"`, `allowed_ips=["127.0.0.2","192.168.79.172"]`, `timezone_name="UTC"`, `interface_layer="physical"`).
+2. Đăng ký 2 thiết bị `n42-11-xrv` (`vendor="cisco"`, `allowed_ips=["127.0.0.1","192.168.79.180"]`, `timezone_name="UTC"`, `interface_layer="physical"`) và `n42-11-jvrr` (`vendor="juniper"`, `allowed_ips=["127.0.0.2","192.168.79.172"]`, `timezone_name="UTC"`, `interface_layer="physical"`).
 3. Chạy Local Demux Forwarder kết nối tới `<PNETLAB_RELAY_TAILSCALE>:5514` (gửi `HELLO` đến khi nhận `DA_KET_NOI_SYSLOG_THANH_CONG`, tách `n42-11-xrv` qua `127.0.0.1` và `n42-11-jvrr` qua `127.0.0.2` mà không sửa payload).
 4. Trên PNETLab:
    - `xrv`: `configure terminal` → `interface GigabitEthernet0/0/0/0` → `shutdown` → `commit` → đợi 3s → `no shutdown` → `commit` → `end`.
@@ -94,14 +94,14 @@ Kết quả mong đợi: `verification_passed=true`, exit code `0`, đối soát
      --mode pnetlab `
      --api-base http://127.0.0.1:8000 `
      --db-dsn "<DSN_STORAGE_V2>" `
-     --cisco-host n42-11-xrv --cisco-ip 127.0.0.1 `
+     --cisco-host n42-11-xrv --cisco-ip 127.0.0.1 --cisco-interface GigabitEthernet0/0/0/0 `
      --juniper-host n42-11-jvrr --juniper-ip 127.0.0.2 `
      --timezone UTC `
      --lookback-seconds 300 `
-     --fixture-manifest N42-CICD\N42-110_SOURCE_MANIFEST_STAGE1.json `
-     --output N42-CICD\N42-110_PNETLAB_RECONCILED.json
+     --fixture-manifest N42-CICD/N42-110_SOURCE_MANIFEST_STAGE1.json `
+     --output N42-CICD/N42-110_PNETLAB_RECONCILED.json
    ```
-   *(Runner đối soát từng nguồn bắt buộc theo IP sau relay và `device_id` kỳ vọng; nếu thiếu một nguồn, ánh xạ sai thiết bị, hoặc API drill-down lỗi, script trả exit code `1` và liệt kê rõ lý do trong `verification_errors`).*
+   *(Runner đối soát từng nguồn bắt buộc theo IP sau relay và `device_id` kỳ vọng, bắt buộc có đủ Cisco Link `UP` và `DOWN` đúng cổng/scope/locator/drill-down, và fail-closed nếu `--fixture-manifest` không tồn tại hoặc `verification_passed != true`; nếu sai bất kỳ điều kiện nào, script trả exit code `1` và liệt kê rõ lý do trong `verification_errors`).*
 6. Kiểm tra rò rỉ dữ liệu nhạy cảm trước khi bàn giao:
    ```powershell
    .\.venv\Scripts\python.exe tools\check_sensitive.py N42-CICD

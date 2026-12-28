@@ -166,6 +166,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_primary",
             "expected_status": "success",
+            "expected_vendor": "cisco",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": SHARED_INTERFACE,
+            "expected_interface_state": "DOWN",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:01.100000+00:00",
+            "expected_diagnostics": [],
             "payload": (
                 f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:00:01.100 +07: ifmgr[193]: "
                 f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Down"
@@ -178,6 +186,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_primary",
             "expected_status": "success",
+            "expected_vendor": "cisco",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": SHARED_INTERFACE,
+            "expected_interface_state": "UP",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:05.200000+00:00",
+            "expected_diagnostics": [],
             "payload": (
                 f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:00:05.200 +07: ifmgr[193]: "
                 f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Up"
@@ -190,6 +206,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": "em1",
+            "expected_interface_state": "DOWN",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:02.150000+00:00",
+            "expected_diagnostics": [],
             "payload": (
                 f"<132>Dec 23 14:00:02.150 2026 +07:00 {juniper_host} mib2d[11256]: "
                 "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 501, ifAdminStatus up(1), ifOperStatus down(2), ifName em1"
@@ -202,6 +226,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": "em1",
+            "expected_interface_state": "UP",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:06.250000+00:00",
+            "expected_diagnostics": [],
             "payload": (
                 f"<133>Dec 23 14:00:06.250 2026 +07:00 {juniper_host} mib2d[11256]: "
                 "%DAEMON-5-SNMP_TRAP_LINK_UP: ifIndex 501, ifAdminStatus up(1), ifOperStatus up(1), ifName em1"
@@ -214,6 +246,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": SHARED_INTERFACE,
+            "expected_interface_state": "DOWN",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:03.300000+00:00",
+            "expected_diagnostics": [],
             "payload": (
                 f"<132>Dec 23 14:00:03.300 2026 +07:00 {juniper_host} mib2d[11256]: "
                 "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 502, ifAdminStatus down(2), ifOperStatus down(2), "
@@ -227,6 +267,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": SHARED_INTERFACE,
+            "expected_interface_state": "UP",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:07.400000+00:00",
+            "expected_diagnostics": [],
             "payload": (
                 f"<133>Dec 23 14:00:07.400 2026 +07:00 {juniper_host} mib2d[11256]: "
                 "%DAEMON-5-SNMP_TRAP_LINK_UP: ifIndex 502, ifAdminStatus up(1), ifOperStatus up(1), "
@@ -240,6 +288,14 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "partial",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": None,
+            "expected_interface_state": None,
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:01:00+00:00",
+            "expected_diagnostics": ["MISSING_GROUP_FIELD", "missing_interface_or_state"],
             "payload": (
                 f"<132>Dec 23 14:01:00.000 2026 +07:00 {juniper_host} mib2d[11256]: "
                 "%DAEMON-4-SNMP_TRAP_LINK_DOWN: ifIndex 503, ifAdminStatus up(1), ifOperStatus down(2)"
@@ -252,6 +308,15 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_unverified",
             "expected_status": "partial",
+            "expected_vendor": "cisco",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": "GigabitEthernet0/0/0/1",
+            "expected_interface_state": "DOWN",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": False,
+            "expected_event_time": None,
+            "expected_time_status": "unknown",
+            "expected_diagnostics": ["UNVERIFIED_DEVICE_CLOCK", "UNKNOWN_EVENT_TIME"],
             "payload": (
                 f"{unverified_host} LC/0/0/CPU0:Dec 23 14:01:05.000 : ifmgr[193]: "
                 "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/1, changed state to Down"
@@ -264,6 +329,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_primary",
             "expected_status": "failed",
+            "expected_parse_error": "invalid_pri",
             "payload": (
                 f"<199>{cisco_host} LC/0/0/CPU0:Dec 23 14:02:00.000 +07: ifmgr[193]: "
                 f"%PKT_INFRA-LINK-3-UPDOWN : Interface {SHARED_INTERFACE}, changed state to Down"
@@ -276,6 +342,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "unknown",
             "source_key": "cisco_primary",
             "expected_status": "failed",
+            "expected_parse_error": "invalid_pri",
             "payload": "<<<not-a-valid-syslog-payload>>>",
         },
         {
@@ -477,8 +544,18 @@ def reconcile_storage_v2(
     return {"counts": counts, "records": records}
 
 
+def _is_valid_iso_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        _parse_iso_utc(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tuple[list[dict], list[str]]:
-    """Match each sent_case 1-to-1 against reconciled DB records by SHA, source IP, status, device, scope, locator."""
+    """Match each sent_case 1-to-1 against DB records including normalized fields, event_time, and diagnostics."""
     errors: list[str] = []
     case_results: list[dict] = []
     consumed_indices: set[int] = set()
@@ -549,6 +626,13 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
                 case_errors.append(f"expected parse_status='failed', got {actual_status!r}")
             if rec.get("event_locator") is not None:
                 case_errors.append(f"expected no event_locator for failed case, got {rec.get('event_locator')}")
+            if rec.get("device_id") is not None:
+                case_errors.append(f"expected device_id=None for failed case, got {rec.get('device_id')!r}")
+            if "expected_parse_error" in case and case["expected_parse_error"] is not None:
+                if rec.get("parse_error") != case["expected_parse_error"]:
+                    case_errors.append(
+                        f"expected parse_error={case['expected_parse_error']!r}, got {rec.get('parse_error')!r}"
+                    )
         else:
             actual_status = rec.get("normalization_status") or rec.get("parse_status")
             if actual_status != expected_status:
@@ -567,6 +651,81 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
                     f"expected correlation_scope={expected_scope!r}, got {rec.get('correlation_scope')!r}"
                 )
 
+            expected_vendor = case.get("expected_vendor") or case.get("vendor")
+            if expected_vendor is not None and rec.get("vendor") != expected_vendor:
+                case_errors.append(f"expected vendor={expected_vendor!r}, got {rec.get('vendor')!r}")
+
+            if "expected_event_type" in case:
+                if rec.get("event_type") != case["expected_event_type"]:
+                    case_errors.append(
+                        f"expected event_type={case['expected_event_type']!r}, got {rec.get('event_type')!r}"
+                    )
+            elif expected_status == "success" and not rec.get("event_type"):
+                case_errors.append("missing event_type on success case")
+
+            if "expected_interface_name" in case:
+                if rec.get("interface_name") != case["expected_interface_name"]:
+                    case_errors.append(
+                        f"expected interface_name={case['expected_interface_name']!r}, "
+                        f"got {rec.get('interface_name')!r}"
+                    )
+            elif expected_status == "success" and not rec.get("interface_name"):
+                case_errors.append("missing interface_name on success case")
+
+            if "expected_interface_state" in case:
+                if rec.get("interface_state") != case["expected_interface_state"]:
+                    case_errors.append(
+                        f"expected interface_state={case['expected_interface_state']!r}, "
+                        f"got {rec.get('interface_state')!r}"
+                    )
+            elif expected_status == "success" and not rec.get("interface_state"):
+                case_errors.append("missing interface_state on success case")
+
+            if "expected_interface_layer" in case and case["expected_interface_layer"] is not None:
+                if rec.get("interface_layer") != case["expected_interface_layer"]:
+                    case_errors.append(
+                        f"expected interface_layer={case['expected_interface_layer']!r}, "
+                        f"got {rec.get('interface_layer')!r}"
+                    )
+
+            expect_event_time = case.get("expected_event_time_present", expected_status == "success")
+            actual_event_time = rec.get("event_time")
+            if expect_event_time:
+                if not _is_valid_iso_timestamp(actual_event_time):
+                    case_errors.append(f"missing or invalid event_time ({actual_event_time!r})")
+                elif case.get("expected_event_time"):
+                    if _parse_iso_utc(actual_event_time) != _parse_iso_utc(case["expected_event_time"]):
+                        case_errors.append(
+                            f"expected event_time={case['expected_event_time']!r}, got {actual_event_time!r}"
+                        )
+            else:
+                if actual_event_time is not None:
+                    case_errors.append(f"expected event_time=None, got {actual_event_time!r}")
+
+            if "expected_time_status" in case and case["expected_time_status"] is not None:
+                if rec.get("time_status") != case["expected_time_status"]:
+                    case_errors.append(
+                        f"expected time_status={case['expected_time_status']!r}, got {rec.get('time_status')!r}"
+                    )
+
+            actual_diags = rec.get("diagnostics")
+            if expected_status == "partial":
+                if not isinstance(actual_diags, list) or len(actual_diags) == 0:
+                    case_errors.append(f"partial case missing required diagnostics, got {actual_diags!r}")
+                else:
+                    expected_diags = case.get("expected_diagnostics") or []
+                    missing_diags = [code for code in expected_diags if code not in actual_diags]
+                    if missing_diags:
+                        case_errors.append(
+                            f"partial case missing expected diagnostics {missing_diags} in {actual_diags}"
+                        )
+            elif "expected_diagnostics" in case:
+                expected_diags = case.get("expected_diagnostics") or []
+                if not isinstance(actual_diags, list):
+                    case_errors.append(f"expected diagnostics list {expected_diags!r}, got {actual_diags!r}")
+                elif set(actual_diags) != set(expected_diags):
+                    case_errors.append(f"expected diagnostics={expected_diags!r}, got {actual_diags!r}")
+
         if case_errors:
             errors.append(f"fixture case {case_id} (raw_id={rec.get('raw_id')}): " + "; ".join(case_errors))
 
@@ -581,6 +740,15 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
                 "raw_id": rec.get("raw_id"),
                 "event_locator": rec.get("event_locator"),
                 "device_id": rec.get("device_id"),
+                "vendor": rec.get("vendor"),
+                "event_type": rec.get("event_type"),
+                "interface_name": rec.get("interface_name"),
+                "interface_state": rec.get("interface_state"),
+                "interface_layer": rec.get("interface_layer"),
+                "event_time": rec.get("event_time"),
+                "time_status": rec.get("time_status"),
+                "diagnostics": rec.get("diagnostics"),
+                "parse_error": rec.get("parse_error"),
                 "correlation_scope": rec.get("correlation_scope"),
             }
         )
@@ -717,6 +885,9 @@ def verify_reconciliation(
     sent_cases: list[dict] | None = None,
     health_before: dict | None = None,
     devices: dict[str, dict] | None = None,
+    expected_cisco_interface: str = SHARED_INTERFACE,
+    expected_scope: str = "live",
+    fixture_manifest_path: str | None = None,
 ) -> list[str]:
     """Return a list of verification error messages; empty list means PASS."""
     errors: list[str] = []
@@ -777,6 +948,9 @@ def verify_reconciliation(
                 for ip in dev.get("allowed_ips") or []:
                     ip_to_source[ip] = (key, dev)
 
+            verified_cisco_link_states: set[str] = set()
+            cisco_device = devices.get("cisco_primary")
+
             for rec in records:
                 src_ip = rec.get("raw_source_ip")
                 if src_ip not in ip_to_source:
@@ -786,12 +960,55 @@ def verify_reconciliation(
                 source_counts[src_key] += 1
                 expected_device_id = expected_dev.get("device_id")
                 actual_device_id = rec.get("device_id")
+                loc = rec.get("event_locator")
+                has_event = (
+                    loc is not None or actual_device_id is not None or rec.get("normalization_status") is not None
+                )
+
                 if actual_device_id is not None and actual_device_id != expected_device_id:
                     errors.append(
                         f"pnetlab device mapping mismatch on raw_id={rec.get('raw_id')}: "
                         f"source_ip={src_ip} mapped to device_id={actual_device_id!r}, "
                         f"expected {expected_device_id!r} ({src_key})"
                     )
+
+                if has_event:
+                    loc_ok = isinstance(loc, dict) and bool(loc.get("id")) and bool(loc.get("received_at"))
+                    if not loc_ok:
+                        errors.append(f"pnetlab event raw_id={rec.get('raw_id')} has invalid event_locator ({loc!r})")
+                    if actual_device_id != expected_device_id:
+                        if actual_device_id is None:
+                            errors.append(
+                                f"pnetlab event raw_id={rec.get('raw_id')} is missing device_id "
+                                f"(expected {expected_device_id!r} for {src_key})"
+                            )
+                    if rec.get("correlation_scope") != expected_scope:
+                        errors.append(
+                            f"pnetlab event raw_id={rec.get('raw_id')} has correlation_scope="
+                            f"{rec.get('correlation_scope')!r} (expected {expected_scope!r})"
+                        )
+                    if rec.get("creator_raw_id_matches") is not True:
+                        errors.append(f"pnetlab event raw_id={rec.get('raw_id')} failed creator_raw_id check")
+                    if rec.get("raw_api_drilldown_ok") is not True:
+                        errors.append(
+                            f"pnetlab event raw_id={rec.get('raw_id')} failed raw drill-down API check by locator"
+                        )
+
+                    if (
+                        src_key == "cisco_primary"
+                        and cisco_device is not None
+                        and actual_device_id == expected_device_id
+                        and rec.get("vendor") == "cisco"
+                        and rec.get("event_type") == "interface_state_change"
+                        and rec.get("interface_name") == expected_cisco_interface
+                        and rec.get("correlation_scope") == expected_scope
+                        and _is_valid_iso_timestamp(rec.get("event_time"))
+                        and loc_ok
+                        and rec.get("creator_raw_id_matches") is True
+                        and rec.get("raw_api_drilldown_ok") is True
+                        and rec.get("interface_state") in ("UP", "DOWN")
+                    ):
+                        verified_cisco_link_states.add(rec["interface_state"])
 
             for key, dev in devices.items():
                 if source_counts.get(key, 0) == 0:
@@ -800,6 +1017,44 @@ def verify_reconciliation(
                         f"(hostname={dev.get('hostname')}, expected_ips={dev.get('allowed_ips')}, "
                         f"expected_device_id={dev.get('device_id')})"
                     )
+
+            if cisco_device is None:
+                errors.append("pnetlab mode requires 'cisco_primary' device definition")
+            else:
+                for required_state in ("DOWN", "UP"):
+                    if required_state not in verified_cisco_link_states:
+                        errors.append(
+                            f"pnetlab mode missing verified Cisco {required_state} event "
+                            f"(expected device_id={cisco_device.get('device_id')}, "
+                            f"interface={expected_cisco_interface}, scope={expected_scope}, "
+                            f"valid event_time and raw drill-down locator)"
+                        )
+
+        if fixture_manifest_path:
+            manifest_file = Path(fixture_manifest_path)
+            if not manifest_file.exists():
+                errors.append(f"pnetlab mode referenced fixture manifest not found: {fixture_manifest_path}")
+            else:
+                try:
+                    loaded_manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    errors.append(f"pnetlab mode failed to read/parse fixture manifest {fixture_manifest_path}: {exc}")
+                else:
+                    if not isinstance(loaded_manifest, dict):
+                        errors.append(
+                            f"pnetlab mode referenced fixture manifest {fixture_manifest_path} is not a JSON object"
+                        )
+                    else:
+                        if loaded_manifest.get("mode") not in (None, "fixture"):
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest has mode={loaded_manifest.get('mode')!r} "
+                                "(expected 'fixture')"
+                            )
+                        if loaded_manifest.get("verification_passed") is not True:
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest has "
+                                f"verification_passed={loaded_manifest.get('verification_passed')!r} (expected True)"
+                            )
     return errors
 
 
@@ -812,6 +1067,7 @@ def main() -> int:
     parser.add_argument("--udp-port", type=int, default=5514)
     parser.add_argument("--cisco-host", default="xrv")
     parser.add_argument("--cisco-ip", default="127.0.0.1")
+    parser.add_argument("--cisco-interface", default=SHARED_INTERFACE)
     parser.add_argument("--juniper-host", default="JVRR")
     parser.add_argument("--juniper-ip", default="127.0.0.2")
     parser.add_argument("--unverified-ip", default="127.0.0.4")
@@ -936,6 +1192,18 @@ def main() -> int:
             f2.result()
 
         min_finalized = 10
+        expected_fields = (
+            "expected_vendor",
+            "expected_event_type",
+            "expected_interface_name",
+            "expected_interface_state",
+            "expected_interface_layer",
+            "expected_event_time_present",
+            "expected_event_time",
+            "expected_time_status",
+            "expected_diagnostics",
+            "expected_parse_error",
+        )
         sent_cases = [
             {
                 "case_id": c["case_id"],
@@ -947,6 +1215,7 @@ def main() -> int:
                 "expected_status": c["expected_status"],
                 "expected_device_id": devices[c["source_key"]]["device_id"] if c["source_key"] in devices else None,
                 "expected_scope": "live" if c["expected_status"] != "rejected_unregistered_ip" else None,
+                **{k: c[k] for k in expected_fields if k in c},
                 "payload_sha256": hashlib.sha256(c["payload"].encode("utf-8")).hexdigest(),
             }
             for c in cases
@@ -978,8 +1247,10 @@ def main() -> int:
         health,
         reconciled,
         sent_cases=sent_cases if args.mode == "fixture" else None,
-        health_before=health_before,
+        health_before=health_before if health_before_status == 200 else None,
         devices=devices,
+        expected_cisco_interface=args.cisco_interface,
+        fixture_manifest_path=args.fixture_manifest if args.mode == "pnetlab" else None,
     )
     case_reconciliation = (
         _reconcile_fixture_cases(sent_cases, reconciled["records"])[0] if args.mode == "fixture" else []

@@ -438,6 +438,14 @@ def _make_fixture_sent_and_records():
             "expected_status": "success",
             "expected_device_id": cisco_id,
             "expected_scope": "live",
+            "expected_vendor": "cisco",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": SHARED_INTERFACE,
+            "expected_interface_state": "DOWN",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:01.100000+00:00",
+            "expected_diagnostics": [],
             "payload_sha256": "sha-c1",
         },
         {
@@ -447,6 +455,14 @@ def _make_fixture_sent_and_records():
             "expected_status": "success",
             "expected_device_id": juniper_id,
             "expected_scope": "live",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": "em1",
+            "expected_interface_state": "UP",
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:00:06.250000+00:00",
+            "expected_diagnostics": [],
             "payload_sha256": "sha-j1",
         },
         {
@@ -456,6 +472,14 @@ def _make_fixture_sent_and_records():
             "expected_status": "partial",
             "expected_device_id": juniper_id,
             "expected_scope": "live",
+            "expected_vendor": "juniper",
+            "expected_event_type": "interface_state_change",
+            "expected_interface_name": None,
+            "expected_interface_state": None,
+            "expected_interface_layer": "physical",
+            "expected_event_time_present": True,
+            "expected_event_time": "2026-12-23T07:01:00+00:00",
+            "expected_diagnostics": ["MISSING_GROUP_FIELD", "missing_interface_or_state"],
             "payload_sha256": "sha-jp1",
         },
         {
@@ -465,6 +489,7 @@ def _make_fixture_sent_and_records():
             "expected_status": "failed",
             "expected_device_id": cisco_id,
             "expected_scope": "live",
+            "expected_parse_error": "invalid_pri",
             "payload_sha256": "sha-cf1",
         },
         {
@@ -484,10 +509,19 @@ def _make_fixture_sent_and_records():
             "raw_sha256": "sha-c1",
             "raw_source_ip": CISCO_IP,
             "parse_status": "success",
+            "parse_error": None,
             "normalization_status": "success",
             "event_locator": {"id": "r-c1", "received_at": "2026-12-23T10:00:00+00:00"},
             "creator_raw_id_matches": True,
+            "event_time": "2026-12-23T07:00:01.100000+00:00",
+            "time_status": "inferred",
             "device_id": cisco_id,
+            "vendor": "cisco",
+            "event_type": "interface_state_change",
+            "interface_name": SHARED_INTERFACE,
+            "interface_state": "DOWN",
+            "interface_layer": "physical",
+            "diagnostics": [],
             "correlation_scope": "live",
             "raw_api_drilldown_ok": True,
         },
@@ -497,10 +531,19 @@ def _make_fixture_sent_and_records():
             "raw_sha256": "sha-j1",
             "raw_source_ip": JUNIPER_IP,
             "parse_status": "success",
+            "parse_error": None,
             "normalization_status": "success",
             "event_locator": {"id": "r-j1", "received_at": "2026-12-23T10:00:01+00:00"},
             "creator_raw_id_matches": True,
+            "event_time": "2026-12-23T07:00:06.250000+00:00",
+            "time_status": "parsed",
             "device_id": juniper_id,
+            "vendor": "juniper",
+            "event_type": "interface_state_change",
+            "interface_name": "em1",
+            "interface_state": "UP",
+            "interface_layer": "physical",
+            "diagnostics": [],
             "correlation_scope": "live",
             "raw_api_drilldown_ok": True,
         },
@@ -509,11 +552,20 @@ def _make_fixture_sent_and_records():
             "raw_id": "r-jp1",
             "raw_sha256": "sha-jp1",
             "raw_source_ip": JUNIPER_IP,
-            "parse_status": "success",
+            "parse_status": "partial",
+            "parse_error": "missing_interface_or_state",
             "normalization_status": "partial",
             "event_locator": {"id": "r-jp1", "received_at": "2026-12-23T10:00:02+00:00"},
             "creator_raw_id_matches": True,
+            "event_time": "2026-12-23T07:01:00+00:00",
+            "time_status": "parsed",
             "device_id": juniper_id,
+            "vendor": "juniper",
+            "event_type": "interface_state_change",
+            "interface_name": None,
+            "interface_state": None,
+            "interface_layer": "physical",
+            "diagnostics": ["MISSING_GROUP_FIELD", "missing_interface_or_state"],
             "correlation_scope": "live",
             "raw_api_drilldown_ok": True,
         },
@@ -523,10 +575,19 @@ def _make_fixture_sent_and_records():
             "raw_sha256": "sha-cf1",
             "raw_source_ip": CISCO_IP,
             "parse_status": "failed",
+            "parse_error": "invalid_pri",
             "normalization_status": None,
             "event_locator": None,
             "creator_raw_id_matches": None,
+            "event_time": None,
+            "time_status": None,
             "device_id": None,
+            "vendor": None,
+            "event_type": None,
+            "interface_name": None,
+            "interface_state": None,
+            "interface_layer": None,
+            "diagnostics": None,
             "correlation_scope": "live",
             "raw_api_drilldown_ok": None,
         },
@@ -727,16 +788,46 @@ def test_runner_fixture_fails_on_wrong_device_id_or_scope():
     assert any("J-OK-1" in e and "expected correlation_scope" in e for e in errs)
 
 
-def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
-    """Lead review #2: pnetlab mode must FAIL when a required source is missing or device_id is mis-mapped."""
-    from tools.n42_110_multi_vendor_runner import build_pnetlab_summary, verify_reconciliation
+def test_runner_fixture_fails_on_corrupted_normalized_fields_and_missing_diagnostics():
+    """Lead review #2 (round 2): wrong interface/vendor, missing state/event_time, or missing diagnostics MUST FAIL."""
+    from tools.n42_110_multi_vendor_runner import verify_reconciliation
 
-    devices = {
+    sent_cases, reconciled = _make_fixture_sent_and_records()
+    bad_records = [dict(r) for r in reconciled["records"]]
+    # Mutate success case C-OK-1 exactly as TL tested: wrong interface, dropped state & event_time, wrong vendor
+    bad_records[0]["interface_name"] = "GigabitEthernet0/0/0/99"
+    bad_records[0]["interface_state"] = None
+    bad_records[0]["event_time"] = None
+    bad_records[0]["vendor"] = "juniper"
+    # Mutate partial case J-PARTIAL-1: drop required diagnostic code
+    bad_records[2]["diagnostics"] = ["MISSING_GROUP_FIELD"]
+    # Mutate failed case C-FAIL-1: wrong parse_error
+    bad_records[3]["parse_error"] = "unexpected_error"
+
+    bad = {"counts": dict(reconciled["counts"]), "records": bad_records}
+    errs = verify_reconciliation(
+        "fixture",
+        200,
+        {"udp_auth": {"rejected_unregistered_ip": 1}},
+        bad,
+        sent_cases=sent_cases,
+        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+    )
+    assert any("C-OK-1" in e and "expected interface_name" in e for e in errs)
+    assert any("C-OK-1" in e and "expected interface_state" in e for e in errs)
+    assert any("C-OK-1" in e and "missing or invalid event_time" in e for e in errs)
+    assert any("C-OK-1" in e and "expected vendor" in e for e in errs)
+    assert any("J-PARTIAL-1" in e and "missing expected diagnostics" in e for e in errs)
+    assert any("C-FAIL-1" in e and "expected parse_error" in e for e in errs)
+
+
+def _make_pnetlab_devices():
+    return {
         "cisco_primary": {
             "device_id": "dev-cisco",
             "hostname": "n42-11-xrv",
             "vendor": "cisco",
-            "allowed_ips": ["127.0.0.1", "192.168.79.171"],
+            "allowed_ips": ["127.0.0.1", "192.168.79.180"],
         },
         "juniper_primary": {
             "device_id": "dev-juniper",
@@ -745,36 +836,67 @@ def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
             "allowed_ips": ["127.0.0.2", "192.168.79.172"],
         },
     }
+
+
+def _make_pnetlab_cisco_event(raw_id: str, state: str) -> dict:
+    return {
+        "source_type": "real_pnetlab",
+        "raw_id": raw_id,
+        "raw_source_ip": "127.0.0.1",
+        "parse_status": "success",
+        "normalization_status": "success",
+        "event_locator": {"id": raw_id, "received_at": "2026-12-24T08:53:33+00:00"},
+        "creator_raw_id_matches": True,
+        "event_time": "2026-12-24T08:47:51+00:00",
+        "device_id": "dev-cisco",
+        "hostname": "n42-11-xrv",
+        "vendor": "cisco",
+        "event_type": "interface_state_change",
+        "correlation_scope": "live",
+        "interface_name": SHARED_INTERFACE,
+        "interface_state": state,
+        "interface_layer": "physical",
+        "raw_api_drilldown_ok": True,
+    }
+
+
+def _make_pnetlab_juniper_raw(raw_id: str = "r-jvrr-1") -> dict:
+    return {
+        "source_type": "real_pnetlab",
+        "raw_id": raw_id,
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "failed",
+        "normalization_status": None,
+        "event_locator": None,
+        "creator_raw_id_matches": None,
+        "event_time": None,
+        "device_id": None,
+        "event_type": None,
+        "correlation_scope": "live",
+        "raw_api_drilldown_ok": None,
+    }
+
+
+def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
+    """Lead review #2: pnetlab mode must FAIL when a required source is missing or device_id is mis-mapped."""
+    from tools.n42_110_multi_vendor_runner import build_pnetlab_summary, verify_reconciliation
+
+    devices = _make_pnetlab_devices()
+    cisco_down = _make_pnetlab_cisco_event("r-xrv-down", "DOWN")
+    cisco_up = _make_pnetlab_cisco_event("r-xrv-up", "UP")
+    juniper_raw = _make_pnetlab_juniper_raw("r-jvrr-1")
+
     cisco_only = {
         "counts": {
-            "raw_total": 1,
+            "raw_total": 2,
             "pending": 0,
-            "success": 1,
+            "success": 2,
             "partial": 0,
             "failed": 0,
-            "events_total": 1,
-            "raw_api_verified": 1,
+            "events_total": 2,
+            "raw_api_verified": 2,
         },
-        "records": [
-            {
-                "source_type": "real_pnetlab",
-                "raw_id": "r-xrv-1",
-                "raw_source_ip": "127.0.0.1",
-                "parse_status": "success",
-                "normalization_status": "success",
-                "event_locator": {"id": "r-xrv-1", "received_at": "2026-12-23T11:06:57+00:00"},
-                "creator_raw_id_matches": True,
-                "device_id": "dev-cisco",
-                "hostname": "n42-11-xrv",
-                "vendor": "cisco",
-                "event_type": "interface_state_change",
-                "correlation_scope": "live",
-                "interface_name": "GigabitEthernet0/0/0/0",
-                "interface_state": "DOWN",
-                "interface_layer": "physical",
-                "raw_api_drilldown_ok": True,
-            }
-        ],
+        "records": [cisco_down, cisco_up],
     }
     # 1. Cisco only -> missing Juniper -> MUST FAIL
     errs_missing = verify_reconciliation("pnetlab", 200, {"state": "running"}, cisco_only, devices=devices)
@@ -782,6 +904,62 @@ def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
 
     # 2. Both sources present, but Cisco IP mapped to Juniper device_id -> MUST FAIL
     mismapped = {
+        "counts": {
+            "raw_total": 3,
+            "pending": 0,
+            "success": 2,
+            "partial": 0,
+            "failed": 1,
+            "events_total": 2,
+            "raw_api_verified": 2,
+        },
+        "records": [{**cisco_down, "device_id": "dev-juniper"}, cisco_up, juniper_raw],
+    }
+    errs_map = verify_reconciliation("pnetlab", 200, {"state": "running"}, mismapped, devices=devices)
+    assert any("device mapping mismatch" in e and "dev-juniper" in e for e in errs_map)
+
+    # 3. Both sources present (Cisco UP + DOWN + Juniper real raw) -> PASS
+    valid_both = {
+        "counts": dict(mismapped["counts"]),
+        "records": [cisco_down, cisco_up, juniper_raw],
+    }
+    assert verify_reconciliation("pnetlab", 200, {"state": "running"}, valid_both, devices=devices) == []
+    summary = build_pnetlab_summary(devices, valid_both["records"])
+    assert summary["cisco_real_link_up_down"]["count"] == 2
+    assert summary["cisco_real_link_up_down"]["source_type"] == "real_pnetlab"
+    assert summary["juniper_real_raw"]["raw_total"] == 1
+    assert summary["juniper_real_raw"]["interface_state_change_events"] == 0
+    assert summary["juniper_fixture_link_up_down"]["source_type"] == "fixture"
+
+
+def test_runner_pnetlab_fails_when_only_failed_raws_or_missing_cisco_up_down_or_bad_locator():
+    """Lead review #2 (round 2): pnetlab with only failed raws (0 events) or missing UP/DOWN/port/scope MUST FAIL."""
+    from tools.n42_110_multi_vendor_runner import verify_reconciliation
+
+    devices = _make_pnetlab_devices()
+
+    # 1. Both sources have 1 failed raw each, 0 events, no device_id -> MUST FAIL
+    failed_only = {
+        "counts": {
+            "raw_total": 2,
+            "pending": 0,
+            "success": 0,
+            "partial": 0,
+            "failed": 2,
+            "events_total": 0,
+            "raw_api_verified": 0,
+        },
+        "records": [
+            {**_make_pnetlab_juniper_raw("r-xrv-failed"), "raw_source_ip": "127.0.0.1"},
+            _make_pnetlab_juniper_raw("r-jvrr-failed"),
+        ],
+    }
+    errs_failed_only = verify_reconciliation("pnetlab", 200, {"state": "running"}, failed_only, devices=devices)
+    assert any("missing verified Cisco DOWN event" in e for e in errs_failed_only)
+    assert any("missing verified Cisco UP event" in e for e in errs_failed_only)
+
+    # 2. Cisco has only DOWN (missing UP) -> MUST FAIL
+    down_only = {
         "counts": {
             "raw_total": 2,
             "pending": 0,
@@ -791,35 +969,98 @@ def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
             "events_total": 1,
             "raw_api_verified": 1,
         },
+        "records": [_make_pnetlab_cisco_event("r-xrv-down", "DOWN"), _make_pnetlab_juniper_raw("r-jvrr-1")],
+    }
+    errs_down_only = verify_reconciliation("pnetlab", 200, {"state": "running"}, down_only, devices=devices)
+    assert any("missing verified Cisco UP event" in e for e in errs_down_only)
+
+    # 3. Cisco UP/DOWN exist, but wrong interface name, wrong scope, or failed drill-down -> MUST FAIL
+    bad_events = {
+        "counts": {
+            "raw_total": 3,
+            "pending": 0,
+            "success": 2,
+            "partial": 0,
+            "failed": 1,
+            "events_total": 2,
+            "raw_api_verified": 1,
+        },
         "records": [
-            {**cisco_only["records"][0], "device_id": "dev-juniper"},
+            {**_make_pnetlab_cisco_event("r-xrv-down", "DOWN"), "interface_name": "GigabitEthernet0/0/0/9"},
             {
-                "source_type": "real_pnetlab",
-                "raw_id": "r-jvrr-1",
-                "raw_source_ip": "127.0.0.2",
-                "parse_status": "failed",
-                "normalization_status": None,
-                "event_locator": None,
-                "creator_raw_id_matches": None,
-                "device_id": None,
-                "event_type": None,
-                "correlation_scope": "live",
-                "raw_api_drilldown_ok": None,
+                **_make_pnetlab_cisco_event("r-xrv-up", "UP"),
+                "correlation_scope": "replay",
+                "raw_api_drilldown_ok": False,
             },
+            _make_pnetlab_juniper_raw("r-jvrr-1"),
         ],
     }
-    errs_map = verify_reconciliation("pnetlab", 200, {"state": "running"}, mismapped, devices=devices)
-    assert any("device mapping mismatch" in e and "dev-juniper" in e for e in errs_map)
+    errs_bad = verify_reconciliation("pnetlab", 200, {"state": "running"}, bad_events, devices=devices)
+    assert any("missing verified Cisco DOWN event" in e for e in errs_bad)
+    assert any("missing verified Cisco UP event" in e for e in errs_bad)
+    assert any("correlation_scope" in e for e in errs_bad)
+    assert any("raw drill-down API" in e for e in errs_bad)
 
-    # 3. Both sources present and correctly mapped -> PASS + summary splits Cisco real / Juniper real / Juniper fixture
-    valid_both = {
-        "counts": dict(mismapped["counts"]),
-        "records": [cisco_only["records"][0], mismapped["records"][1]],
+
+def test_runner_pnetlab_fails_closed_on_invalid_or_failed_fixture_manifest(tmp_path):
+    """pnetlab mode must fail-closed when --fixture-manifest is missing or has verification_passed!=True."""
+    import json
+
+    from tools.n42_110_multi_vendor_runner import verify_reconciliation
+
+    devices = _make_pnetlab_devices()
+    valid_pnetlab = {
+        "counts": {
+            "raw_total": 3,
+            "pending": 0,
+            "success": 2,
+            "partial": 0,
+            "failed": 1,
+            "events_total": 2,
+            "raw_api_verified": 2,
+        },
+        "records": [
+            _make_pnetlab_cisco_event("r-xrv-down", "DOWN"),
+            _make_pnetlab_cisco_event("r-xrv-up", "UP"),
+            _make_pnetlab_juniper_raw("r-jvrr-1"),
+        ],
     }
-    assert verify_reconciliation("pnetlab", 200, {"state": "running"}, valid_both, devices=devices) == []
-    summary = build_pnetlab_summary(devices, valid_both["records"])
-    assert summary["cisco_real_link_up_down"]["count"] == 1
-    assert summary["cisco_real_link_up_down"]["source_type"] == "real_pnetlab"
-    assert summary["juniper_real_raw"]["raw_total"] == 1
-    assert summary["juniper_real_raw"]["interface_state_change_events"] == 0
-    assert summary["juniper_fixture_link_up_down"]["source_type"] == "fixture"
+
+    # 1. verification_passed=False -> MUST FAIL
+    failed_manifest = tmp_path / "failed_manifest.json"
+    failed_manifest.write_text(json.dumps({"mode": "fixture", "verification_passed": False}), encoding="utf-8")
+    errs_false = verify_reconciliation(
+        "pnetlab",
+        200,
+        {"state": "running"},
+        valid_pnetlab,
+        devices=devices,
+        fixture_manifest_path=str(failed_manifest),
+    )
+    assert any("verification_passed=False" in e for e in errs_false)
+
+    # 2. Missing file -> MUST FAIL
+    errs_missing = verify_reconciliation(
+        "pnetlab",
+        200,
+        {"state": "running"},
+        valid_pnetlab,
+        devices=devices,
+        fixture_manifest_path=str(tmp_path / "does_not_exist.json"),
+    )
+    assert any("fixture manifest not found" in e for e in errs_missing)
+
+    # 3. verification_passed=True -> PASS
+    ok_manifest = tmp_path / "ok_manifest.json"
+    ok_manifest.write_text(json.dumps({"mode": "fixture", "verification_passed": True}), encoding="utf-8")
+    assert (
+        verify_reconciliation(
+            "pnetlab",
+            200,
+            {"state": "running"},
+            valid_pnetlab,
+            devices=devices,
+            fixture_manifest_path=str(ok_manifest),
+        )
+        == []
+    )
