@@ -1,11 +1,10 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Layers,
   Gauge,
   CheckCircle2,
   RefreshCw,
-  Radio,
   ChevronRight,
   AlertTriangle,
   FolderOpen,
@@ -14,16 +13,22 @@ import {
   RotateCcw,
   SearchX,
   Server,
+  Pause,
+  Play,
 } from 'lucide-react';
 import type { AlertEvent } from '../types';
+import type { StatisticsQuery } from '../types/statistics';
 import { SEVERITY_COLOR_GROUP } from '../types';
 import { useAlertEvents } from '../hooks';
-import type { DataSourceMode } from '../hooks';
+import { useAlertStatistics } from '../hooks/useAlertStatistics';
 import { SeverityBadge, AlertDetailDrawer } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
+import { PipelineOverviewPanel } from '../components/PipelineOverviewPanel';
+import { correlationAlertService, pipelineService } from '../services';
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
+const ALL_TIME_STATS_DAYS = 998; // Giới hạn MAX_STATISTICS_BUCKETS = 1000 với bucket '1d'
 
 export const DashboardOverviewPage: React.FC = () => {
   const [
@@ -32,7 +37,6 @@ export const DashboardOverviewPage: React.FC = () => {
       loading,
       error,
       sourceMode,
-      activeSource,
       filterCriteria,
       appliedCriteria,
       pageNumber,
@@ -40,6 +44,8 @@ export const DashboardOverviewPage: React.FC = () => {
       hasNextPage,
       hasPrevPage,
       totalMatched,
+      ssePaused,
+      sseStatus,
     },
     {
       setFilterCriteria,
@@ -48,12 +54,101 @@ export const DashboardOverviewPage: React.FC = () => {
       setPageSize,
       goToNextPage,
       goToPrevPage,
-      setSourceMode,
       retry,
+      toggleSsePaused,
     },
   ] = useAlertEvents();
 
   const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
+  const [openAlerts, setOpenAlerts] = useState<number | null>(null);
+  const [messageRate, setMessageRate] = useState<number | null>(null);
+  const throughputSampleRef = useRef<{ value: number; at: number } | null>(null);
+
+  const buildAllTimeStatsQuery = useCallback((): StatisticsQuery => {
+    const now = Date.now();
+    return {
+      from: new Date(now - ALL_TIME_STATS_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+      to: new Date(now + 60_000).toISOString(),
+      bucket: '1d',
+    };
+  }, []);
+
+  const { data: allTimeStats, refetch: refetchAllTimeStats } = useAlertStatistics({
+    filterKey: 'all-time-total',
+    buildQuery: buildAllTimeStatsQuery,
+    sourceMode,
+    refreshIntervalMs: 5_000,
+  });
+
+  useEffect(() => {
+    let stopped = false;
+    let pollingTimer: number | null = null;
+    let loadRunning = false;
+    const controller = new AbortController();
+
+    const loadKpis = async () => {
+      if (stopped || loadRunning) return;
+      loadRunning = true;
+      try {
+        const alertPages: Array<{ items?: unknown[]; has_more?: boolean; next_cursor?: string | null }> =
+          [];
+        let cursor: string | null = null;
+        const seenCursors = new Set<string>();
+        do {
+          const page = await correlationAlertService.listAlerts(
+            { signal_status: 'active', limit: 100, cursor },
+            controller.signal
+          );
+          alertPages.push(page);
+          cursor = page.has_more ? page.next_cursor : null;
+          if (cursor) {
+            if (seenCursors.has(cursor)) throw new Error('Cursor phân trang cảnh báo không hợp lệ.');
+            seenCursors.add(cursor);
+          }
+        } while (cursor);
+        if (!stopped) setOpenAlerts(alertPages.reduce((sum, page) => sum + (page.items?.length ?? 0), 0));
+      } catch {
+        if (!stopped) setOpenAlerts(null);
+      }
+
+      try {
+        const health = await pipelineService.getHealth(controller.signal);
+        const udpAccepted = health.udp_receiver?.accepted_packets;
+        const rawCommitted = health.raw_committed ?? health.raw_writer?.committed_raws;
+        const counter =
+          typeof udpAccepted === 'number'
+            ? udpAccepted
+            : typeof rawCommitted === 'number'
+              ? rawCommitted
+              : null;
+        if (!stopped && counter !== null) {
+          const now = performance.now();
+          const previous = throughputSampleRef.current;
+          if (previous) {
+            const elapsedSeconds = (now - previous.at) / 1000;
+            if (elapsedSeconds > 0) {
+              setMessageRate(Math.max(0, (counter - previous.value) / elapsedSeconds));
+            }
+          }
+          throughputSampleRef.current = { value: counter, at: now };
+        }
+      } catch {
+        if (!stopped) setMessageRate(null);
+      } finally {
+        loadRunning = false;
+        if (!stopped) {
+          pollingTimer = window.setTimeout(() => void loadKpis(), 5_000);
+        }
+      }
+    };
+
+    void loadKpis();
+    return () => {
+      stopped = true;
+      controller.abort();
+      if (pollingTimer !== null) window.clearTimeout(pollingTimer);
+    };
+  }, []);
 
   const hasActiveFilters = useMemo(() => {
     return Boolean(
@@ -65,11 +160,6 @@ export const DashboardOverviewPage: React.FC = () => {
     );
   }, [appliedCriteria]);
 
-  const handleModeChange = (mode: DataSourceMode) => {
-    setSelectedEventForDrawer(null);
-    setSourceMode(mode);
-  };
-
   // Xử lý phím tắt mở chi tiết dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
   const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -78,8 +168,9 @@ export const DashboardOverviewPage: React.FC = () => {
     }
   };
 
-  // Chỉ tính các KPI có nguồn dữ liệu thực tế; các chỉ số chưa có API giữ null ("—")
-  const totalEventsDisplay = totalMatched !== null ? totalMatched : events.length;
+  // Tổng số sự kiện đã nhận từ trước đến nay (không phụ thuộc pageSize của trang 1)
+  const totalReceivedEvents = allTimeStats?.summary.total ?? null;
+  const totalEventsDisplay = totalReceivedEvents !== null ? totalReceivedEvents : '—';
   const systemStatus = error ? 'DEGRADED' : 'HEALTHY';
 
   // Thống kê phân bố mức độ RFC 5424 trên trang dữ liệu hiện hành
@@ -99,19 +190,45 @@ export const DashboardOverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <PipelineOverviewPanel sourceMode={sourceMode} totalEventsDisplay={error ? '—' : totalEventsDisplay} />
       <AlertStatisticsChart sourceMode={sourceMode} />
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-white flex items-center space-x-2">
             <span>Dòng thời gian cảnh báo mạng viễn thông</span>
-            {activeSource === 'api' && !error ? (
-              <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                <Server className="w-3 h-3 mr-1" /> API Lab
+            {error ? (
+              <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
+                <Server className="w-3 h-3 mr-1" /> API Lab (Lỗi kết nối)
               </span>
             ) : (
-              <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-slate-700/50 text-slate-400 border border-slate-600/40">
-                <Radio className="w-3 h-3 mr-1" /> Dữ liệu mẫu
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  <Server className="w-3 h-3 mr-1" /> API Lab
+                </span>
+                {sseStatus !== 'idle' && (
+                  <span
+                    className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
+                      sseStatus === 'connected'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : sseStatus === 'connecting' || sseStatus === 'reconnecting'
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                          : sseStatus === 'paused'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    }`}
+                  >
+                    {sseStatus === 'connected'
+                      ? 'SSE: Đã kết nối'
+                      : sseStatus === 'connecting'
+                        ? 'SSE: Đang kết nối...'
+                        : sseStatus === 'reconnecting'
+                          ? 'SSE: Đang kết nối lại...'
+                          : sseStatus === 'paused'
+                            ? 'SSE: Tạm dừng'
+                            : 'SSE: Mất kết nối'}
+                  </span>
+                )}
               </span>
             )}
           </h2>
@@ -120,60 +237,44 @@ export const DashboardOverviewPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Thanh công cụ chuyển đổi nguồn & kiểm thử trạng thái */}
+        {/* Thanh điều khiển SSE realtime */}
         <div
           role="toolbar"
-          aria-label="Bộ chuyển đổi nguồn dữ liệu và kiểm thử"
+          aria-label="Điều khiển luồng dữ liệu trực tiếp"
           className="flex flex-wrap items-center gap-1.5 bg-[#141619] p-1.5 rounded-lg border border-white/10 text-xs"
         >
-          <span className="text-slate-400 px-2 font-medium">Nguồn:</span>
-          <button
-            type="button"
-            onClick={() => handleModeChange('api')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'api'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
+          <span className="inline-flex items-center px-2 py-1 rounded font-medium bg-emerald-600 text-white shadow">
             API Lab
-          </button>
+          </span>
           <button
             type="button"
-            onClick={() => handleModeChange('mock')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'mock'
-                ? 'bg-cyan-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
+            onClick={toggleSsePaused}
+            aria-pressed={ssePaused}
+            className={`flex items-center space-x-1 px-2.5 py-1 rounded border ml-1 transition ${
+              ssePaused
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 hover:bg-amber-500/30'
+                : 'bg-zinc-900 hover:bg-slate-700 text-slate-200 border-white/15'
             }`}
+            title="Tạm dừng hoặc tiếp tục luồng SSE realtime"
           >
-            Dữ liệu mẫu
-          </button>
+            {ssePaused ? (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                <span>Tiếp tục SSE</span>
+              </>
+            ) : (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                  <span>Tạm dừng SSE</span>
+                </>
+              )}
+            </button>
           <button
             type="button"
-            onClick={() => handleModeChange('empty')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'empty'
-                ? 'bg-cyan-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Dữ liệu rỗng
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeChange('error')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              sourceMode === 'error'
-                ? 'bg-red-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Giả lập lỗi
-          </button>
-          <button
-            type="button"
-            onClick={retry}
+            onClick={() => {
+              retry();
+              refetchAllTimeStats();
+            }}
             disabled={loading}
             className="flex items-center space-x-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 ml-1 transition"
             title="Tải lại / Thử lại (Giữ bộ lọc và thay toàn bộ snapshot mới)"
@@ -192,9 +293,11 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Tổng sự kiện</span>
             <Activity className="w-5 h-5" />
           </div>
-          <div className="text-2xl font-bold font-mono text-white">{totalEventsDisplay}</div>
+          <div className="text-2xl font-bold font-mono text-white">
+            {error ? '—' : totalEventsDisplay}
+          </div>
           <div className="text-xs text-slate-400 mt-1">
-            {totalMatched !== null ? 'Tổng bản ghi khớp bộ lọc' : 'Số bản tin trên trang hiện tại'}
+            {error ? 'Lỗi kết nối API' : 'Tổng số sự kiện đã nhận'}
           </div>
         </div>
 
@@ -204,8 +307,12 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Sự cố đang mở</span>
             <Layers className="w-5 h-5" />
           </div>
-          <div className="text-2xl font-bold font-mono text-white">—</div>
-          <div className="text-xs text-slate-400 mt-1">Chờ kết nối API tương quan</div>
+          <div className="text-2xl font-bold font-mono text-white">
+            {openAlerts === null ? '—' : openAlerts}
+          </div>
+          <div className="text-xs text-slate-400 mt-1">
+            {openAlerts === null ? 'Chờ dữ liệu API tương quan' : 'Cảnh báo có signal active'}
+          </div>
         </div>
 
         {/* KPI 3: Tốc độ bản tin */}
@@ -214,8 +321,12 @@ export const DashboardOverviewPage: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Tốc độ bản tin</span>
             <Gauge className="w-5 h-5" />
           </div>
-          <div className="text-2xl font-bold font-mono text-white">—</div>
-          <div className="text-xs text-slate-400 mt-1">Chờ luồng dữ liệu thời gian thực</div>
+          <div className="text-2xl font-bold font-mono text-white">
+            {messageRate === null ? '—' : `${messageRate.toFixed(1)} msg/s`}
+          </div>
+          <div className="text-xs text-slate-400 mt-1">
+            {messageRate === null ? 'Chờ số liệu pipeline' : 'Độ tăng counter pipeline/giây'}
+          </div>
         </div>
 
         {/* KPI 4: Trạng thái hệ thống */}
@@ -240,7 +351,7 @@ export const DashboardOverviewPage: React.FC = () => {
             {systemStatus}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            {activeSource === 'api' ? 'Đang kết nối Query API' : 'Chế độ kiểm thử dữ liệu mẫu'}
+            Đang kết nối Query API
           </div>
         </div>
       </div>
@@ -333,16 +444,6 @@ export const DashboardOverviewPage: React.FC = () => {
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Thử lại kết nối (Retry)</span>
                 </button>
-                {sourceMode === 'api' && (
-                  <button
-                    type="button"
-                    onClick={() => handleModeChange('mock')}
-                    className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-slate-700 text-slate-200 border border-white/15 text-xs font-medium transition"
-                  >
-                    <Radio className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Chuyển sang Dữ liệu mẫu</span>
-                  </button>
-                )}
               </div>
             </div>
           ) : events.length === 0 && hasActiveFilters ? (
@@ -413,10 +514,11 @@ export const DashboardOverviewPage: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => handleModeChange('mock')}
+                onClick={retry}
                 className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition"
               >
-                <span>Nạp Dữ liệu mẫu</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Tải lại dữ liệu</span>
               </button>
             </div>
           ) : (

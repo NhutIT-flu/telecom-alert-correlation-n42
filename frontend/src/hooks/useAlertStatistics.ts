@@ -48,6 +48,7 @@ export function useAlertStatistics({
   const [lastUpdatedKey, setLastUpdatedKey] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef<Promise<void> | null>(null);
   const requestIdRef = useRef<number>(0);
   const buildQueryRef = useRef(buildQuery);
   const requestKey = `${sourceMode ?? 'default'}:${filterKey}`;
@@ -57,8 +58,14 @@ export function useAlertStatistics({
   }, [buildQuery]);
 
   const load = useCallback(
-    async (clearPreviousData: boolean) => {
-      abortRef.current?.abort();
+    (clearPreviousData: boolean, abortPrevious: boolean): Promise<void> => {
+      if (!abortPrevious && inFlightRef.current) {
+        return inFlightRef.current;
+      }
+
+      if (abortPrevious) {
+        abortRef.current?.abort();
+      }
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -69,57 +76,74 @@ export function useAlertStatistics({
       setIsLoading(true);
       setError(null);
 
-      try {
-        const currentQuery = buildQueryRef.current();
-        const result = await fetchAlertStatistics(
-          currentQuery,
-          controller.signal,
-          sourceMode,
-        );
-        if (currentRequestId !== requestIdRef.current) return;
-        setData(result);
-        setResultKey(requestKey);
-        const updatedAt = new Date().toISOString();
-        setLastUpdated(updatedAt);
-        setLastUpdatedKey(requestKey);
-      } catch (err) {
-        if (isAbortError(err)) return;
-        if (currentRequestId !== requestIdRef.current) return;
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Không thể tải dữ liệu thống kê cảnh báo.';
-        setError(message);
-        setResultKey(requestKey);
-      } finally {
-        if (currentRequestId === requestIdRef.current) {
-          setIsLoading(false);
+      const request = (async () => {
+        try {
+          const currentQuery = buildQueryRef.current();
+          const result = await fetchAlertStatistics(
+            currentQuery,
+            controller.signal,
+            sourceMode,
+          );
+          if (currentRequestId !== requestIdRef.current) return;
+          setData(result);
+          setResultKey(requestKey);
+          const updatedAt = new Date().toISOString();
+          setLastUpdated(updatedAt);
+          setLastUpdatedKey(requestKey);
+        } catch (err) {
+          if (isAbortError(err)) return;
+          if (currentRequestId !== requestIdRef.current) return;
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Không thể tải dữ liệu thống kê cảnh báo.';
+          setError(message);
+          setResultKey(requestKey);
+        } finally {
+          if (currentRequestId === requestIdRef.current) {
+            setIsLoading(false);
+            inFlightRef.current = null;
+          }
         }
-      }
+      })();
+      inFlightRef.current = request;
+      return request;
     },
     [requestKey, sourceMode],
   );
 
   useEffect(() => {
+    let stopped = false;
+    let pollTimer: number | null = null;
+
+    const schedulePoll = () => {
+      if (stopped || refreshIntervalMs <= 0) return;
+      pollTimer = window.setTimeout(() => {
+        void load(false, false).finally(() => {
+          if (!stopped) schedulePoll();
+        });
+      }, refreshIntervalMs);
+    };
+
     const initialTimer = window.setTimeout(() => {
-      void load(true);
+      void load(true, true).finally(schedulePoll);
     }, 0);
 
     if (refreshIntervalMs <= 0) {
       return () => {
+        stopped = true;
         window.clearTimeout(initialTimer);
+        if (pollTimer !== null) window.clearTimeout(pollTimer);
         abortRef.current?.abort();
       };
     }
 
-    const timer = window.setInterval(() => {
-      void load(false);
-    }, refreshIntervalMs);
-
     return () => {
+      stopped = true;
       window.clearTimeout(initialTimer);
-      window.clearInterval(timer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
       abortRef.current?.abort();
+      inFlightRef.current = null;
     };
   }, [filterKey, load, refreshIntervalMs]);
 
@@ -129,7 +153,7 @@ export function useAlertStatistics({
     error: resultKey === requestKey ? error : null,
     lastUpdated: lastUpdatedKey === requestKey ? lastUpdated : null,
     refetch: () => {
-      void load(false);
+      void load(false, true);
     },
   };
 }
