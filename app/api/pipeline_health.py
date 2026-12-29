@@ -53,24 +53,20 @@ def _count_pending_from_queue(
     *,
     file_tailer_enabled: bool,
     receiver: Any,
-    file_import_ids: Optional[set[int]] = None,
 ) -> Dict[str, int]:
     """Đếm số mục đang chờ theo đúng tuyến khi NormalizationRuntime không bật."""
-    counts = {"udp": 0, "rest": 0, "file_import": 0, "file_tailer": 0}
-    raw_items = list(getattr(active_queue, "_queue", ()))
-    live_ids = {id(item) for item in raw_items}
-    if file_import_ids is not None:
-        file_import_ids.intersection_update(live_ids)
-    for item in raw_items:
-        if file_import_ids and id(item) in file_import_ids:
-            route = "file_import"
-        else:
+    if hasattr(active_queue, "pending_by_route_snapshot"):
+        counts = active_queue.pending_by_route_snapshot()
+    else:
+        counts = {"udp": 0, "rest": 0, "file_import": 0, "file_tailer": 0}
+        raw_items = list(getattr(active_queue, "_queue", ()))
+        for item in raw_items:
             route = ingress_route(item)
             if route == "file_tailer" and not file_tailer_enabled and ingress_raw(item).channel == "file":
                 route = "file_import"
-        counts[route] = counts.get(route, 0) + 1
+            counts[route] = counts.get(route, 0) + 1
     if receiver is not None and getattr(receiver, "queue", None) is not active_queue:
-        counts["udp"] += int(receiver.queue.qsize())
+        counts["udp"] = counts.get("udp", 0) + int(receiver.queue.qsize())
     return counts
 
 
@@ -107,11 +103,9 @@ def _build_receive_and_routes(
     )
     import_lines_rejected = rest_counters.get("import_lines_failed_total", 0)
     import_requests_rejected = rest_counters.get("import_requests_rejected_total", 0)
-    tailer_rejected = (
-        tailer_counters["dropped_lines"] + tailer_counters["oversized_lines_dropped"]
-        if tailer_counters is not None
-        else 0
-    )
+    # FileTailerMetrics.dropped_lines đã bao gồm oversized_lines_dropped (chỉ tính 1 lần mỗi dòng).
+    tailer_rejected = tailer_counters["dropped_lines"] if tailer_counters is not None else 0
+    tailer_oversized_dropped = tailer_counters["oversized_lines_dropped"] if tailer_counters is not None else 0
 
     receive_layer: Dict[str, Any] = {
         "udp": udp_counters,
@@ -162,6 +156,7 @@ def _build_receive_and_routes(
             "accepted": tailer_counters["lines_forwarded"] if tailer_counters is not None else 0,
             "pending": int(pending_by_route.get("file_tailer", 0)),
             "rejected": tailer_rejected,
+            "oversized_lines_dropped": tailer_oversized_dropped,
         },
     }
 
@@ -208,7 +203,6 @@ async def pipeline_health(request: Request):
             active_queue,
             file_tailer_enabled=file_tailer is not None,
             receiver=receiver,
-            file_import_ids=getattr(request.app.state, "file_import_pending_ids", None),
         )
         receive_layer, routes, components = _build_receive_and_routes(request, pending_by_route)
         components["normalization_runtime"] = {"enabled": False, "status": "disabled"}

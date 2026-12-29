@@ -5,6 +5,7 @@ Truy vết: FR-12, NFR-08, UC-16, TC-HLT-001..004, TC-ING-016.
 
 import asyncio
 from datetime import datetime, timezone
+import gc
 import json
 import socket
 import threading
@@ -661,3 +662,100 @@ def test_import_file_403_admin_dependency_counts_rejected_request(monkeypatch):
         assert body["layers"]["receive"]["file_import"]["import_requests_rejected_total"] == 1
         assert body["routes"]["file_import"]["rejected_requests"] == 1
         assert body["routes"]["file_import"]["rejected"] == 1
+
+
+def test_file_tailer_oversized_line_rejected_counted_once(monkeypatch, tmp_path):
+    """PR #74 fix 1: Gửi 1 dòng quá cỡ vào FileTailer -> routes.file_tailer.rejected chỉ tăng 1 (không cộng trùng)."""
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "true")
+    tail_file = tmp_path / "oversized_tail.log"
+    tail_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("N42_FILE_TAILER_PATH", str(tail_file))
+    monkeypatch.setenv("N42_FILE_TAILER_FROM_BEGINNING", "true")
+    store = MemoryStore()
+    app = create_app(normalization_store_factory=lambda: store)
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        assert _wait_until(lambda: client.get("/api/pipeline/health").status_code == 200)
+        before = client.get("/api/pipeline/health").json()
+
+        # Ghi 1 dòng vượt quá DEFAULT_MAX_LINE_LENGTH (65536 bytes) và 1 dòng hợp lệ
+        oversized_line = ("A" * 70_000) + "\n"
+        with tail_file.open("a", encoding="utf-8") as handle:
+            handle.write(oversized_line)
+            handle.write(VALID_SYSLOG + "\n")
+
+        assert _wait_until(
+            lambda: (
+                client.get("/api/pipeline/health").json()["layers"]["receive"]["file_tailer"]["oversized_lines_dropped"]
+                == 1
+                and client.get("/api/pipeline/health").json()["layers"]["raw"]["committed"] == 1
+            )
+        )
+        after = client.get("/api/pipeline/health").json()
+        tailer_layer = after["layers"]["receive"]["file_tailer"]
+        assert tailer_layer["dropped_lines"] == 1
+        assert tailer_layer["oversized_lines_dropped"] == 1
+        assert after["routes"]["file_tailer"]["rejected"] - before["routes"]["file_tailer"]["rejected"] == 1
+        assert after["routes"]["file_tailer"]["oversized_lines_dropped"] == 1
+        assert after["routes"]["file_tailer"]["accepted"] - before["routes"]["file_tailer"]["accepted"] == 1
+
+
+def test_disabled_normalization_drain_between_snapshots_preserves_route_isolation(monkeypatch, tmp_path):
+    """PR #74 fix 2: Xả hàng đợi giữa 2 lần lấy snapshot khi cả file_import & file_tailer chạy -> không gán nhầm."""
+    monkeypatch.setenv("N42_ENABLE_NORMALIZATION", "false")
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    monkeypatch.setenv("N42_ENABLE_FILE_TAILER", "true")
+    tail_file = tmp_path / "interleaved_tail.log"
+    tail_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("N42_FILE_TAILER_PATH", str(tail_file))
+    monkeypatch.setenv("N42_FILE_TAILER_FROM_BEGINNING", "true")
+    monkeypatch.setenv("N42_LAB_ALLOW_PROTOTYPE_ADMIN", "true")
+    app = create_app()
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        # 1. Nạp 2 dòng qua /import-file và xả sạch trước khi gọi health (kích hoạt thu hồi/tái sử dụng bộ nhớ)
+        imp = client.post(
+            "/api/v1/events/import-file",
+            files={"file": ("batch1.log", f"{VALID_SYSLOG}\n{VALID_SYSLOG}\n".encode("utf-8"))},
+        )
+        assert imp.status_code == 200
+        assert ingest_queue.qsize() == 2
+        drained_first = [ingest_queue.get_nowait(), ingest_queue.get_nowait()]
+        assert all(type(item) is RawEvent for item in drained_first)
+        drained_first.clear()
+        gc.collect()
+
+        # 2. Nạp 2 dòng mới từ FileTailer rồi mới chụp snapshot đầu tiên
+        with tail_file.open("a", encoding="utf-8") as handle:
+            handle.write(VALID_SYSLOG + "\n")
+            handle.write(VALID_SYSLOG + "\n")
+        assert _wait_until(lambda: ingest_queue.qsize() == 2)
+
+        snap1 = client.get("/api/pipeline/health").json()
+        assert snap1["routes"]["file_import"]["pending"] == 0
+        assert snap1["routes"]["file_tailer"]["pending"] == 2
+        assert snap1["layers"]["queue"]["pending"] == 2
+
+        # 3. Xen kẽ thêm 1 dòng từ /import-file, xả 1 mục cũ nhất (của file_tailer), rồi chụp snapshot thứ hai
+        imp2 = client.post(
+            "/api/v1/events/import-file",
+            files={"file": ("batch2.log", (VALID_SYSLOG + "\n").encode("utf-8"))},
+        )
+        assert imp2.status_code == 200
+        popped = ingest_queue.get_nowait()
+        assert type(popped) is RawEvent
+
+        snap2 = client.get("/api/pipeline/health").json()
+        assert snap2["routes"]["file_tailer"]["pending"] == 1
+        assert snap2["routes"]["file_import"]["pending"] == 1
+        assert snap2["layers"]["queue"]["pending"] == 2
+        assert sum(r["pending"] for r in snap2["routes"].values()) == 2
+
+        # 4. Xả nốt toàn bộ hàng đợi -> pending về 0
+        while not ingest_queue.empty():
+            ingest_queue.get_nowait()
+        snap3 = client.get("/api/pipeline/health").json()
+        assert snap3["routes"]["file_tailer"]["pending"] == 0
+        assert snap3["routes"]["file_import"]["pending"] == 0
+        assert snap3["layers"]["queue"]["pending"] == 0

@@ -1,9 +1,10 @@
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 import os
-from typing import Annotated, Any, Callable, Coroutine, Dict
+from typing import Annotated, Any, Callable, Coroutine, Dict, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
@@ -21,7 +22,7 @@ from app.models.ingest import BatchImportResponse, IngestRequest, IngestResponse
 from app.models.raw_event import RawEvent
 from app.api.ingest_limits import MAX_FILE_BYTES, MAX_MESSAGE_BYTES
 from app.api.admin_auth import require_admin_actor
-from app.pipeline.contracts import IngressEnvelope
+from app.pipeline.contracts import IngressEnvelope, ingress_route
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +141,52 @@ class RateLimitedIngestRoute(APIRoute):
 
 router = APIRouter(prefix="/v1/events", tags=["Ingestion"], route_class=RateLimitedIngestRoute)
 
+
+class TrackedIngestQueue(asyncio.Queue):
+    """Hàng đợi trung chuyển giữ nhãn tuyến gắn chặt theo vòng đời _put/_get của từng mục.
+
+    Trả về đúng RawEvent thuần ở get()/get_nowait(), không dùng id() và không đổi kiểu dữ liệu.
+    """
+
+    def _init(self, maxsize: int) -> None:
+        super()._init(maxsize)
+        self._routes: deque[str] = deque()
+        self._pending_by_route: Dict[str, int] = {
+            "udp": 0,
+            "rest": 0,
+            "file_import": 0,
+            "file_tailer": 0,
+        }
+        self._next_route: Optional[str] = None
+
+    def put_nowait_with_route(self, item: Any, route: str) -> None:
+        """Đẩy item vào queue kèm nhãn tuyến xác định (dùng cho /import-file khi tắt normalization)."""
+        self._next_route = route
+        try:
+            self.put_nowait(item)
+        finally:
+            self._next_route = None
+
+    def _put(self, item: Any) -> None:
+        route = self._next_route if self._next_route is not None else ingress_route(item)
+        super()._put(item)
+        self._routes.append(route)
+        self._pending_by_route[route] = self._pending_by_route.get(route, 0) + 1
+
+    def _get(self) -> Any:
+        item = super()._get()
+        if self._routes:
+            route = self._routes.popleft()
+            self._pending_by_route[route] = max(0, self._pending_by_route.get(route, 0) - 1)
+        return item
+
+    def pending_by_route_snapshot(self) -> Dict[str, int]:
+        """Trả về bản sao bộ đếm pending theo tuyến ở O(1), gắn đúng vòng đời mục trong queue."""
+        return dict(self._pending_by_route)
+
+
 # Hàng đợi trung chuyển trong bộ nhớ (M1 -> BE2 Pipeline)
-ingest_queue: asyncio.Queue[RawEvent] = asyncio.Queue(maxsize=10_000)
+ingest_queue: TrackedIngestQueue = TrackedIngestQueue(maxsize=10_000)
 
 
 def get_ingest_queue(request: Request) -> asyncio.Queue[RawEvent]:
@@ -331,14 +376,12 @@ async def import_log_file(
 
             runtime = getattr(request.app.state, "normalization_runtime", None)
             try:
-                queue_item = IngressEnvelope(raw_event, route="file_import") if runtime is not None else raw_event
-                queue.put_nowait(queue_item)
-                if runtime is None:
-                    tracked_ids = getattr(request.app.state, "file_import_pending_ids", None)
-                    if tracked_ids is None:
-                        tracked_ids = set()
-                        request.app.state.file_import_pending_ids = tracked_ids
-                    tracked_ids.add(id(raw_event))
+                if runtime is not None:
+                    queue.put_nowait(IngressEnvelope(raw_event, route="file_import"))
+                elif hasattr(queue, "put_nowait_with_route"):
+                    queue.put_nowait_with_route(raw_event, "file_import")
+                else:
+                    queue.put_nowait(raw_event)
                 success += 1
             except asyncio.QueueFull:
                 logger.warning("Ingest queue full during batch file import at line %d", line_idx)
