@@ -1,0 +1,733 @@
+{
+  "checked_at": "2026-12-22T16:13:32.287618+00:00",
+  "vrf": "bgp-review-1797955857",
+  "interface": "Ethernet1/5857",
+  "worker_restarted_during_canary": true,
+  "events": [
+    {
+      "id": "c2065b9c-43dc-4ab7-b08f-233ad351f215",
+      "event_time": "2026-12-22 16:10:57+00:00",
+      "received_at": "2026-12-22 16:10:57.283791+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "peer_ip": "192.0.2.68",
+        "session_state": "DOWN",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "lab-adjchange-v1",
+      "profile_verified": true,
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-22T16:11:00.756316+00:00"
+        },
+        "batch_id": "49f0efc8-4ef7-4d64-8b7e-e7aed4922953",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "READY"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "78eac8aa-7bcf-400f-8f43-6c432af5e6b5"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "d005bf2e-a808-4739-97a6-815d1c009d00",
+      "event_time": "2026-12-22 16:10:57+00:00",
+      "received_at": "2026-12-22 16:10:57.284291+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "peer_ip": "192.0.2.69",
+        "session_state": "DOWN",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "lab-adjchange-v1",
+      "profile_verified": true,
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-22T16:11:00.772860+00:00"
+        },
+        "batch_id": "49f0efc8-4ef7-4d64-8b7e-e7aed4922953",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "READY"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "78eac8aa-7bcf-400f-8f43-6c432af5e6b5"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "478463ad-43c9-4b63-a2ff-a273c91bc670",
+      "event_time": "2026-12-22 16:10:57+00:00",
+      "received_at": "2026-12-22 16:10:57.284642+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "partial",
+      "correlation_status": "processed",
+      "attributes": {
+        "peer_as": 65002,
+        "peer_ip": "192.0.2.70",
+        "down_reason": "unknown",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "cisco-xrv-adjchange-v1",
+      "profile_verified": false,
+      "correlation_details": {
+        "guard": {
+          "kind": "BLOCKED_FOR_QUIET",
+          "peer_ip": "192.0.2.70",
+          "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+          "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+          "raised_at": "2026-12-22T16:10:57.284642+00:00",
+          "scope_kind": "group",
+          "reason_code": "BGP_PROFILE_UNVERIFIED",
+          "released_at": null,
+          "interface_name": null,
+          "causal_event_id": "478463ad-43c9-4b63-a2ff-a273c91bc670",
+          "routing_instance": "bgp-review-1797955857",
+          "causal_event_received_at": "2026-12-22T16:10:57.284642+00:00"
+        },
+        "guards": [
+          {
+            "kind": "BLOCKED_FOR_QUIET",
+            "peer_ip": "192.0.2.70",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+            "raised_at": "2026-12-22T16:10:57.284642+00:00",
+            "scope_kind": "group",
+            "reason_code": "BGP_PROFILE_UNVERIFIED",
+            "released_at": null,
+            "interface_name": null,
+            "causal_event_id": "478463ad-43c9-4b63-a2ff-a273c91bc670",
+            "routing_instance": "bgp-review-1797955857",
+            "causal_event_received_at": "2026-12-22T16:10:57.284642+00:00"
+          }
+        ],
+        "batch_id": "49f0efc8-4ef7-4d64-8b7e-e7aed4922953",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "78eac8aa-7bcf-400f-8f43-6c432af5e6b5"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "INVALID_FOR_RULE",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "BGP_PROFILE_UNVERIFIED"
+          }
+        ]
+      }
+    },
+    {
+      "id": "593cb132-3ff6-48ca-ab28-554c4eede80e",
+      "event_time": "2026-12-22 16:11:07+00:00",
+      "received_at": "2026-12-22 16:11:07.285485+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "partial",
+      "correlation_status": "processed",
+      "attributes": {
+        "peer_ip": "192.0.2.69",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "cisco-xrv-adjchange-v1",
+      "profile_verified": false,
+      "correlation_details": {
+        "guard": {
+          "kind": "BLOCKED_FOR_QUIET",
+          "peer_ip": "192.0.2.69",
+          "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+          "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+          "raised_at": "2026-12-22T16:11:07.285485+00:00",
+          "scope_kind": "group",
+          "reason_code": "BGP_PROFILE_UNVERIFIED",
+          "released_at": null,
+          "interface_name": null,
+          "causal_event_id": "593cb132-3ff6-48ca-ab28-554c4eede80e",
+          "routing_instance": "bgp-review-1797955857",
+          "causal_event_received_at": "2026-12-22T16:11:07.285485+00:00"
+        },
+        "guards": [
+          {
+            "kind": "BLOCKED_FOR_QUIET",
+            "peer_ip": "192.0.2.69",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+            "raised_at": "2026-12-22T16:11:07.285485+00:00",
+            "scope_kind": "group",
+            "reason_code": "BGP_PROFILE_UNVERIFIED",
+            "released_at": null,
+            "interface_name": null,
+            "causal_event_id": "593cb132-3ff6-48ca-ab28-554c4eede80e",
+            "routing_instance": "bgp-review-1797955857",
+            "causal_event_received_at": "2026-12-22T16:11:07.285485+00:00"
+          }
+        ],
+        "batch_id": "735f9285-5552-48af-84d4-c28feffa499b",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "78eac8aa-7bcf-400f-8f43-6c432af5e6b5"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "INVALID_FOR_RULE",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "BGP_PROFILE_UNVERIFIED"
+          }
+        ]
+      }
+    },
+    {
+      "id": "7f5e6241-b000-4f2a-8940-7813efee1796",
+      "event_time": "2026-12-22 16:11:07+00:00",
+      "received_at": "2026-12-22 16:11:07.285978+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "partial",
+      "correlation_status": "processed",
+      "attributes": {
+        "peer_ip": "192.0.2.70",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "cisco-xrv-adjchange-v1",
+      "profile_verified": false,
+      "correlation_details": {
+        "guard": {
+          "kind": "BLOCKED_FOR_QUIET",
+          "peer_ip": "192.0.2.70",
+          "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+          "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+          "raised_at": "2026-12-22T16:11:07.285978+00:00",
+          "scope_kind": "group",
+          "reason_code": "BGP_PROFILE_UNVERIFIED",
+          "released_at": null,
+          "interface_name": null,
+          "causal_event_id": "7f5e6241-b000-4f2a-8940-7813efee1796",
+          "routing_instance": "bgp-review-1797955857",
+          "causal_event_received_at": "2026-12-22T16:11:07.285978+00:00"
+        },
+        "guards": [
+          {
+            "kind": "BLOCKED_FOR_QUIET",
+            "peer_ip": "192.0.2.70",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+            "raised_at": "2026-12-22T16:11:07.285978+00:00",
+            "scope_kind": "group",
+            "reason_code": "BGP_PROFILE_UNVERIFIED",
+            "released_at": null,
+            "interface_name": null,
+            "causal_event_id": "7f5e6241-b000-4f2a-8940-7813efee1796",
+            "routing_instance": "bgp-review-1797955857",
+            "causal_event_received_at": "2026-12-22T16:11:07.285978+00:00"
+          }
+        ],
+        "batch_id": "735f9285-5552-48af-84d4-c28feffa499b",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "78eac8aa-7bcf-400f-8f43-6c432af5e6b5"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "INVALID_FOR_RULE",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "BGP_PROFILE_UNVERIFIED"
+          }
+        ]
+      }
+    },
+    {
+      "id": "b9226e2f-ade2-44cc-83f1-eb25d7f46297",
+      "event_time": "2026-12-22 16:11:07+00:00",
+      "received_at": "2026-12-22 16:11:07.286377+00:00",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "Ethernet1/5857",
+        "interface_layer": "physical",
+        "interface_state": "DOWN"
+      },
+      "profile": null,
+      "profile_verified": null,
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "735f9285-5552-48af-84d4-c28feffa499b",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "e2622ede-1d5f-4a94-b07a-f0b9b66e6150"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "e2622ede-1d5f-4a94-b07a-f0b9b66e6150",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "3d31c0af-2290-42ab-b01d-621cf1eada61",
+      "event_time": "2026-12-22 16:11:08+00:00",
+      "received_at": "2026-12-22 16:11:08.287344+00:00",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "Ethernet1/5857",
+        "interface_layer": "physical",
+        "interface_state": "UP"
+      },
+      "profile": null,
+      "profile_verified": null,
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "ce595acd-6904-4d82-b27a-e844b78781d9",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "e2622ede-1d5f-4a94-b07a-f0b9b66e6150"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "e2622ede-1d5f-4a94-b07a-f0b9b66e6150",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "bd3cac06-3f84-4c62-bf1f-d6ad856e9b19",
+      "event_time": "2026-12-22 16:11:09+00:00",
+      "received_at": "2026-12-22 16:11:09.288524+00:00",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "Ethernet1/5857",
+        "interface_layer": "physical",
+        "interface_state": "DOWN"
+      },
+      "profile": null,
+      "profile_verified": null,
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "f5fd9e70-2508-4a5b-bb18-d3f2d9bb5496",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "e2622ede-1d5f-4a94-b07a-f0b9b66e6150"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "e2622ede-1d5f-4a94-b07a-f0b9b66e6150",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "981430e7-724c-44dd-9b51-30aa6fe219b2",
+      "event_time": "2026-12-22 16:11:10+00:00",
+      "received_at": "2026-12-22 16:11:10.289141+00:00",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "Ethernet1/5857",
+        "interface_layer": "physical",
+        "interface_state": "UP"
+      },
+      "profile": null,
+      "profile_verified": null,
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "5617de01-4d24-4354-b658-f7e73ab969b6",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "e2622ede-1d5f-4a94-b07a-f0b9b66e6150"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "e2622ede-1d5f-4a94-b07a-f0b9b66e6150",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "3d5e3b60-a25e-417c-9282-274eb5e8c3f6",
+      "event_time": "2026-12-22 16:11:11+00:00",
+      "received_at": "2026-12-22 16:11:11.290043+00:00",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "Ethernet1/5857",
+        "interface_layer": "physical",
+        "interface_state": "DOWN"
+      },
+      "profile": null,
+      "profile_verified": null,
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "ad14846a-fa5a-403b-a141-ea078950ee81",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "e2622ede-1d5f-4a94-b07a-f0b9b66e6150"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "e2622ede-1d5f-4a94-b07a-f0b9b66e6150",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "4fc819a7-22ae-4cb1-a3b1-f443df00e9da",
+      "event_time": "2026-12-22 16:11:12+00:00",
+      "received_at": "2026-12-22 16:11:12.291013+00:00",
+      "event_type": "interface_state_change",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "Ethernet1/5857",
+        "interface_layer": "physical",
+        "interface_state": "UP"
+      },
+      "profile": null,
+      "profile_verified": null,
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "caa95672-3466-41b0-9945-0c458e670b9a",
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "e2622ede-1d5f-4a94-b07a-f0b9b66e6150"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "e2622ede-1d5f-4a94-b07a-f0b9b66e6150",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "22614806-99a7-4fb3-8189-f4114f92c45b",
+      "event_time": "2026-12-22 16:12:02+00:00",
+      "received_at": "2026-12-22 16:12:02.289338+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "peer_ip": "192.0.2.68",
+        "session_state": "ESTABLISHED",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "lab-adjchange-v1",
+      "profile_verified": true,
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-22T16:12:05.852469+00:00"
+        },
+        "batch_id": "50f81696-26bf-4252-805d-b7031bc82a83",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "READY"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "78eac8aa-7bcf-400f-8f43-6c432af5e6b5"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "ba1219d6-96bd-4998-846e-e03cf06785e4",
+      "event_time": "2026-12-22 16:12:02+00:00",
+      "received_at": "2026-12-22 16:12:02.289715+00:00",
+      "event_type": "bgp_session_observation",
+      "normalization_status": "success",
+      "correlation_status": "pending",
+      "attributes": {
+        "peer_ip": "192.0.2.69",
+        "session_state": "DOWN",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "profile": "lab-adjchange-v1",
+      "profile_verified": true,
+      "correlation_details": {
+        "guard": {
+          "kind": "BLOCKED_FOR_QUIET",
+          "peer_ip": "192.0.2.69",
+          "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+          "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+          "raised_at": "2026-12-22T16:12:02.289715+00:00",
+          "scope_kind": "group",
+          "reason_code": "PROCESS_DEADLINE_BEFORE_EVENT",
+          "released_at": null,
+          "interface_name": null,
+          "causal_event_id": "ba1219d6-96bd-4998-846e-e03cf06785e4",
+          "routing_instance": "bgp-review-1797955857",
+          "causal_event_received_at": "2026-12-22T16:12:02.289715+00:00"
+        },
+        "guards": [
+          {
+            "kind": "BLOCKED_FOR_QUIET",
+            "peer_ip": "192.0.2.69",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+            "raised_at": "2026-12-22T16:12:02.289715+00:00",
+            "scope_kind": "group",
+            "reason_code": "PROCESS_DEADLINE_BEFORE_EVENT",
+            "released_at": null,
+            "interface_name": null,
+            "causal_event_id": "ba1219d6-96bd-4998-846e-e03cf06785e4",
+            "routing_instance": "bgp-review-1797955857",
+            "causal_event_received_at": "2026-12-22T16:12:02.289715+00:00"
+          }
+        ],
+        "rebuild": {
+          "status": "BLOCKED_REBUILD",
+          "detected_at": "2026-12-22T16:12:05.801359+00:00",
+          "reason_code": "PROCESS_DEADLINE_BEFORE_EVENT",
+          "completeness": "incomplete"
+        },
+        "rule_dispositions": [
+          {
+            "kind": "DEFER",
+            "rule_id": "78eac8aa-7bcf-400f-8f43-6c432af5e6b5",
+            "reason_code": "PROCESS_DEADLINE_BEFORE_EVENT"
+          }
+        ]
+      }
+    }
+  ],
+  "alerts": [
+    {
+      "id": "0b285bb5-2073-4b55-beb9-f30721dd08af",
+      "rule_key": "bgp_peer_down",
+      "signal_status": "recovered",
+      "first_seen": "2026-12-22 16:11:27+00:00",
+      "last_seen": "2026-12-22 16:12:02+00:00",
+      "event_count": 2,
+      "group_values": {
+        "peer_ip": "192.0.2.68",
+        "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "evidence": {
+        "phase": "ESTABLISHED",
+        "session": {
+          "peer_ip": "192.0.2.68",
+          "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+          "routing_instance": "bgp-review-1797955857"
+        },
+        "deadline": "2026-12-22T16:11:27+00:00",
+        "rule_key": "bgp_peer_down",
+        "severity": 3,
+        "safe_since": "2026-12-22T16:10:39.332075+00:00",
+        "started_at": "2026-12-22T16:10:57+00:00",
+        "recorded_at": "2026-12-22T16:12:05.848940+00:00",
+        "rule_version": "1",
+        "start_reason": {},
+        "coverage_epoch": 16,
+        "schema_version": 1,
+        "handler_revision": "1",
+        "last_observation": {
+          "state": "ESTABLISHED",
+          "locator": {
+            "event_id": "22614806-99a7-4fb3-8189-f4114f92c45b",
+            "received_at": "2026-12-22T16:12:02.289338Z"
+          },
+          "event_time": "2026-12-22T16:12:02+00:00"
+        },
+        "down_report_count": 1,
+        "uncertainty_reason": null,
+        "current_trigger_count": 1,
+        "recovery_effective_at": "2026-12-22T16:12:02+00:00",
+        "current_evidence_count": 2,
+        "activation_effective_at": "2026-12-22T16:11:27+00:00",
+        "qualified_episode_count": 1,
+        "evidence_review_required": false
+      }
+    },
+    {
+      "id": "09725359-2192-42af-9be3-b1309c0422ea",
+      "rule_key": "interface_link_flap",
+      "signal_status": "recovered",
+      "first_seen": "2026-12-22 16:11:07+00:00",
+      "last_seen": "2026-12-22 16:11:12+00:00",
+      "event_count": 6,
+      "group_values": {
+        "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+        "interface_name": "Ethernet1/5857"
+      },
+      "evidence": {}
+    }
+  ],
+  "history": [
+    {
+      "alert_id": "09725359-2192-42af-9be3-b1309c0422ea",
+      "effective_at": "2026-12-22 16:11:12+00:00",
+      "recorded_at": "2026-12-22 16:11:15.698384+00:00",
+      "reason_code": "LINK_FLAP_ACTIVATED",
+      "decision_source": "syslog"
+    },
+    {
+      "alert_id": "0b285bb5-2073-4b55-beb9-f30721dd08af",
+      "effective_at": "2026-12-22 16:11:27+00:00",
+      "recorded_at": "2026-12-22 16:11:30.640333+00:00",
+      "reason_code": "BGP_DOWN_PERSISTENT",
+      "decision_source": "timer"
+    },
+    {
+      "alert_id": "0b285bb5-2073-4b55-beb9-f30721dd08af",
+      "effective_at": "2026-12-22 16:11:27.139422+00:00",
+      "recorded_at": "2026-12-22 16:11:30.640333+00:00",
+      "reason_code": "BGP_SNAPSHOT_UPDATED",
+      "decision_source": "syslog"
+    },
+    {
+      "alert_id": "0b285bb5-2073-4b55-beb9-f30721dd08af",
+      "effective_at": "2026-12-22 16:12:02+00:00",
+      "recorded_at": "2026-12-22 16:12:05.824215+00:00",
+      "reason_code": "BGP_SESSION_ESTABLISHED",
+      "decision_source": "syslog"
+    },
+    {
+      "alert_id": "0b285bb5-2073-4b55-beb9-f30721dd08af",
+      "effective_at": "2026-12-22 16:12:02+00:00",
+      "recorded_at": "2026-12-22 16:12:05.824215+00:00",
+      "reason_code": "BGP_SNAPSHOT_UPDATED",
+      "decision_source": "syslog"
+    },
+    {
+      "alert_id": "09725359-2192-42af-9be3-b1309c0422ea",
+      "effective_at": "2026-12-22 16:12:12+00:00",
+      "recorded_at": "2026-12-22 16:12:15.520394+00:00",
+      "reason_code": "LINK_FLAP_QUIET_PERIOD",
+      "decision_source": "timer"
+    }
+  ],
+  "coverage": [
+    {
+      "component": "normalizer",
+      "status": "running",
+      "details": {
+        "gap_epoch": 16,
+        "safe_since": "2026-12-22T16:10:39.332075+00:00",
+        "gap_pending": false,
+        "clock_verified": true,
+        "unresolved_gap": false,
+        "clock_margin_ms": 500,
+        "gap_observed_at": "2026-12-22T16:10:39.332075+00:00",
+        "safe_since_floor": "2026-12-22T16:10:39.332075+00:00",
+        "safe_received_through": "2026-12-22T16:13:31.996366+00:00",
+        "backlog_at_or_before_cutoff": false
+      }
+    }
+  ],
+  "rules": [
+    {
+      "rule_key": "bgp_peer_down",
+      "enabled": true,
+      "activated_at": "2026-12-22 14:40:48.029111+00:00"
+    },
+    {
+      "rule_key": "interface_link_flap",
+      "enabled": true,
+      "activated_at": "2026-12-20 18:13:09.725643+00:00"
+    }
+  ],
+  "http_status": 200,
+  "http_alerts": [
+    {
+      "id": "0b285bb5-2073-4b55-beb9-f30721dd08af",
+      "incident_name": "BGP peer 192.0.2.68 Down",
+      "rule_key": "bgp_peer_down",
+      "rule_version": "1",
+      "group_values": {
+        "peer_ip": "192.0.2.68",
+        "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+        "routing_instance": "bgp-review-1797955857"
+      },
+      "hostname": "cisco001",
+      "severity": 3,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "state_version": 5,
+      "first_seen": "2026-12-22T16:11:27+00:00",
+      "last_seen": "2026-12-22T16:12:02+00:00",
+      "event_count": 2,
+      "summary": null,
+      "evidence_review_required": false,
+      "created_at": "2026-12-22T16:11:30.640333+00:00",
+      "updated_at": "2026-12-22T16:12:05.849178+00:00"
+    },
+    {
+      "id": "09725359-2192-42af-9be3-b1309c0422ea",
+      "incident_name": "Giao diện mạng Ethernet1/5857 trên thiết bị cisco001 đang bị dao động (Link Flap)",
+      "rule_key": "interface_link_flap",
+      "rule_version": "1",
+      "group_values": {
+        "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+        "interface_name": "Ethernet1/5857"
+      },
+      "hostname": "cisco001",
+      "severity": 4,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "state_version": 2,
+      "first_seen": "2026-12-22T16:11:07+00:00",
+      "last_seen": "2026-12-22T16:11:12+00:00",
+      "event_count": 6,
+      "summary": null,
+      "evidence_review_required": false,
+      "created_at": "2026-12-22T16:11:15.698384+00:00",
+      "updated_at": "2026-12-22T16:12:15.528490+00:00"
+    }
+  ],
+  "repeated_down_expected_disposition": "pending/BLOCKED_REBUILD; original uncertainty guard remains unresolved"
+}

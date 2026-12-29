@@ -1,0 +1,188 @@
+{
+  "checked_at": "2026-12-22T14:50:03.920026+00:00",
+  "profile": "synthetic explicit lab ADJCHANGE",
+  "peer": "192.0.2.67",
+  "rules": [
+    {
+      "rule_key": "bgp_peer_down",
+      "version": "1",
+      "enabled": true,
+      "activated_at": "2026-12-22 14:40:48.029111+00:00"
+    },
+    {
+      "rule_key": "interface_link_flap",
+      "version": "1",
+      "enabled": true,
+      "activated_at": "2026-12-20 18:13:09.725643+00:00"
+    }
+  ],
+  "coverage": [
+    {
+      "component": "normalizer",
+      "status": "running",
+      "details": {
+        "gap_epoch": 14,
+        "safe_since": "2026-12-22T14:46:59.124714+00:00",
+        "gap_pending": false,
+        "clock_verified": true,
+        "unresolved_gap": false,
+        "clock_margin_ms": 500,
+        "gap_observed_at": "2026-12-22T14:46:59.124714+00:00",
+        "safe_since_floor": "2026-12-22T14:46:59.124714+00:00",
+        "safe_received_through": "2026-12-22T14:50:03.736533+00:00",
+        "backlog_at_or_before_cutoff": false
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "628adbda-4375-442e-8502-5c2a2df71e51",
+      "event_time": "2026-12-22 14:48:30+00:00",
+      "received_at": "2026-12-22 14:48:30.642316+00:00",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "event_type": "bgp_session_observation",
+      "attributes": {
+        "peer_ip": "192.0.2.67",
+        "session_state": "DOWN",
+        "routing_instance": "bgp-canary"
+      }
+    },
+    {
+      "id": "4124a524-ce1d-42f3-85b9-439264a05e21",
+      "event_time": "2026-12-22 14:49:35+00:00",
+      "received_at": "2026-12-22 14:49:35.638223+00:00",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "event_type": "bgp_session_observation",
+      "attributes": {
+        "peer_ip": "192.0.2.67",
+        "session_state": "ESTABLISHED",
+        "routing_instance": "bgp-canary"
+      }
+    }
+  ],
+  "alerts": [
+    {
+      "id": "b5d81a16-cd8e-4c4b-8aff-846838c11ad9",
+      "rule_key": "bgp_peer_down",
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "severity": 3,
+      "first_seen": "2026-12-22 14:49:00+00:00",
+      "last_seen": "2026-12-22 14:49:35+00:00",
+      "event_count": 2,
+      "evidence": {
+        "phase": "ESTABLISHED",
+        "session": {
+          "peer_ip": "192.0.2.67",
+          "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+          "routing_instance": "bgp-canary"
+        },
+        "deadline": "2026-12-22T14:49:00+00:00",
+        "rule_key": "bgp_peer_down",
+        "severity": 3,
+        "safe_since": "2026-12-22T14:46:59.124714+00:00",
+        "started_at": "2026-12-22T14:48:30+00:00",
+        "recorded_at": "2026-12-22T14:49:38.695669+00:00",
+        "rule_version": "1",
+        "start_reason": {},
+        "coverage_epoch": 14,
+        "schema_version": 1,
+        "handler_revision": "1",
+        "last_observation": {
+          "state": "ESTABLISHED",
+          "locator": {
+            "event_id": "4124a524-ce1d-42f3-85b9-439264a05e21",
+            "received_at": "2026-12-22T14:49:35.638223Z"
+          },
+          "event_time": "2026-12-22T14:49:35+00:00"
+        },
+        "down_report_count": 1,
+        "uncertainty_reason": null,
+        "current_trigger_count": 1,
+        "recovery_effective_at": "2026-12-22T14:49:35+00:00",
+        "current_evidence_count": 2,
+        "activation_effective_at": "2026-12-22T14:49:00+00:00",
+        "qualified_episode_count": 1,
+        "evidence_review_required": false
+      }
+    }
+  ],
+  "history": [
+    {
+      "effective_at": "2026-12-22 14:49:00.123299+00:00",
+      "recorded_at": "2026-12-22 14:49:03.624115+00:00",
+      "decision_source": "syslog",
+      "reason_code": "BGP_SNAPSHOT_UPDATED"
+    },
+    {
+      "effective_at": "2026-12-22 14:49:00+00:00",
+      "recorded_at": "2026-12-22 14:49:03.624115+00:00",
+      "decision_source": "timer",
+      "reason_code": "BGP_DOWN_PERSISTENT"
+    },
+    {
+      "effective_at": "2026-12-22 14:49:35+00:00",
+      "recorded_at": "2026-12-22 14:49:38.674279+00:00",
+      "decision_source": "syslog",
+      "reason_code": "BGP_SNAPSHOT_UPDATED"
+    },
+    {
+      "effective_at": "2026-12-22 14:49:35+00:00",
+      "recorded_at": "2026-12-22 14:49:38.674279+00:00",
+      "decision_source": "syslog",
+      "reason_code": "BGP_SESSION_ESTABLISHED"
+    }
+  ],
+  "evidence": [
+    {
+      "alert_id": "b5d81a16-cd8e-4c4b-8aff-846838c11ad9",
+      "event_id": "628adbda-4375-442e-8502-5c2a2df71e51",
+      "event_received_at": "2026-12-22 14:48:30.642316+00:00",
+      "correlation_scope": "live",
+      "relation_type": "trigger",
+      "matched_at": "2026-12-22 14:49:03.624115+00:00",
+      "evidence_active": true,
+      "invalidated_at": null,
+      "invalidation_reason": null
+    },
+    {
+      "alert_id": "b5d81a16-cd8e-4c4b-8aff-846838c11ad9",
+      "event_id": "4124a524-ce1d-42f3-85b9-439264a05e21",
+      "event_received_at": "2026-12-22 14:49:35.638223+00:00",
+      "correlation_scope": "live",
+      "relation_type": "recovery",
+      "matched_at": "2026-12-22 14:49:38.674279+00:00",
+      "evidence_active": true,
+      "invalidated_at": null,
+      "invalidation_reason": null
+    }
+  ],
+  "http_status": 200,
+  "http_alerts": [
+    {
+      "id": "b5d81a16-cd8e-4c4b-8aff-846838c11ad9",
+      "incident_name": "BGP peer 192.0.2.67 Down",
+      "rule_key": "bgp_peer_down",
+      "rule_version": "1",
+      "group_values": {
+        "peer_ip": "192.0.2.67",
+        "device_id": "f295a235-989f-4346-a29a-982f0861a056",
+        "routing_instance": "bgp-canary"
+      },
+      "hostname": "cisco001",
+      "severity": 3,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "state_version": 5,
+      "first_seen": "2026-12-22T14:49:00+00:00",
+      "last_seen": "2026-12-22T14:49:35+00:00",
+      "event_count": 2,
+      "summary": null,
+      "evidence_review_required": false,
+      "created_at": "2026-12-22T14:49:03.624115+00:00",
+      "updated_at": "2026-12-22T14:49:38.695805+00:00"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+============================= test session starts =============================
+platform win32 -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0 -- D:\hkdn\.venv\Scripts\python.exe
+rootdir: D:\hkdn
+configfile: pytest.ini
+plugins: anyio-4.16.0, platformdirs-4.14.5, asyncio-1.4.1.post1, cov-7.1.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 8 items
+
+tests/test_normalization_store_integration.py::test_raw_first_commit_recovery_and_idempotent_finalize PASSED [ 12%]
+tests/test_normalization_store_integration.py::test_raw_bytes_roundtrip_and_fallback[bad\x00log] PASSED [ 25%]
+tests/test_normalization_store_integration.py::test_raw_bytes_roundtrip_and_fallback[bad\xfflog] PASSED [ 37%]
+tests/test_normalization_store_integration.py::test_raw_bytes_roundtrip_and_fallback[<134>Dec 14 12:00:00 lab kernel: ok] PASSED [ 50%]
+tests/test_normalization_store_integration.py::test_finalize_rollback_keeps_raw_pending PASSED [ 62%]
+tests/test_normalization_store_integration.py::test_receipt_collision_does_not_reuse_different_payload PASSED [ 75%]
+tests/test_normalization_store_integration.py::test_uncertain_commit_retry_reuses_receipt_and_event PASSED [ 87%]
+tests/test_normalization_store_integration.py::test_clock_gap_is_durable_without_fabricating_new_heartbeat PASSED [100%]
+
+============================== 8 passed in 4.04s ==============================

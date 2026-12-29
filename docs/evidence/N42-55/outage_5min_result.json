@@ -1,0 +1,155 @@
+{
+  "ticket": "N42-55",
+  "correlation_scope": "replay:n42-55-drill-e29011e7",
+  "container": "n42-55-drill-db",
+  "config": {
+    "batch_size": 100,
+    "flush_interval_seconds": 1.0,
+    "max_retries": 3,
+    "retry_backoff_seconds": 0.5,
+    "effective_max_buffer_size": 1000,
+    "shutdown_timeout_seconds": 10.0
+  },
+  "timing": {
+    "outage_start_utc": "2026-12-22T14:50:03.528620+00:00",
+    "db_recovered_utc": "2026-12-22T14:55:04.911938+00:00",
+    "outage_duration_seconds": 301.38,
+    "worker_recovery_seconds": 1.185
+  },
+  "counts": {
+    "sent_total": 150,
+    "pre_outage_sent": 100,
+    "during_outage_sent": 50,
+    "worker_persisted_total": 150,
+    "worker_failed_events_total": 50,
+    "worker_dead_letter_events_total": 0,
+    "worker_reconciled_duplicates_total": 0,
+    "shutdown_unpersisted_count": 0,
+    "db_raw_syslogs_total": 150,
+    "db_raw_status_counts": {
+      "success": 150
+    },
+    "db_events_total": 150,
+    "missing_count": 0,
+    "duplicate_count": 0,
+    "locator_match": true
+  },
+  "timeline": [
+    {
+      "phase": "pre_outage_committed",
+      "utc": "2026-12-22T14:50:03.528602+00:00",
+      "persisted_total": 100,
+      "batches_committed_total": 1
+    },
+    {
+      "phase": "db_stopped",
+      "utc": "2026-12-22T14:50:03.528620+00:00",
+      "container": "n42-55-drill-db"
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:50:34.229987+00:00",
+      "elapsed_seconds": 30.7,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 10,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:51:04.239011+00:00",
+      "elapsed_seconds": 60.71,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 17,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:51:34.249614+00:00",
+      "elapsed_seconds": 90.72,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 24,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:52:04.263538+00:00",
+      "elapsed_seconds": 120.73,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 30,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:52:34.273782+00:00",
+      "elapsed_seconds": 150.75,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 36,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:53:04.282306+00:00",
+      "elapsed_seconds": 180.75,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 43,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:53:34.282498+00:00",
+      "elapsed_seconds": 210.75,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 50,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:54:04.297909+00:00",
+      "elapsed_seconds": 240.77,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 56,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:54:34.299757+00:00",
+      "elapsed_seconds": 270.77,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 63,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "during_outage_sample",
+      "utc": "2026-12-22T14:55:03.533257+00:00",
+      "elapsed_seconds": 300.0,
+      "queue_size": 0,
+      "persisted_total": 100,
+      "batches_failed_total": 1,
+      "retried_batches_total": 69,
+      "dead_letter_events_total": 0
+    },
+    {
+      "phase": "db_recovered",
+      "utc": "2026-12-22T14:55:04.911938+00:00",
+      "outage_duration_seconds": 301.38
+    }
+  ]
+}

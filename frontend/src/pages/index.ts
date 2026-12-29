@@ -4,3 +4,4 @@ export * from './AlertSearchPage';
 export * from './DeviceStatsPage';
 export * from './CorrelationAlertsPage';
 export * from './ReportsPage';
+export * from './LoginPage';

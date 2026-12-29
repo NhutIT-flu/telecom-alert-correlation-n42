@@ -38,7 +38,7 @@ def diagnostic(target=1, *, verified=True, number=9):
                 "related_event_received_at": (BASE + timedelta(seconds=1)).isoformat(),
                 "down_reason": "hold_timer_expired",
             },
-            "source_metadata": {"bgp_diagnostic_link_verified": verified},
+            "source_metadata": {**event(15).source_metadata, "bgp_diagnostic_link_verified": verified},
         }
     )
 
@@ -171,8 +171,15 @@ def draft(**changes):
     return row
 
 
+def gated_registrations():
+    return tuple(
+        replace(binding, activation_supported=False) if binding.handler_key == "bgp_peer_down" else binding
+        for binding in default_registrations()
+    )
+
+
 def test_registry_retains_valid_draft_but_cannot_enable_before_gate():
-    registry = RuleRegistry(default_registrations())
+    registry = RuleRegistry(gated_registrations())
     snapshot = registry.load([draft()], scope="live")
     assert not snapshot.rules and len(snapshot.drafts) == 1
     with pytest.raises(RegistryError, match="unpublished Major draft"):
@@ -183,7 +190,31 @@ def test_registry_retains_valid_draft_but_cannot_enable_before_gate():
 @pytest.mark.parametrize("changes", [{"alert_severity": 4}, {"definition": {}}, {"activated_at": BASE}])
 def test_invalid_bgp_draft_rejected(changes):
     with pytest.raises(RegistryError):
-        RuleRegistry(default_registrations()).load([draft(**changes)], scope="live")
+        RuleRegistry(gated_registrations()).load([draft(**changes)], scope="live")
+
+
+def test_default_registry_can_publish_valid_bgp_after_activation_gate():
+    registry = RuleRegistry(default_registrations())
+    snapshot = registry.load([draft()], scope="live")
+    assert not snapshot.rules and len(snapshot.drafts) == 1
+    published = registry.load([draft(enabled=True, activated_at=BASE)], scope="live")
+    assert not published.drafts and len(published.rules) == 1
+    assert published.rules[0].handler_key == "bgp_peer_down"
+    assert published.rules[0].enabled
+
+
+def test_default_registry_rejects_invalid_published_bgp():
+    with pytest.raises(RegistryError):
+        RuleRegistry(default_registrations()).load(
+            [draft(enabled=True, activated_at=BASE, definition={})], scope="live"
+        )
+
+
+def test_default_registry_requires_explicit_lab_activation(monkeypatch):
+    monkeypatch.delenv("N42_BGP_LAB_DEVICE_IDS", raising=False)
+    registry = RuleRegistry(default_registrations())
+    with pytest.raises(RegistryError, match="unpublished Major draft"):
+        registry.load([draft(enabled=True, activated_at=BASE)], scope="live")
 
 
 def test_late_requires_loader_and_full_coverage():
@@ -227,7 +258,7 @@ def test_inferred_time_requires_verified_proof():
         "clock_check_passed": True,
         "added_components": ["year", "timezone"],
     }
-    verified = raw.model_copy(update={"source_metadata": {"time_inference": proof}})
+    verified = raw.model_copy(update={"source_metadata": {**raw.source_metadata, "time_inference": proof}})
     result = runtime.evaluate(h.initialize(context()), context(), event=verified, clock_verified=True)
     assert result.evaluation_status == "READY" and result.state.phase == "WAITING"
     assert (
@@ -312,7 +343,7 @@ def test_bounded_sql_history_reader_uses_applied_prefix():
 
         def fetchall(self):
             e = event(0)
-            metadata = {"normalization_schema_version": 1, "parser_revision": "test"}
+            metadata = {**e.source_metadata, "normalization_schema_version": 1, "parser_revision": "test"}
             return [
                 (
                     e.event_id,

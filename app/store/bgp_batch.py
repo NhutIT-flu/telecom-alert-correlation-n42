@@ -26,8 +26,33 @@ def restore_bgp_checkpoint(row):
     return state
 
 
-def timer_safe(cursor, scope, group, rule_id, frontier, event=None, *, staged=()):
+def timer_safe(cursor, scope, group, rule_id, frontier, event=None, *, staged=(), anchor=None):
     values = dict(group.values)
+    from app.services.bgp_profile import profile_allowed
+
+    if not profile_allowed("lab-adjchange-v1", values["device_id"]):
+        return False
+    # Legacy checkpoints without proven input cannot activate after deployment.
+    cursor.execute(
+        """SELECT 1 FROM events WHERE correlation_scope=%s AND device_id=%s
+        AND attributes->>'routing_instance'=%s AND attributes->>'peer_ip'=%s
+        AND source_metadata->>'bgp_profile'='lab-adjchange-v1'
+        AND source_metadata->'bgp_profile_verified'='true'::jsonb
+        AND event_time<=%s
+        AND (%s::uuid IS NULL OR (id=%s::uuid AND received_at=%s)) LIMIT 1""",
+        (
+            scope,
+            values["device_id"],
+            values["routing_instance"],
+            values["peer_ip"],
+            frontier,
+            str(anchor.event_id) if anchor else None,
+            str(anchor.event_id) if anchor else None,
+            anchor.received_at if anchor else None,
+        ),
+    )
+    if cursor.fetchone() is None:
+        return False
     staged_json = json.dumps(
         [{"event_id": str(row.event_id), "received_at": row.received_at.isoformat()} for row in staged]
     )
@@ -257,6 +282,7 @@ def evaluate_bgp_event(transaction, candidate, group, event, decision, clock_ver
         frontier if staged else min(state.deadline, frontier) if state.deadline else frontier,
         event,
         staged=staged,
+        anchor=state.start_locator or SimpleNamespace(event_id=event.event_id, received_at=event.received_at),
     )
     context = EvaluationContext(
         group,
@@ -412,7 +438,7 @@ def run_bgp_deadlines(store, cursor, decision, *, limit=100, touched=None):
             if touched is not None:
                 touched.add(group)
             continue
-        if not timer_safe(cursor, store.scope, group, rule_id, state.deadline):
+        if not timer_safe(cursor, store.scope, group, rule_id, state.deadline, anchor=state.start_locator):
             continue
         config = BgpDefinition.model_validate(definition)
         rule = SimpleNamespace(

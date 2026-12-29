@@ -27,7 +27,7 @@
 ### 2.1. Môi trường máy nhận (BE1)
 - **Hệ điều hành:** Windows (PowerShell 5.1), đã mở Windows Defender Firewall Inbound Rule `N42-Syslog-UDP-5514` (UDP `5514`, Profile `All`, `Enabled=Yes`).
 - **Python & thư viện:** `D:\hkdn\.venv\Scripts\python.exe` — `Python 3.14.7`, `fastapi 0.162.4`, `uvicorn 0.54.0`.
-- **Kiểm tra unit test trước khi chạy:** `pytest tests/test_udp_ingestion.py -v` → **44 passed** (bằng chứng đầy đủ tại [n42-76-pytest-udp.txt](evidence/n42-76/n42-76-pytest-udp.txt)).
+- **Kiểm tra unit test trước khi chạy:** `pytest tests/test_udp_ingestion.py -v` → **44 passed** (bằng chứng đầy đủ tại [n42-76-pytest-udp.txt](../../N42-CICD/evidence/n42-76/n42-76-pytest-udp.txt)).
 
 ### 2.2. Thông số cấu hình Receiver (`app/main.py` / `app/receiver/server.py`)
 
@@ -102,12 +102,12 @@ Tất cả bản tin bên dưới đều được thu trên **PID `12888` sau kh
 ### 4.2. Làm rõ mất gói UP ở lượt đầu (`seq 35–40`) và xác nhận lượt retest cuối (`seq 41–48`)
 - **Bằng chứng quan sát ở lượt 1 Ca Up (sau thao tác `no shutdown` lúc `07:36:37 UTC` theo XRv):**
   - Trên console XRv đã hiển thị rõ hai dòng `%PKT_INFRA-LINK-3-UPDOWN` (`07:36:37.085` → `Down` và `07:36:37.115` → `Up`) và `show ipv4 interface brief` xác nhận `GigabitEthernet0/0/0/0` ở trạng thái `Up/Up`.
-  - Tuy nhiên, đối chiếu cả hai tệp [n42-76-relay-forward.log](evidence/n42-76/n42-76-relay-forward.log) và [n42-76-after-restart.log](evidence/n42-76/n42-76-after-restart.log) cho thấy máy nhận **chỉ nhận được** `seq 35` (`07:39:35.470 UTC`, `LINK-3-UPDOWN Down`) và `seq 40` (`07:39:47.812 UTC`, `CONFIG_I`).
+  - Tuy nhiên, đối chiếu cả hai tệp [n42-76-relay-forward.log](../../N42-CICD/evidence/n42-76/n42-76-relay-forward.log) và [n42-76-after-restart.log](../../N42-CICD/evidence/n42-76/n42-76-after-restart.log) cho thấy máy nhận **chỉ nhận được** `seq 35` (`07:39:35.470 UTC`, `LINK-3-UPDOWN Down`) và `seq 40` (`07:39:47.812 UTC`, `CONFIG_I`).
   - **Số thứ tự bản tin bị thiếu ở cả relay forwarder lẫn receiver:** **`seq 36`, `seq 37`, `seq 38`, `seq 39`** (bao gồm các bản tin `LINEPROTO-5-UPDOWN Down`, `LINK-3-UPDOWN Up`, `LINEPROTO-5-UPDOWN Up` và `DB_COMMIT`).
   - **Đánh giá nguyên nhân:** Cùng thời điểm, phiên web PNETLab/Guacamole hiện cảnh báo `The network connection to the Guacamole server appears unstable`. Tuy nhiên, do **không bắt PCAP trực tiếp tại máy chủ relay PNETLab**, chưa xác minh được gói `seq 36–39` bị rơi trên chặng `XRv → relay` hay chặng UDP Tailscale `relay → máy BE1` (ghi nhận nguyên nhân chưa xác minh hoàn toàn; không có drop/lỗi nào xảy ra bên trong ứng dụng Receiver vì relay forwarder không nhận được các gói này).
 - **Xác nhận lượt retest cuối (`seq 41–48`, từ `07:43:47 UTC` đến `07:44:26 UTC`):**
   - Thực hiện retest 1 chu kỳ đầy đủ `shutdown`/`commit` → `no shutdown`/`commit` trên cùng phiên Receiver PID `12888` (sau restart).
-  - Cả [n42-76-relay-forward.log](evidence/n42-76/n42-76-relay-forward.log) và [n42-76-after-restart.log](evidence/n42-76/n42-76-after-restart.log) xác nhận **nhận liên tục 8/8 sequence (`seq 41, 42, 43, 44, 45, 46, 47, 48`), 0 sequence thiếu**, gồm:
+  - Cả [n42-76-relay-forward.log](../../N42-CICD/evidence/n42-76/n42-76-relay-forward.log) và [n42-76-after-restart.log](../../N42-CICD/evidence/n42-76/n42-76-after-restart.log) xác nhận **nhận liên tục 8/8 sequence (`seq 41, 42, 43, 44, 45, 46, 47, 48`), 0 sequence thiếu**, gồm:
     - **Ca Down (1/1):** `seq 41` (`168 bytes`, `Administratively Down`, `state=DOWN`, `parse_status=parsed`) + `seq 42` (`DB_COMMIT`).
     - **Ca Up (4/4):** `seq 43` (`150 bytes`, `LINK-3-UPDOWN Down`), `seq 44` (`172 bytes`, `LINEPROTO-5-UPDOWN Down`), `seq 45` (`148 bytes`, `LINK-3-UPDOWN Up`, `state=UP`), `seq 46` (`170 bytes`, `LINEPROTO-5-UPDOWN Up`, `state=UP`) + `seq 47` (`DB_COMMIT`), `seq 48` (`CONFIG_I`).
   - Tất cả đều `parse_status=parsed`, `parse_error=None`, `payload_truncated=False`; cổng `GigabitEthernet0/0/0/0` được khôi phục về `Up/Up`.
@@ -147,10 +147,10 @@ INFO:     127.0.0.1:10471 - "GET /api/health HTTP/1.1" 200 OK
 
 | Tệp bằng chứng | Nội dung |
 | --- | --- |
-| [n42-76-initial-err.log](evidence/n42-76/n42-76-initial-err.log) | Log khởi động lần 1 (PID `10308`), bind `0.0.0.0:5514`, `SO_RCVBUF=4194304`, `/api/health` 200 OK trước khi dừng. |
-| [n42-76-after-restart.log](evidence/n42-76/n42-76-after-restart.log) | Log đầy đủ sau restart (PID `12888`): bản tin thử (`seq 31–32`), Ca Down lượt 1 (`seq 33`), lượt Up đầu thiếu gói (`seq 35, 40`) và **lượt retest cuối đủ 1/1 Down (`seq 41`) + 4/4 Up (`seq 43–46`)**. |
-| [n42-76-relay-forward.log](evidence/n42-76/n42-76-relay-forward.log) | Log đăng ký `HELLO` (`DA_KET_NOI_SYSLOG_THANH_CONG`) và từng gói UDP chuyển tiếp từ `<PNETLAB_RELAY_TAILSCALE>:5514` sang `127.0.0.1:5514` (đã thay IP Tailscale thật bằng placeholder). |
-| [n42-76-pytest-udp.txt](evidence/n42-76/n42-76-pytest-udp.txt) | Kết quả chạy `pytest tests/test_udp_ingestion.py -v` (**44 passed**, 0 failed). |
+| [n42-76-initial-err.log](../../N42-CICD/evidence/n42-76/n42-76-initial-err.log) | Log khởi động lần 1 (PID `10308`), bind `0.0.0.0:5514`, `SO_RCVBUF=4194304`, `/api/health` 200 OK trước khi dừng. |
+| [n42-76-after-restart.log](../../N42-CICD/evidence/n42-76/n42-76-after-restart.log) | Log đầy đủ sau restart (PID `12888`): bản tin thử (`seq 31–32`), Ca Down lượt 1 (`seq 33`), lượt Up đầu thiếu gói (`seq 35, 40`) và **lượt retest cuối đủ 1/1 Down (`seq 41`) + 4/4 Up (`seq 43–46`)**. |
+| [n42-76-relay-forward.log](../../N42-CICD/evidence/n42-76/n42-76-relay-forward.log) | Log đăng ký `HELLO` (`DA_KET_NOI_SYSLOG_THANH_CONG`) và từng gói UDP chuyển tiếp từ `<PNETLAB_RELAY_TAILSCALE>:5514` sang `127.0.0.1:5514` (đã thay IP Tailscale thật bằng placeholder). |
+| [n42-76-pytest-udp.txt](../../N42-CICD/evidence/n42-76/n42-76-pytest-udp.txt) | Kết quả chạy `pytest tests/test_udp_ingestion.py -v` (**44 passed**, 0 failed). |
 
 ---
 
