@@ -7,9 +7,9 @@
 | Ngày cập nhật | 29/12/2026 |
 | Nhánh làm việc | `feature/N42-50-github-actions-ci-update` (đã merge `origin/main` tới `0bf3b81`) |
 | Truy vết & tham chiếu | `AC-08` · `NFR-06` · `TC-OPS-002` · `TC-SEC-001/003` · `N42-10` · `N42-37` · `N42-69` · PR `#77` |
-| Trạng thái hiện tại | **In Progress** — Đã xử lý Điểm 1 review PR `#77` (tạo role `n42_pipeline_app`, bật `--forbid-skipped` cho `storage-timescaledb`, đồng bộ `test_n42_55_db_failover_integrity.py` từ `main`); chờ push chạy Positive run mới và chạy 2 Negative probe trên Draft PR kiểm chứng trước khi gửi review lại. |
+| Trạng thái hiện tại | **Ready for Re-review (giai đoạn đầu sprint)** — Đã xử lý đủ 2 điểm review PR `#77`: (1) tạo role `n42_pipeline_app` và bật `--forbid-skipped` cho `storage-timescaledb` (`test_app_role_cannot_rewrite_security_audit` **PASSED**, `46/46`, `0 skipped` tại `edd2485`), (2) hoàn tất 2 ca Negative probe độc lập trên nhánh `feature/N42-50-ci-negative-probe` / PR `#81` (đã đóng). Còn chờ QA (`Kiệt`) kiểm độc lập cấu hình required status check `Code Quality & Automated Tests` trên `main` và lượt chạy chốt cuối sau `N42-44`/`N42-45` (mốc `14/01/2027`). |
 
-> Lưu ý: Tài liệu này bổ sung phần thay đổi thuộc phạm vi **N42-50**; không ghi đè hồ sơ gốc [docs/GITHUB_ACTIONS_GUIDE.md](../docs/GITHUB_ACTIONS_GUIDE.md) của QA (`N42-10`). Không khẳng định CI GitHub Actions đã pass hoặc branch protection đã xác minh cho đến khi có run URL và SHA chạy thật trên GitHub.
+> Lưu ý: Tài liệu này bổ sung phần thay đổi thuộc phạm vi **N42-50**; không ghi đè hồ sơ gốc [docs/GITHUB_ACTIONS_GUIDE.md](../docs/GITHUB_ACTIONS_GUIDE.md) của QA (`N42-10`). Mọi số liệu GitHub Actions bên dưới được trích trực tiếp từ run URL và log thực thi thật; các hạng mục thuộc quyền Admin GitHub Settings được ghi nhận trung thực để TL/QA xác nhận độc lập.
 
 ---
 
@@ -41,37 +41,49 @@
 
 ---
 
-## 3. Kết quả kiểm thử local (25/12/2026 — Windows, `.venv` Python 3.14.7)
+## 3. Kết quả kiểm thử local (29/12/2026 — Windows, `.venv` Python 3.14.7)
 
 | Hạng mục kiểm tra | Lệnh thực thi | Kết quả | Ghi chú |
 | --- | --- | --- | --- |
 | Flake8 | `python -m flake8 app tests tools --count --statistics` | **PASS** (`0` lỗi) | Theo `.flake8` |
-| Black | `python -m black --check --diff app tests tools` | **PASS** (`224` file đạt chuẩn) | Theo `pyproject.toml` |
-| Security scan (`TC-SEC-001`) | `python tools/check_sensitive.py .` | **PASS** (`726` file, an toàn) | Không lộ credential/IP thật |
-| Unit test CI & Security | `python -m pytest tests/test_ci_checks.py tests/test_check_sensitive.py -q` | **PASS** (`18 passed, 3125 subtests passed`) | Gồm 4 test hồi quy cho `summarize` |
-| Nhóm `correlation-unit` | `pytest <12 files> --junitxml=...` + `ci_checks.py summarize --forbid-skipped` | **PASS** (`209 passed, 0 failed, 0 skipped`) | Khớp 0 skip |
+| Black | `python -m black --check --diff app tests tools` | **PASS** (`227` file đạt chuẩn) | Theo `pyproject.toml` |
+| Security scan (`TC-SEC-001`) | `python tools/check_sensitive.py .` | **PASS** (`760` file, an toàn) | Không lộ credential/IP thật |
+| AI Kit validation | `python n42-ai-kit/scripts/validate.py` | **PASS** (`0` lỗi) | 5 cảnh báo template sẵn có |
+| Unit test CI, Security & `correlation-unit` | `python -m pytest tests/test_ci_checks.py tests/test_check_sensitive.py <12 correlation files> -q` | **PASS** (`241 passed, 3125 subtests passed, 0 skipped`) | Gồm 4 test hồi quy `summarize` + 223 test `correlation-unit` |
 | Đối chiếu `subTest` (`tests/test_lab_control.py`) | `pytest tests/test_lab_control.py` + `ci_checks.py summarize --pytest-exit 1` | **PASS (đối chiếu đếm)** | XML `failures=33` khớp `SUMMARY failed=33`, bảo toàn exit code `1` |
-| Kiểm tra YAML & overlap `ci.yml` | `yaml.safe_load` + kiểm tra 45 đường dẫn file + tập `--ignore` | **PASS** | `0` file thiếu; `12/12` file `correlation-unit` nằm trong `--ignore` của `unit-tests` |
-
-### Phần chưa kiểm chứng ở local (cần chạy trên GitHub Actions `ubuntu-24.04`)
-- Thực thi thực tế job `rule-db` (34 file PostgreSQL/TimescaleDB, trong đó xác minh `test_app_role_cannot_rewrite_security_audit` PASS với `0 skipped` dưới `--forbid-skipped`) và toàn bộ `unit-tests` trên runner Linux `ubuntu-24.04` Python 3.12.
-- *(Ghi nhận môi trường Windows local: khi chạy thử toàn bộ `unit-tests` trên Windows có 21 ca fail thuộc môi trường/code sẵn có ở `tests/test_generator.py` (`WinError 10053`) và `tests/test_lab_control.py`, không liên quan tới các file thay đổi của N42-50; kết quả chuẩn đối chiếu trực tiếp trên runner Linux `ubuntu-24.04`.)*
+| Kiểm tra YAML & overlap `ci.yml` | `yaml.safe_load` + `ast.parse` bước `db-role` + kiểm tra 46 đường dẫn file | **PASS** | `0` file thiếu; `12` `correlation-unit` + `25` `postgres-core` + `9` `storage-timescaledb` đều nằm trong `--ignore` của `unit-tests` |
 
 ---
 
-## 4. Kế hoạch & bảng theo dõi bằng chứng GitHub Actions (`TC-OPS-002`, `TC-SEC-003`)
+## 4. Bằng chứng thực thi trên GitHub Actions (`ubuntu-24.04`, Python 3.12, TimescaleDB pg16)
 
-### 4.1. Bảng bằng chứng cần điền sau khi chạy thật trên GitHub Actions
-*(Cập nhật đầy đủ trước khi gửi re-review PR `#77` và bàn giao QA `Kiệt` kiểm độc lập.)*
+### 4.1. Tổng hợp các lượt chạy Positive & Negative (`TC-OPS-002`, `TC-SEC-003`)
 
-| Lượt chạy | Nhánh / PR | Commit SHA | Run URL | Exit code / Kết quả job | Gate `Code Quality & Automated Tests` & Trạng thái Merge |
+| Lượt chạy | Nhánh / PR | Commit SHA (Head / PR Merge SHA) | Run URL (`pull_request` / `push`) | Kết quả chi tiết & Exit code | Gate `Code Quality & Automated Tests` & Trạng thái Merge |
 | --- | --- | --- | --- | --- | --- |
-| Positive (lần 1 — đã review) | `feature/N42-50-github-actions-ci-update` / PR `#77` | `a1465f3` | Đã chạy (6/6 xanh, còn 1 skip ở `test_app_role_cannot_rewrite_security_audit`) | `correlation-unit` 223 pass · `unit-tests` 704 pass / 15 skip · `postgres-core` 284 pass · `storage-timescaledb` 33 pass / 1 skip | Pass — Lead yêu cầu bỏ skip quyền DB và bổ sung 2 ca Negative |
-| Positive (lần 2 — sau sửa) | `feature/N42-50-github-actions-ci-update` / PR `#77` | *(chờ push)* | *(chờ run)* | *(chờ xác nhận `test_app_role_cannot_rewrite_security_audit` PASS, `storage-timescaledb` 0 skip)* | *(chờ xác nhận)* |
-| Negative 1 (`TC-OPS-002` — Test fail) | `feature/N42-50-ci-negative-probe` / Draft PR tạm | *(chờ chạy)* | *(chờ run)* | *(chờ xác nhận job `tests` fail, mã thoát != 0)* | *(chờ xác nhận gate đỏ & GitHub chặn Merge)* |
-| Negative 2 (`TC-SEC-003` — Security scan fail) | `feature/N42-50-ci-negative-probe` / Draft PR tạm | *(chờ chạy)* | *(chờ run)* | *(chờ xác nhận job `security` fail, mã thoát `1`)* | *(chờ xác nhận gate đỏ & GitHub chặn Merge)* |
+| **Positive (lần 1 — trước review)** | `feature/N42-50-github-actions-ci-update` / [PR #77](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/77) | `a1465f3f339c` | Run trước sửa (6/6 xanh) | `correlation-unit` 223 pass · `unit-tests` 704 pass / 15 skip · `postgres-core` 284 pass · `storage-timescaledb` 33 pass / **1 skip** (`test_app_role_cannot_rewrite_security_audit`) | **SUCCESS** — Lead Request Changes xử lý 1 skip quyền DB và bổ sung 2 ca Negative |
+| **Positive (lần 2 — sau sửa Điểm 1 & đồng bộ `main`)** | `feature/N42-50-github-actions-ci-update` / [PR #77](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/77) | Head: `edd24854f3ea5aa9ad8588786a244e773caccde8`<br>PR merge: `3cdb8b36a22ce62b9049c73e87133970563c1455` | PR: [52474032914](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52474032914)<br>Push: [52474029542](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52474029542) | **6/6 job SUCCESS** (`0` lỗi):<br>• `correlation-unit`: **223/223 pass, 0 skip** (`--forbid-skipped`)<br>• `unit-tests`: **692 pass, 0 fail, 15 skip** (6 ca `N42-35` + 9 ca `N42-73` cần QA lab ngoài)<br>• `postgres-core`: **284/284 pass, 0 skip** (`--forbid-skipped`)<br>• `storage-timescaledb`: **46/46 pass, 0 skip** (`--forbid-skipped`), `n42_pipeline_app` đã provision và `test_app_role_cannot_rewrite_security_audit` **PASSED** | **SUCCESS** (`quality`, `security`, `tests`, `smoke`, `rule-db` đều `success`) |
+| **Negative 1 (`TC-OPS-002` — Test cố tình fail)** | `feature/N42-50-ci-negative-probe` / [PR #81](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/81) *(Closed, không merge)* | Head: `952f3d66b2db5604849e974c8659e3049dd300ef`<br>PR merge: `817ca3e0dfedb2a46a65d116ff7c09be2f317910` | PR: [52475217073](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52475217073)<br>Push: [52475057172](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52475057172) | Chỉ `tests` fail (`tests/test_n42_50_negative_probe.py::test_intentional_ci_failure_probe FAILED`; `unit-tests`: `708 total \| 692 pass \| 1 fail \| 15 skip`; **exit code `1`**). 4 job còn lại (`quality`, `security`, `smoke`, `rule-db`) đều `success`. | **FAILURE** (**exit code `1`** — `tests: failure`). PR `#81` hiển thị **Merging is blocked** (`mergeStateStatus: BLOCKED`). |
+| **Negative 2 (`TC-SEC-003` — Security scan fail với mẫu giả)** | `feature/N42-50-ci-negative-probe` / [PR #81](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/pull/81) *(Closed, không merge)* | Head: `7338cad3602274c59e10fa3d75acea62700e1718` | PR: [52476637717](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52476637717)<br>Push: [52476628651](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52476628651) | Chỉ `security` fail (`[CẢNH BÁO] Lộ mật khẩu trong code tại N42-CICD/n42_50_synthetic_security_probe.txt:2` → `[!] PHÁT HIỆN: Có 1 điểm...`; **exit code `1`**). 4 job còn lại (`quality`, `tests`, `smoke`, `rule-db`) đều `success`. | **FAILURE** (**exit code `1`** — `security: failure`). PR `#81` hiển thị **Merging is blocked** (`mergeStateStatus: BLOCKED`). |
 
-### 4.2. Phụ thuộc chờ lượt chạy chốt cuối (mốc `14/01/2027`)
+### 4.2. Trích log xác minh ca kiểm quyền Audit Log trên TimescaleDB (`edd2485`, Run [52474032914](https://github.com/NhutIT-flu/telecom-alert-correlation-n42/actions/runs/52474032914))
+```text
+PostgreSQL & TimescaleDB integration | Provision least-privilege app role in test DB:
+  Provisioned least-privilege role n42_pipeline_app (NOSUPERUSER, NOCREATEDB, NOCREATEROLE).
+PostgreSQL & TimescaleDB integration | Storage, auth & TimescaleDB integration tests:
+  tests/test_user_auth.py::test_app_role_cannot_rewrite_security_audit PASSED [ 21%]
+  ### CI Test Summary: `storage-timescaledb` (`3cdb8b36a22c`)
+  | `storage-timescaledb` | `3cdb8b36a22ce62b9049c73e87133970563c1455` | 46 | 46 | 0 | 0 | 0 | 0 |
+```
+
+### 4.3. Ghi nhận trung thực về Branch Protection trên `main` (cần TL/QA kiểm tra độc lập)
+- Trên PR `#81`, GitHub khóa nút **Merge pull request** (`mergeStateStatus: BLOCKED`, hiển thị **Merging is blocked**).
+- Tuy nhiên, trên giao diện PR `#81` ở cả 2 ca Negative:
+  - Dòng lý do chặn merge hiển thị *"New changes require approval from someone other than the last pusher"* (`Review required`).
+  - **Không thấy nhãn `Required`** bên cạnh check `N42 CI Pipeline / Code Quality & Automated Tests (pull_request)`. Tài khoản BE1 không có quyền Admin đọc Branch Protection settings qua GitHub API (`branches/main/protection/required_status_checks` trả `404`, `rules/branches/main` trả `[]`).
+- **Đề nghị phối hợp:** Nhờ TL (`Nhựt`) và QA (`Kiệt`) kiểm tra trực tiếp trong **GitHub Settings → Branches → Branch protection rules của `main`** để xác nhận đã bật **`Require status checks to pass before merging`** và gắn đúng check **`Code Quality & Automated Tests`** làm required status check (bật bổ sung nếu chưa tick).
+
+### 4.4. Phụ thuộc chờ lượt chạy chốt cuối (mốc `14/01/2027`)
 - `N42-44` (`[BE3] [Tương quan] - Phát hiện sự cố Link Flap`) — hiện `To Do` (Minh - BE3).
 - `N42-45` (`[BE3] [Tương quan] - Gom cảnh báo mất nguồn điện và cảnh báo SYN Flood từ log có sẵn`) — hiện `To Do` (Minh - BE3).
 - Khi BE3 merge test của `N42-44` và `N42-45` vào `main`, đồng bộ lại nhánh `N42-50` để chạy lượt cuối và bàn giao QA (`Kiệt`) kiểm độc lập trước khi đề xuất `Done`.
