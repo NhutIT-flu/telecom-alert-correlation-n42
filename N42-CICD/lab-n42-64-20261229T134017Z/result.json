@@ -1,0 +1,66 @@
+{
+  "run_id": "20261229T134017Z",
+  "started_at_utc": "2026-12-29T13:40:17.962545+00:00",
+  "status": "PASS",
+  "checks": [
+    {
+      "case": "real_udp_grouping_and_missing_mac",
+      "result": "PASS",
+      "alerts": 2,
+      "evidence": 4
+    },
+    {
+      "case": "wall_clock_quiet_300s_no_auto_close",
+      "result": "PASS",
+      "recovery_effective_at": [
+        "2026-12-29 13:45:28.476642+00:00",
+        "2026-12-29 13:45:28.777700+00:00"
+      ]
+    },
+    {
+      "case": "recurrence_same_id_and_unknown_vlan_rejected",
+      "result": "PASS",
+      "alerts": 2,
+      "evidence": 5
+    }
+  ],
+  "commit": "c768c21ef826cc18c17b4e1f712870b7c079bb1c",
+  "runtime_images": {
+    "db": "sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731",
+    "app": "sha256:4f79dc7c36b49431a196973a423b099bd1b1a247c952ec21febb283e3d225566"
+  },
+  "containers": {
+    "db": "n42-64-live-db",
+    "api": "n42-64-live-api",
+    "worker": "n42-64-live-worker"
+  },
+  "network": "n42-64-live-net",
+  "endpoints": {
+    "db": "127.0.0.1:65464/n42_64_lab",
+    "http": "http://127.0.0.1:18064",
+    "udp": "127.0.0.1:15564"
+  },
+  "phase": "COMPLETE",
+  "updated_at_utc": "2026-12-29T13:45:44.659912+00:00",
+  "clock_probe": {
+    "host_before": "2026-12-29T13:40:21.948931+00:00",
+    "db": "2026-12-29T13:40:21.953118+00:00",
+    "host_after": "2026-12-29T13:40:21.953862+00:00",
+    "observed_bound_ms": 4.186999999999999,
+    "configured_margin_ms": 1000,
+    "scope": "same-host synthetic lab only"
+  },
+  "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+  "activated_at": "2026-12-29T13:40:26.483042+00:00",
+  "allowed_udp_sources": [
+    "172.19.0.1"
+  ],
+  "api": "http://127.0.0.1:18064",
+  "expected_quiet_deadline": "2026-12-29T13:45:28.777700+00:00",
+  "deadline": "2026-12-29T13:45:28.777700+00:00",
+  "remaining_seconds": 0,
+  "health": "running",
+  "finished_at_utc": "2026-12-29T13:45:44.659912+00:00",
+  "note": "Synthetic localhost UDP only; lab containers left running. VLAN300 intentionally creates an unresolved diagnostic guard. No shared container/DB was modified.",
+  "result": "PASS"
+}

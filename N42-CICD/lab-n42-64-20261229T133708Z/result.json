@@ -1,0 +1,25 @@
+{
+  "run_id": "20261229T133708Z",
+  "started_at_utc": "2026-12-29T13:37:08.522921+00:00",
+  "status": "FAIL",
+  "checks": [],
+  "commit": "c768c21ef826cc18c17b4e1f712870b7c079bb1c",
+  "runtime_images": {
+    "db": "sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731",
+    "app": "sha256:4f79dc7c36b49431a196973a423b099bd1b1a247c952ec21febb283e3d225566"
+  },
+  "containers": {
+    "db": "n42-64-live-db",
+    "api": "n42-64-live-api",
+    "worker": "n42-64-live-worker"
+  },
+  "network": "n42-64-live-net",
+  "endpoints": {
+    "db": "127.0.0.1:65464/n42_64_lab",
+    "http": "http://127.0.0.1:18064",
+    "udp": "127.0.0.1:15564"
+  },
+  "phase": "FAILED",
+  "updated_at_utc": "2026-12-29T13:38:09.751592+00:00",
+  "error": "Condition did not become ready within 60s; last=None"
+}

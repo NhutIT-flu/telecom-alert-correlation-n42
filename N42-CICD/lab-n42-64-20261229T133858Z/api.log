@@ -1,0 +1,8 @@
+INFO:     172.19.0.1:36284 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:34584 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     Started server process [1]
+INFO:     Waiting for application startup.
+2026-12-29 13:39:04,589 WARNING app.receiver.server: OS capped SO_RCVBUF: requested=4194304, expected_min_readback=8388608, actual=425984 (on Linux check net.core.rmem_max)
+2026-12-29 13:39:04,590 INFO app.receiver.server: Syslog UDP Receiver listening on 0.0.0.0:5514 (queue_size=10000, requested_SO_RCVBUF=4194304, actual_SO_RCVBUF=425984)
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)

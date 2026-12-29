@@ -1,0 +1,18 @@
+[
+  {
+    "sent_at": "2026-12-29T13:40:27.874599+00:00",
+    "payload": "<132>2026-12-29T13:40:27.874599+00:00 nexus-n42-64-lab %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.1234"
+  },
+  {
+    "sent_at": "2026-12-29T13:40:28.175803+00:00",
+    "payload": "<132>2026-12-29T13:40:28.175803+00:00 nexus-n42-64-lab %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100"
+  },
+  {
+    "sent_at": "2026-12-29T13:40:28.476642+00:00",
+    "payload": "<132>2026-12-29T13:40:28.476642+00:00 nexus-n42-64-lab %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan100, sourced by aabb.ccdd.5678"
+  },
+  {
+    "sent_at": "2026-12-29T13:40:28.777700+00:00",
+    "payload": "<132>2026-12-29T13:40:28.777700+00:00 nexus-n42-64-lab %IP-4-DUPADDR: Duplicate address 10.10.5.100 on Vlan200, sourced by aabb.ccdd.9999"
+  }
+]

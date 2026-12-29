@@ -1,0 +1,32 @@
+{
+  "device_id": "00000000-0000-4000-8000-000000000064",
+  "hostname": "nexus-n42-64-lab",
+  "source_metadata": {
+    "registry_schema_version": 1,
+    "status": "active",
+    "vendor": "cisco",
+    "description": null,
+    "allowed_ips": [
+      "172.19.0.1"
+    ],
+    "channels": [
+      "udp"
+    ],
+    "auth": {
+      "token_sha256": null,
+      "token_prefix": null,
+      "rotated_at": null
+    },
+    "time_policy": {
+      "timezone_name": "UTC",
+      "reference_year": 2026,
+      "clock_margin_ms": 1000,
+      "clock_verified": true,
+      "verified_until": "2026-12-30T13:40:22.396577Z"
+    },
+    "interface_layer": null,
+    "reference": "synthetic-loopback-wire-20261229T134017Z",
+    "updated_at": "2026-12-29T13:40:22.396577Z",
+    "updated_by": "N42-64-isolated-lab"
+  }
+}

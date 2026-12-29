@@ -1,0 +1,16 @@
+{
+  "version": "n42-64-lab-20261229T134017Z",
+  "reference": "synthetic-isolated-lab-topology",
+  "entries": [
+    {
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "vlan_id": 100,
+      "vrf": "default"
+    },
+    {
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "vlan_id": 200,
+      "vrf": "tenant-B"
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "task": "N42-64",
+  "application_commit": "c768c21ef826cc18c17b4e1f712870b7c079bb1c",
+  "successful_run": "20261229T134017Z",
+  "status": "PASS",
+  "checks": [
+    {
+      "case": "real_udp_grouping_and_missing_mac",
+      "result": "PASS",
+      "alerts": 2,
+      "evidence": 4
+    },
+    {
+      "case": "wall_clock_quiet_300s_no_auto_close",
+      "result": "PASS",
+      "recovery_effective_at": [
+        "2026-12-29 13:45:28.476642+00:00",
+        "2026-12-29 13:45:28.777700+00:00"
+      ]
+    },
+    {
+      "case": "recurrence_same_id_and_unknown_vlan_rejected",
+      "result": "PASS",
+      "alerts": 2,
+      "evidence": 5
+    }
+  ],
+  "prepared_runs": [
+    "lab-n42-64-20261229T133708Z",
+    "lab-n42-64-20261229T133858Z",
+    "lab-n42-64-20261229T134017Z"
+  ],
+  "validation": {
+    "black_check": "PASS",
+    "flake8": "PASS",
+    "credential_scan": "0 findings; all run passwords excluded"
+  },
+  "excluded": "All *.env credentials remain local and Git-ignored; prior QA handoff files are outside this commit scope.",
+  "artifacts": {
+    "run_n42_64_lab.py": "99101d694b32dc3318389659cf2d631fe1e92279a80e82496b317c786fbc72f9",
+    "N42-64-LAB-README.md": "8b534edf3bd7a2442434625a766d11d628b20d70d93d98176ba955702e0a1b61",
+    "lab-n42-64-20261229T133708Z/db.log": "6d15cf3c7b493c47f58e3589ae3e0717da8a173965fe319a8351f93a27a2115f",
+    "lab-n42-64-20261229T133708Z/existing-containers.json": "790519ce6fe2afad069b81fa98a3467e8ee24fe433e19038fc761d67aab196e2",
+    "lab-n42-64-20261229T133708Z/result.json": "35643249ab7ec0d405b20acd0340c008fa32d37a72bf80dd33b35b61edc2e0b5",
+    "lab-n42-64-20261229T133858Z/api.log": "9c53bba45cb9b389b5edae2bb0d4a001c61d7285bb4b3551dfb5fa2a967af612",
+    "lab-n42-64-20261229T133858Z/db.log": "d0ee4433bee144e5bbd0668fe77dc45d1d33c7763b6e308389fabdb1cefc7433",
+    "lab-n42-64-20261229T133858Z/device-config.json": "d27165e052defc798a1b8875b106b2f4dd4861dcf93113ac17576dfdd4f190f0",
+    "lab-n42-64-20261229T133858Z/existing-containers.json": "790519ce6fe2afad069b81fa98a3467e8ee24fe433e19038fc761d67aab196e2",
+    "lab-n42-64-20261229T133858Z/network-context.json": "c92840b742909e45afb172b6760a3a919469cafcc9feb93872e399fcce50ced0",
+    "lab-n42-64-20261229T133858Z/result.json": "317996e4727391af2d5ee3d03d2462686cd75af48dfaf3ff05d0512601b49e60",
+    "lab-n42-64-20261229T133858Z/source-probe-health.json": "c3cd9f9668b1586efc0273ce857ba12170c785c7ac8db2e92921e57cf9dc852e",
+    "lab-n42-64-20261229T134017Z/01-active.json": "3caf73d570e0a506bca362a12fa47dae2728476ed87056931297f84a858ed1b7",
+    "lab-n42-64-20261229T134017Z/02-recovered.json": "4956872e879ad81a822c8b5dbf6fdf1b6ffafa0f3963f26a8218b0d67ba0a3ea",
+    "lab-n42-64-20261229T134017Z/03-recurrence-and-unknown-domain.json": "27e2ac9db95087eea55b0d123c0bb50f39ad0610e4830d7f6bbb3b003a7b3861",
+    "lab-n42-64-20261229T134017Z/api-evidence-1fdac49d-e45d-40bd-b5e3-9e2146d4cc19.json": "b0b93e0f765d9b99435f85c4e14ad6c6017b58ce466c33f19530b3731cdad8fe",
+    "lab-n42-64-20261229T134017Z/api-evidence-86fde15d-d3fd-49ce-85bf-dbaedfe73615.json": "2f4685829ff27d82de581264053da499d72f265afadbdbac597004de95b8f810",
+    "lab-n42-64-20261229T134017Z/api.log": "1d12530731799196d1639a5c6d945713e510c9448aab974022383b4782833cc4",
+    "lab-n42-64-20261229T134017Z/db.log": "c1dc5d4ef942570c2371adabcc3d2d4a1bfc6ee677acefc24bae1fd3eb8bb8ab",
+    "lab-n42-64-20261229T134017Z/device-config.json": "cbeb3d5b440cf32eccbd4892492ef4cf98d11a9154fe82df734773880569da23",
+    "lab-n42-64-20261229T134017Z/existing-containers.json": "790519ce6fe2afad069b81fa98a3467e8ee24fe433e19038fc761d67aab196e2",
+    "lab-n42-64-20261229T134017Z/network-context.json": "04294fc97f65ecd1393aa30b101e4c965bcdad3bc97e5c2560b7179f4ac962bb",
+    "lab-n42-64-20261229T134017Z/result.json": "9c3cee69564f2a23508faa035c7ede24fc937ae235607279b66fe3facc00dd4c",
+    "lab-n42-64-20261229T134017Z/sent-inputs.json": "1a4f60e8e0a5feb597a610ad17fae35ed462bdeaafa0341abb83ad93874df9ae",
+    "lab-n42-64-20261229T134017Z/source-probe-health.json": "ce73a3f954f86502a38d0ca2654d3ebff274a19f85981638fb15ad0ee6bd7734",
+    "lab-n42-64-20261229T134017Z/worker.log": "9278a04d76f86b2e0117351a7db68ab17c52169f438a270a0c6ffeb1bea54afe"
+  }
+}

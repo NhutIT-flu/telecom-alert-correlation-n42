@@ -1,0 +1,8 @@
+INFO:app.store.postgres_correlation:rule registry applied scope=live before=[] after=[('ip_conflict', '1', True)]
+INFO:__main__:processed 1 correlation events
+INFO:__main__:processed 1 correlation events
+INFO:__main__:processed 1 correlation events
+INFO:__main__:processed 1 correlation events
+INFO:__main__:processed 1 correlation events
+INFO:__main__:processed 1 correlation events
+INFO:__main__:processed 1 correlation events

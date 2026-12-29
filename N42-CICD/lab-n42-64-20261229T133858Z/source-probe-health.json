@@ -1,0 +1,32 @@
+{
+  "state": "running",
+  "queue_depth": 0,
+  "in_flight": false,
+  "recovery_complete": true,
+  "coverage_gap": true,
+  "last_error": null,
+  "coverage_state": "unsafe",
+  "raw_committed": 1,
+  "normalized_success": 0,
+  "normalized_partial": 0,
+  "normalized_failed": 1,
+  "db_retries": 0,
+  "shutdown_uncommitted": 0,
+  "device_registry": {
+    "active_devices": 1,
+    "disabled_devices": 0,
+    "active_udp_ips": 1,
+    "last_refreshed_at": "2026-12-29T13:39:06.598090+00:00",
+    "snapshot_age_seconds": 0.3185022879999906,
+    "max_stale_seconds": 30.0,
+    "status": "fresh",
+    "last_refresh_error_at": null,
+    "refresh_errors": 0
+  },
+  "udp_auth": {
+    "allowlist_enabled": true,
+    "rejected_unregistered_ip": 0,
+    "rejected_disabled_device": 0,
+    "recent_rejected_sources": []
+  }
+}

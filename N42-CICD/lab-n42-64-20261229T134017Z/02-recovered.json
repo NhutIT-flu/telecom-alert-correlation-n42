@@ -1,0 +1,957 @@
+{
+  "at_utc": "2026-12-29T13:45:35.343382+00:00",
+  "rules": [
+    {
+      "id": "16f9742a-1967-4ca3-b277-20f526017820",
+      "rule_key": "ip_conflict",
+      "version": "1",
+      "handler_key": "ip_conflict",
+      "handler_revision": "1",
+      "enabled": true,
+      "activated_at": "2026-12-29 13:40:26.483042+00:00",
+      "alert_severity": 4,
+      "definition": {
+        "group_by": [
+          "device_id",
+          "vrf",
+          "vlan_id",
+          "duplicate_ip"
+        ],
+        "recovery": {
+          "mode": "quiet_period",
+          "quiet_seconds": 300
+        },
+        "parameters": {
+          "window_seconds": 60,
+          "threshold_count": 1
+        },
+        "subscribed_event_types": [
+          "ip_conflict_observation"
+        ]
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "618b1ea2-6373-48e4-87c1-dac52253c5b3",
+      "received_at": "2026-12-29 13:40:24.461473+00:00",
+      "event_time": "2026-12-29 13:40:24.459961+00:00",
+      "time_status": "parsed",
+      "source_ip": "172.19.0.1",
+      "hostname": "nexus-n42-64-lab",
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "event_type": "interface_state_change",
+      "mnemonic": "LINK-3-UPDOWN",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "interface_name": "GigabitEthernet0/1",
+        "interface_layer": "physical",
+        "interface_state": "UP"
+      },
+      "source_metadata": {
+        "source_ip": "172.19.0.1",
+        "diagnostics": [],
+        "ingest_source": "udp",
+        "parser_details": {
+          "state": "UP",
+          "vendor": "cisco",
+          "program": "LINK",
+          "category": "link_status",
+          "facility": 16,
+          "hostname": "nexus-n42-64-lab",
+          "mnemonic": "LINK-3-UPDOWN",
+          "severity": 6,
+          "interface": "GigabitEthernet0/1",
+          "source_ip": "172.19.0.1",
+          "mac_address": null,
+          "parse_error": null,
+          "received_at": "2026-12-29T13:40:24.461473Z",
+          "duplicate_ip": null,
+          "parse_status": "parsed",
+          "card_location": null,
+          "schema_version": "1.0",
+          "event_timestamp": "2026-12-29T13:40:24.459961Z",
+          "severity_source": "PRI",
+          "vendor_severity": 3,
+          "timestamp_marker": null,
+          "timestamp_origin": "PARSED",
+          "severity_conflict": true,
+          "timestamp_inferred": false,
+          "normalized_severity": "INFO"
+        },
+        "parser_revision": "normalization-adapter-1",
+        "normalization_schema_version": 1
+      },
+      "correlation_details": {
+        "guards": [],
+        "batch_id": "19a2df36-703a-4c3a-8a91-35f59289bbae",
+        "input_result": {
+          "kind": "NOT_APPLICABLE",
+          "reason_code": "NO_CANDIDATE_RULE",
+          "detail_reason": "UNSUPPORTED_EVENT_TYPE"
+        },
+        "contract_version": 1,
+        "registry_rule_ids": [],
+        "rule_dispositions": []
+      }
+    },
+    {
+      "id": "36fc22bb-71d2-4da2-b8bd-f6db4c364ec6",
+      "received_at": "2026-12-29 13:40:27.876844+00:00",
+      "event_time": "2026-12-29 13:40:27.874599+00:00",
+      "time_status": "parsed",
+      "source_ip": "172.19.0.1",
+      "hostname": "nexus-n42-64-lab",
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "event_type": "ip_conflict_observation",
+      "mnemonic": "IP-4-DUPADDR",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "vrf": "default",
+        "vlan_id": 100,
+        "mac_address": "aabbccdd1234",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "source_metadata": {
+        "source_ip": "172.19.0.1",
+        "diagnostics": [],
+        "ingest_source": "udp",
+        "parser_details": {
+          "state": null,
+          "vendor": "cisco",
+          "program": "IP",
+          "category": "ip_conflict",
+          "facility": 16,
+          "hostname": "nexus-n42-64-lab",
+          "mnemonic": "IP-4-DUPADDR",
+          "severity": 4,
+          "interface": "Vlan100",
+          "source_ip": "172.19.0.1",
+          "mac_address": "aabb.ccdd.1234",
+          "parse_error": null,
+          "received_at": "2026-12-29T13:40:27.876844Z",
+          "duplicate_ip": "10.10.5.100",
+          "parse_status": "parsed",
+          "card_location": null,
+          "schema_version": "1.0",
+          "event_timestamp": "2026-12-29T13:40:27.874599Z",
+          "severity_source": "PRI",
+          "vendor_severity": 4,
+          "timestamp_marker": null,
+          "timestamp_origin": "PARSED",
+          "severity_conflict": false,
+          "timestamp_inferred": false,
+          "normalized_severity": "WARNING"
+        },
+        "parser_revision": "normalization-adapter-1",
+        "network_domain_version": "n42-64-lab-20261229T134017Z",
+        "network_domain_reference": "synthetic-isolated-lab-topology",
+        "normalization_schema_version": 1
+      },
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-29T13:40:31.934513+00:00"
+        },
+        "batch_id": "820e072d-2b44-44df-8613-735b054faa62",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": "IP_CONFLICT_PROCESSED"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "16f9742a-1967-4ca3-b277-20f526017820"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "d4381378-ba7e-4519-9f4a-fa07c2dfb683",
+      "received_at": "2026-12-29 13:40:28.177798+00:00",
+      "event_time": "2026-12-29 13:40:28.175803+00:00",
+      "time_status": "parsed",
+      "source_ip": "172.19.0.1",
+      "hostname": "nexus-n42-64-lab",
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "event_type": "ip_conflict_observation",
+      "mnemonic": "IP-4-DUPADDR",
+      "normalization_status": "partial",
+      "correlation_status": "processed",
+      "attributes": {
+        "vrf": "default",
+        "vlan_id": 100,
+        "mac_address": null,
+        "duplicate_ip": "10.10.5.100"
+      },
+      "source_metadata": {
+        "source_ip": "172.19.0.1",
+        "diagnostics": [
+          "MISSING_MAC",
+          "missing_mac"
+        ],
+        "ingest_source": "udp",
+        "parser_details": {
+          "state": null,
+          "vendor": "cisco",
+          "program": "IP",
+          "category": "ip_conflict",
+          "facility": 16,
+          "hostname": "nexus-n42-64-lab",
+          "mnemonic": "IP-4-DUPADDR",
+          "severity": 4,
+          "interface": "Vlan100",
+          "source_ip": "172.19.0.1",
+          "mac_address": null,
+          "parse_error": "missing_mac",
+          "received_at": "2026-12-29T13:40:28.177798Z",
+          "duplicate_ip": "10.10.5.100",
+          "parse_status": "partial",
+          "card_location": null,
+          "schema_version": "1.0",
+          "event_timestamp": "2026-12-29T13:40:28.175803Z",
+          "severity_source": "PRI",
+          "vendor_severity": 4,
+          "timestamp_marker": null,
+          "timestamp_origin": "PARSED",
+          "severity_conflict": false,
+          "timestamp_inferred": false,
+          "normalized_severity": "WARNING"
+        },
+        "parser_revision": "normalization-adapter-1",
+        "network_domain_version": "n42-64-lab-20261229T134017Z",
+        "network_domain_reference": "synthetic-isolated-lab-topology",
+        "normalization_schema_version": 1
+      },
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-29T13:40:32.404906+00:00"
+        },
+        "batch_id": "3ea381eb-2847-41d1-a209-e7f5fc2ac7ce",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": "IP_CONFLICT_PROCESSED"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "16f9742a-1967-4ca3-b277-20f526017820"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "d0468b68-b20d-4c8a-b789-ab0c9e8c0b81",
+      "received_at": "2026-12-29 13:40:28.479034+00:00",
+      "event_time": "2026-12-29 13:40:28.476642+00:00",
+      "time_status": "parsed",
+      "source_ip": "172.19.0.1",
+      "hostname": "nexus-n42-64-lab",
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "event_type": "ip_conflict_observation",
+      "mnemonic": "IP-4-DUPADDR",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "vrf": "default",
+        "vlan_id": 100,
+        "mac_address": "aabbccdd5678",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "source_metadata": {
+        "source_ip": "172.19.0.1",
+        "diagnostics": [],
+        "ingest_source": "udp",
+        "parser_details": {
+          "state": null,
+          "vendor": "cisco",
+          "program": "IP",
+          "category": "ip_conflict",
+          "facility": 16,
+          "hostname": "nexus-n42-64-lab",
+          "mnemonic": "IP-4-DUPADDR",
+          "severity": 4,
+          "interface": "Vlan100",
+          "source_ip": "172.19.0.1",
+          "mac_address": "aabb.ccdd.5678",
+          "parse_error": null,
+          "received_at": "2026-12-29T13:40:28.479034Z",
+          "duplicate_ip": "10.10.5.100",
+          "parse_status": "parsed",
+          "card_location": null,
+          "schema_version": "1.0",
+          "event_timestamp": "2026-12-29T13:40:28.476642Z",
+          "severity_source": "PRI",
+          "vendor_severity": 4,
+          "timestamp_marker": null,
+          "timestamp_origin": "PARSED",
+          "severity_conflict": false,
+          "timestamp_inferred": false,
+          "normalized_severity": "WARNING"
+        },
+        "parser_revision": "normalization-adapter-1",
+        "network_domain_version": "n42-64-lab-20261229T134017Z",
+        "network_domain_reference": "synthetic-isolated-lab-topology",
+        "normalization_schema_version": 1
+      },
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-29T13:40:32.653985+00:00"
+        },
+        "batch_id": "b715fa2a-0270-489e-8a0e-bcedc689d266",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": "IP_CONFLICT_PROCESSED"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "16f9742a-1967-4ca3-b277-20f526017820"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "5208e8d8-49d3-46da-8fac-86be1363dcb4",
+      "received_at": "2026-12-29 13:40:28.780553+00:00",
+      "event_time": "2026-12-29 13:40:28.777700+00:00",
+      "time_status": "parsed",
+      "source_ip": "172.19.0.1",
+      "hostname": "nexus-n42-64-lab",
+      "device_id": "00000000-0000-4000-8000-000000000064",
+      "event_type": "ip_conflict_observation",
+      "mnemonic": "IP-4-DUPADDR",
+      "normalization_status": "success",
+      "correlation_status": "processed",
+      "attributes": {
+        "vrf": "tenant-B",
+        "vlan_id": 200,
+        "mac_address": "aabbccdd9999",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "source_metadata": {
+        "source_ip": "172.19.0.1",
+        "diagnostics": [],
+        "ingest_source": "udp",
+        "parser_details": {
+          "state": null,
+          "vendor": "cisco",
+          "program": "IP",
+          "category": "ip_conflict",
+          "facility": 16,
+          "hostname": "nexus-n42-64-lab",
+          "mnemonic": "IP-4-DUPADDR",
+          "severity": 4,
+          "interface": "Vlan200",
+          "source_ip": "172.19.0.1",
+          "mac_address": "aabb.ccdd.9999",
+          "parse_error": null,
+          "received_at": "2026-12-29T13:40:28.780553Z",
+          "duplicate_ip": "10.10.5.100",
+          "parse_status": "parsed",
+          "card_location": null,
+          "schema_version": "1.0",
+          "event_timestamp": "2026-12-29T13:40:28.777700Z",
+          "severity_source": "PRI",
+          "vendor_severity": 4,
+          "timestamp_marker": null,
+          "timestamp_origin": "PARSED",
+          "severity_conflict": false,
+          "timestamp_inferred": false,
+          "normalized_severity": "WARNING"
+        },
+        "parser_revision": "normalization-adapter-1",
+        "network_domain_version": "n42-64-lab-20261229T134017Z",
+        "network_domain_reference": "synthetic-isolated-lab-topology",
+        "normalization_schema_version": 1
+      },
+      "correlation_details": {
+        "guards": [],
+        "rebuild": {
+          "status": "EVALUATED",
+          "detected_at": "2026-12-29T13:40:32.901698+00:00"
+        },
+        "batch_id": "b66f21fd-b0a1-47ae-b4c4-26a8bee089f4",
+        "reconciliations": [
+          {
+            "status": "APPLIED",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": "IP_CONFLICT_PROCESSED"
+          }
+        ],
+        "contract_version": 1,
+        "registry_rule_ids": [
+          "16f9742a-1967-4ca3-b277-20f526017820"
+        ],
+        "rule_dispositions": [
+          {
+            "kind": "APPLY",
+            "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+            "reason_code": null
+          }
+        ]
+      }
+    }
+  ],
+  "alerts": [
+    {
+      "id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "incident_name": "Duplicate IP 10.10.5.100 on VLAN 100",
+      "rule_key": "ip_conflict",
+      "rule_version": "1",
+      "correlation_scope": "live",
+      "group_values": {
+        "vrf": "default",
+        "vlan_id": "100",
+        "device_id": "00000000-0000-4000-8000-000000000064",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "state_version": 5,
+      "hostname": "nexus-n42-64-lab",
+      "root_cause_type": "IP_CONFLICT",
+      "root_cause_alert_id": null,
+      "severity": 4,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "status": "RESOLVED",
+      "first_seen": "2026-12-29 13:40:27.874599+00:00",
+      "last_seen": "2026-12-29 13:45:28.476642+00:00",
+      "event_count": 3,
+      "summary": null,
+      "evidence": {
+        "outcome": "duplicate_reports_quiet",
+        "rule_version": "1",
+        "network_domain": {
+          "vrf": "default",
+          "vlan_id": "100",
+          "device_id": "00000000-0000-4000-8000-000000000064",
+          "duplicate_ip": "10.10.5.100"
+        },
+        "schema_version": 1,
+        "last_event_time": "2026-12-29T13:40:28.476642+00:00",
+        "distinct_mac_count": 2,
+        "window_event_count": 3,
+        "episode_event_count": 3
+      },
+      "evidence_review_required": false,
+      "created_at": "2026-12-29 13:40:31.909457+00:00",
+      "updated_at": "2026-12-29 13:45:32.589643+00:00"
+    },
+    {
+      "id": "86fde15d-d3fd-49ce-85bf-dbaedfe73615",
+      "incident_name": "Duplicate IP 10.10.5.100 on VLAN 200",
+      "rule_key": "ip_conflict",
+      "rule_version": "1",
+      "correlation_scope": "live",
+      "group_values": {
+        "vrf": "tenant-B",
+        "vlan_id": "200",
+        "device_id": "00000000-0000-4000-8000-000000000064",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "state_version": 3,
+      "hostname": "nexus-n42-64-lab",
+      "root_cause_type": "IP_CONFLICT",
+      "root_cause_alert_id": null,
+      "severity": 4,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "status": "RESOLVED",
+      "first_seen": "2026-12-29 13:40:28.777700+00:00",
+      "last_seen": "2026-12-29 13:45:28.777700+00:00",
+      "event_count": 1,
+      "summary": null,
+      "evidence": {
+        "outcome": "duplicate_reports_quiet",
+        "rule_version": "1",
+        "network_domain": {
+          "vrf": "tenant-B",
+          "vlan_id": "200",
+          "device_id": "00000000-0000-4000-8000-000000000064",
+          "duplicate_ip": "10.10.5.100"
+        },
+        "schema_version": 1,
+        "last_event_time": "2026-12-29T13:40:28.777700+00:00",
+        "distinct_mac_count": 1,
+        "window_event_count": 1,
+        "episode_event_count": 1
+      },
+      "evidence_review_required": false,
+      "created_at": "2026-12-29 13:40:32.887634+00:00",
+      "updated_at": "2026-12-29 13:45:32.812200+00:00"
+    }
+  ],
+  "evidence": [
+    {
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "event_id": "36fc22bb-71d2-4da2-b8bd-f6db4c364ec6",
+      "event_received_at": "2026-12-29 13:40:27.876844+00:00",
+      "correlation_scope": "live",
+      "relation_type": "correlated",
+      "matched_at": "2026-12-29 13:40:31.909457+00:00",
+      "evidence_active": true,
+      "invalidated_at": null,
+      "invalidation_reason": null
+    },
+    {
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "event_id": "d4381378-ba7e-4519-9f4a-fa07c2dfb683",
+      "event_received_at": "2026-12-29 13:40:28.177798+00:00",
+      "correlation_scope": "live",
+      "relation_type": "correlated",
+      "matched_at": "2026-12-29 13:40:32.388256+00:00",
+      "evidence_active": true,
+      "invalidated_at": null,
+      "invalidation_reason": null
+    },
+    {
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "event_id": "d0468b68-b20d-4c8a-b789-ab0c9e8c0b81",
+      "event_received_at": "2026-12-29 13:40:28.479034+00:00",
+      "correlation_scope": "live",
+      "relation_type": "correlated",
+      "matched_at": "2026-12-29 13:40:32.640031+00:00",
+      "evidence_active": true,
+      "invalidated_at": null,
+      "invalidation_reason": null
+    },
+    {
+      "alert_id": "86fde15d-d3fd-49ce-85bf-dbaedfe73615",
+      "event_id": "5208e8d8-49d3-46da-8fac-86be1363dcb4",
+      "event_received_at": "2026-12-29 13:40:28.780553+00:00",
+      "correlation_scope": "live",
+      "relation_type": "correlated",
+      "matched_at": "2026-12-29 13:40:32.887634+00:00",
+      "evidence_active": true,
+      "invalidated_at": null,
+      "invalidation_reason": null
+    }
+  ],
+  "history": [
+    {
+      "id": "8073c9cd-7a27-47bf-9be5-060a50b8ba96",
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "state_version": 2,
+      "effective_at": "2026-12-29 13:40:27.874599+00:00",
+      "recorded_at": "2026-12-29 13:40:31.909457+00:00",
+      "actor": null,
+      "decision_source": "syslog",
+      "reason_code": "IP_CONFLICT_DETECTED",
+      "before_state": {},
+      "after_state": {
+        "last_seen": "2026-12-29T13:40:27.874599+00:00",
+        "event_count": 1,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "changed_event_locators": [
+        {
+          "event_id": "36fc22bb-71d2-4da2-b8bd-f6db4c364ec6",
+          "received_at": "2026-12-29T13:40:27.876844Z"
+        }
+      ]
+    },
+    {
+      "id": "1e731c43-d199-4448-8cad-3c4730250ad3",
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "state_version": 3,
+      "effective_at": "2026-12-29 13:40:28.175803+00:00",
+      "recorded_at": "2026-12-29 13:40:32.388256+00:00",
+      "actor": null,
+      "decision_source": "syslog",
+      "reason_code": "IP_CONFLICT_REPORT",
+      "before_state": {
+        "last_seen": "2026-12-29T13:40:27.874599+00:00",
+        "event_count": 1,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "after_state": {
+        "last_seen": "2026-12-29T13:40:28.175803+00:00",
+        "event_count": 2,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "changed_event_locators": [
+        {
+          "event_id": "d4381378-ba7e-4519-9f4a-fa07c2dfb683",
+          "received_at": "2026-12-29T13:40:28.177798Z"
+        }
+      ]
+    },
+    {
+      "id": "d9361b77-9f4a-4b63-bf31-c79c54cb1494",
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "state_version": 4,
+      "effective_at": "2026-12-29 13:40:28.476642+00:00",
+      "recorded_at": "2026-12-29 13:40:32.640031+00:00",
+      "actor": null,
+      "decision_source": "syslog",
+      "reason_code": "IP_CONFLICT_REPORT",
+      "before_state": {
+        "last_seen": "2026-12-29T13:40:28.175803+00:00",
+        "event_count": 2,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "after_state": {
+        "last_seen": "2026-12-29T13:40:28.476642+00:00",
+        "event_count": 3,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "changed_event_locators": [
+        {
+          "event_id": "d0468b68-b20d-4c8a-b789-ab0c9e8c0b81",
+          "received_at": "2026-12-29T13:40:28.479034Z"
+        }
+      ]
+    },
+    {
+      "id": "54e57500-cd54-4b4d-9e07-528cb9da66d3",
+      "alert_id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+      "state_version": 5,
+      "effective_at": "2026-12-29 13:45:28.476642+00:00",
+      "recorded_at": "2026-12-29 13:45:32.582753+00:00",
+      "actor": null,
+      "decision_source": "timer",
+      "reason_code": "IP_CONFLICT_REPORTS_QUIET",
+      "before_state": {
+        "last_seen": "2026-12-29T13:40:28.476642+00:00",
+        "event_count": 3,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "after_state": {
+        "last_seen": "2026-12-29T13:45:28.476642+00:00",
+        "event_count": 3,
+        "signal_status": "recovered",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "changed_event_locators": []
+    },
+    {
+      "id": "398372c6-4a98-43bc-8d2d-3339ebdf9665",
+      "alert_id": "86fde15d-d3fd-49ce-85bf-dbaedfe73615",
+      "state_version": 2,
+      "effective_at": "2026-12-29 13:40:28.777700+00:00",
+      "recorded_at": "2026-12-29 13:40:32.887634+00:00",
+      "actor": null,
+      "decision_source": "syslog",
+      "reason_code": "IP_CONFLICT_DETECTED",
+      "before_state": {},
+      "after_state": {
+        "last_seen": "2026-12-29T13:40:28.777700+00:00",
+        "event_count": 1,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "changed_event_locators": [
+        {
+          "event_id": "5208e8d8-49d3-46da-8fac-86be1363dcb4",
+          "received_at": "2026-12-29T13:40:28.780553Z"
+        }
+      ]
+    },
+    {
+      "id": "0775047b-718c-446f-b784-2070798e8c2e",
+      "alert_id": "86fde15d-d3fd-49ce-85bf-dbaedfe73615",
+      "state_version": 3,
+      "effective_at": "2026-12-29 13:45:28.777700+00:00",
+      "recorded_at": "2026-12-29 13:45:32.806414+00:00",
+      "actor": null,
+      "decision_source": "timer",
+      "reason_code": "IP_CONFLICT_REPORTS_QUIET",
+      "before_state": {
+        "last_seen": "2026-12-29T13:40:28.777700+00:00",
+        "event_count": 1,
+        "signal_status": "active",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "after_state": {
+        "last_seen": "2026-12-29T13:45:28.777700+00:00",
+        "event_count": 1,
+        "signal_status": "recovered",
+        "workflow_status": "new",
+        "evidence_review_required": false
+      },
+      "changed_event_locators": []
+    }
+  ],
+  "checkpoints": [
+    {
+      "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+      "correlation_scope": "live",
+      "group_values": {
+        "vrf": "default",
+        "vlan_id": "100",
+        "device_id": "00000000-0000-4000-8000-000000000064",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "state_schema_version": 1,
+      "state_payload": {
+        "phase": "RECOVERED",
+        "version": 4,
+        "deadline": null,
+        "last_time": "2026-12-29T13:40:28.476642Z",
+        "last_locator": {
+          "event_id": "d0468b68-b20d-4c8a-b789-ab0c9e8c0b81",
+          "received_at": "2026-12-29T13:40:28.479034Z"
+        },
+        "observations": [
+          {
+            "locator": {
+              "event_id": "36fc22bb-71d2-4da2-b8bd-f6db4c364ec6",
+              "received_at": "2026-12-29T13:40:27.876844Z"
+            },
+            "event_time": "2026-12-29T13:40:27.874599Z",
+            "mac_address": "aabbccdd1234"
+          },
+          {
+            "locator": {
+              "event_id": "d4381378-ba7e-4519-9f4a-fa07c2dfb683",
+              "received_at": "2026-12-29T13:40:28.177798Z"
+            },
+            "event_time": "2026-12-29T13:40:28.175803Z",
+            "mac_address": null
+          },
+          {
+            "locator": {
+              "event_id": "d0468b68-b20d-4c8a-b789-ab0c9e8c0b81",
+              "received_at": "2026-12-29T13:40:28.479034Z"
+            },
+            "event_time": "2026-12-29T13:40:28.476642Z",
+            "mac_address": "aabbccdd5678"
+          }
+        ],
+        "recovered_at": "2026-12-29T13:45:28.476642Z",
+        "episode_started_at": "2026-12-29T13:40:27.874599Z",
+        "episode_event_count": 3,
+        "last_closed_alert_id": null,
+        "activation_effective_at": "2026-12-29T13:40:27.874599Z"
+      },
+      "checkpoint_version": 4,
+      "last_event_id": "d0468b68-b20d-4c8a-b789-ab0c9e8c0b81",
+      "last_event_received_at": "2026-12-29 13:40:28.479034+00:00",
+      "next_check_at": null,
+      "updated_at": "2026-12-29 13:45:32.582753+00:00"
+    },
+    {
+      "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+      "correlation_scope": "live",
+      "group_values": {
+        "vrf": "tenant-B",
+        "vlan_id": "200",
+        "device_id": "00000000-0000-4000-8000-000000000064",
+        "duplicate_ip": "10.10.5.100"
+      },
+      "state_schema_version": 1,
+      "state_payload": {
+        "phase": "RECOVERED",
+        "version": 2,
+        "deadline": null,
+        "last_time": "2026-12-29T13:40:28.777700Z",
+        "last_locator": {
+          "event_id": "5208e8d8-49d3-46da-8fac-86be1363dcb4",
+          "received_at": "2026-12-29T13:40:28.780553Z"
+        },
+        "observations": [
+          {
+            "locator": {
+              "event_id": "5208e8d8-49d3-46da-8fac-86be1363dcb4",
+              "received_at": "2026-12-29T13:40:28.780553Z"
+            },
+            "event_time": "2026-12-29T13:40:28.777700Z",
+            "mac_address": "aabbccdd9999"
+          }
+        ],
+        "recovered_at": "2026-12-29T13:45:28.777700Z",
+        "episode_started_at": "2026-12-29T13:40:28.777700Z",
+        "episode_event_count": 1,
+        "last_closed_alert_id": null,
+        "activation_effective_at": "2026-12-29T13:40:28.777700Z"
+      },
+      "checkpoint_version": 2,
+      "last_event_id": "5208e8d8-49d3-46da-8fac-86be1363dcb4",
+      "last_event_received_at": "2026-12-29 13:40:28.780553+00:00",
+      "next_check_at": null,
+      "updated_at": "2026-12-29 13:45:32.806414+00:00"
+    }
+  ],
+  "pipeline": [
+    {
+      "component": "correlation",
+      "correlation_scope": "live",
+      "owner_instance_id": "correlation-23740815-6322-4bf6-8567-db91e837ed02",
+      "status": "running",
+      "heartbeat_at": "2026-12-29 13:45:34.534031+00:00",
+      "coverage_started_at": null,
+      "details": {
+        "worker": {
+          "state": "running",
+          "reason": null
+        },
+        "accepted_registry": {
+          "scope": "live",
+          "references": [
+            {
+              "enabled": true,
+              "rule_id": "16f9742a-1967-4ca3-b277-20f526017820",
+              "activated_at": "2026-12-29T13:40:26.483042+00:00",
+              "definition_hash": "9dbcc450768f224c6f1c7b1bf5ecefda632ee33e07435e8f4d74097b48909a31"
+            }
+          ],
+          "contract_version": 1
+        }
+      },
+      "row_version": 160
+    },
+    {
+      "component": "normalizer",
+      "correlation_scope": "live",
+      "owner_instance_id": null,
+      "status": "running",
+      "heartbeat_at": "2026-12-29 13:45:35.182204+00:00",
+      "coverage_started_at": "2026-12-29 13:40:24.113037+00:00",
+      "details": {
+        "gap_epoch": 1,
+        "safe_since": "2026-12-29T13:40:24.113037+00:00",
+        "gap_pending": false,
+        "clock_verified": true,
+        "unresolved_gap": false,
+        "clock_margin_ms": 1000,
+        "gap_observed_at": "2026-12-29T13:40:24.113037+00:00",
+        "safe_since_floor": "2026-12-29T13:40:24.113037+00:00",
+        "safe_received_through": "2026-12-29T13:45:35.182204+00:00",
+        "backlog_at_or_before_cutoff": false
+      },
+      "row_version": 310
+    }
+  ],
+  "http_health": {
+    "state": "running",
+    "queue_depth": 0,
+    "in_flight": false,
+    "recovery_complete": true,
+    "coverage_gap": false,
+    "last_error": null,
+    "coverage_state": "safe",
+    "raw_committed": 5,
+    "normalized_success": 4,
+    "normalized_partial": 1,
+    "normalized_failed": 0,
+    "db_retries": 0,
+    "shutdown_uncommitted": 0,
+    "device_registry": {
+      "active_devices": 1,
+      "disabled_devices": 0,
+      "active_udp_ips": 1,
+      "last_refreshed_at": "2026-12-29T13:45:34.753900+00:00",
+      "snapshot_age_seconds": 0.6067897690001018,
+      "max_stale_seconds": 30.0,
+      "status": "fresh",
+      "last_refresh_error_at": null,
+      "refresh_errors": 0
+    },
+    "udp_auth": {
+      "allowlist_enabled": true,
+      "rejected_unregistered_ip": 0,
+      "rejected_disabled_device": 0,
+      "recent_rejected_sources": []
+    }
+  },
+  "http_alerts": {
+    "items": [
+      {
+        "id": "86fde15d-d3fd-49ce-85bf-dbaedfe73615",
+        "incident_name": "Duplicate IP 10.10.5.100 on VLAN 200",
+        "rule_key": "ip_conflict",
+        "rule_version": "1",
+        "group_values": {
+          "vrf": "tenant-B",
+          "vlan_id": "200",
+          "device_id": "00000000-0000-4000-8000-000000000064",
+          "duplicate_ip": "10.10.5.100"
+        },
+        "hostname": "nexus-n42-64-lab",
+        "severity": 4,
+        "signal_status": "recovered",
+        "workflow_status": "new",
+        "state_version": 3,
+        "first_seen": "2026-12-29T13:40:28.777700+00:00",
+        "last_seen": "2026-12-29T13:45:28.777700+00:00",
+        "event_count": 1,
+        "summary": null,
+        "evidence_review_required": false,
+        "created_at": "2026-12-29T13:40:32.887634+00:00",
+        "updated_at": "2026-12-29T13:45:32.812200+00:00"
+      },
+      {
+        "id": "1fdac49d-e45d-40bd-b5e3-9e2146d4cc19",
+        "incident_name": "Duplicate IP 10.10.5.100 on VLAN 100",
+        "rule_key": "ip_conflict",
+        "rule_version": "1",
+        "group_values": {
+          "vrf": "default",
+          "vlan_id": "100",
+          "device_id": "00000000-0000-4000-8000-000000000064",
+          "duplicate_ip": "10.10.5.100"
+        },
+        "hostname": "nexus-n42-64-lab",
+        "severity": 4,
+        "signal_status": "recovered",
+        "workflow_status": "new",
+        "state_version": 5,
+        "first_seen": "2026-12-29T13:40:27.874599+00:00",
+        "last_seen": "2026-12-29T13:45:28.476642+00:00",
+        "event_count": 3,
+        "summary": null,
+        "evidence_review_required": false,
+        "created_at": "2026-12-29T13:40:31.909457+00:00",
+        "updated_at": "2026-12-29T13:45:32.589643+00:00"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

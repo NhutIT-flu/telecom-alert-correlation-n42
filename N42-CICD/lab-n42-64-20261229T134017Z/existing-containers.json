@@ -1,0 +1,8 @@
+{
+  "inventory_before": [
+    "n42-pipeline-app-1|n42-bgp-lab:local|Exited (255) 26 hours ago|127.0.0.1:15514->5514/udp, 127.0.0.1:18080->8080/tcp",
+    "n42-pipeline-rule-worker-1|n42-bgp-lab:local|Exited (255) 26 hours ago|8080/tcp",
+    "n42-device-sim-cisco001|n42-pipeline-app:latest|Exited (255) 26 hours ago|8080/tcp",
+    "n42-pipeline-db-1|timescale/timescaledb:latest-pg16|Exited (255) 26 hours ago|5432/tcp"
+  ]
+}

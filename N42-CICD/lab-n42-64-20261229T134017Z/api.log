@@ -1,0 +1,27 @@
+INFO:     172.19.0.1:52192 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:60996 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:32776 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:32792 - "GET /api/v1/alerts?rule_key=ip_conflict HTTP/1.1" 200 OK
+INFO:     172.19.0.1:32794 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:47056 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:46432 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:52650 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:37614 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:34918 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:33756 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:39192 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:60204 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:45664 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:58684 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:48460 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:48462 - "GET /api/v1/alerts?rule_key=ip_conflict HTTP/1.1" 200 OK
+INFO:     172.19.0.1:48464 - "GET /api/pipeline/health HTTP/1.1" 200 OK
+INFO:     172.19.0.1:48472 - "GET /api/v1/alerts?rule_key=ip_conflict HTTP/1.1" 200 OK
+INFO:     172.19.0.1:48484 - "GET /api/v1/alerts/1fdac49d-e45d-40bd-b5e3-9e2146d4cc19/events HTTP/1.1" 200 OK
+INFO:     172.19.0.1:48494 - "GET /api/v1/alerts/86fde15d-d3fd-49ce-85bf-dbaedfe73615/events HTTP/1.1" 200 OK
+INFO:     Started server process [1]
+INFO:     Waiting for application startup.
+2026-12-29 13:40:24,128 WARNING app.receiver.server: OS capped SO_RCVBUF: requested=4194304, expected_min_readback=8388608, actual=425984 (on Linux check net.core.rmem_max)
+2026-12-29 13:40:24,128 INFO app.receiver.server: Syslog UDP Receiver listening on 0.0.0.0:5514 (queue_size=10000, requested_SO_RCVBUF=4194304, actual_SO_RCVBUF=425984)
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
