@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Layers,
   Pause,
@@ -12,10 +13,18 @@ import type {
   AlertSignalStatus,
   AlertWorkflowStatus,
   CorrelationAlert,
+  RestPollingInterval,
+  TimestampPair,
 } from '../types/correlation';
 import type { AlertQueryParams } from '../services/correlationAlertService';
 import { correlationAlertService, exportAlertsToCsv, notifyUnauthorized } from '../services';
 import { AlertCorrelationDetail } from '../components/incident/AlertCorrelationDetail';
+import { SeverityBadge } from '../components/common';
+import {
+  classifyRestError,
+  formatTimestampPair,
+  mapAlertSummary,
+} from '../utils/correlationMapper';
 
 type SignalFilter = 'all' | AlertSignalStatus;
 type WorkflowFilter = 'all' | AlertWorkflowStatus;
@@ -42,33 +51,11 @@ const WORKFLOW_BADGE: Record<string, string> = {
   closed: 'bg-slate-700/60 text-slate-300 border-slate-600',
 };
 
-function fmtTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('vi-VN', { hour12: false });
-}
-
-function fmtTargetShort(groupValues: Record<string, unknown> | null): string {
-  if (!groupValues) return '—';
-  const priorityKeys = [
-    'interface_name',
-    'interface',
-    'neighbor_ip',
-    'bgp_peer',
-    'peer_ip',
-    'port',
-    'vrf',
-    'service',
-  ];
-  for (const key of priorityKeys) {
-    if (groupValues[key]) return String(groupValues[key]);
-  }
-  const entries = Object.entries(groupValues).filter(
-    ([k]) => !/^(device_id|probe_id|tenant_id|id)$/i.test(k)
-  );
-  return entries.length ? entries.map(([, v]) => String(v)).join(' · ') : '—';
-}
+const POLLING_MS_MAP: Record<Exclude<RestPollingInterval, 'off'>, number> = {
+  '10s': 10000,
+  '15s': 15000,
+  '30s': 30000,
+};
 
 export const CorrelationAlertsPage: React.FC = () => {
   const [alerts, setAlerts] = useState<CorrelationAlert[]>([]);
@@ -87,6 +74,8 @@ export const CorrelationAlertsPage: React.FC = () => {
   const [appliedRuleKey, setAppliedRuleKey] = useState<string>('');
   const [ssePaused, setSsePaused] = useState<boolean>(false);
   const [sseStatus, setSseStatus] = useState<SseStatus>('connecting');
+  const [pollingInterval, setPollingInterval] = useState<RestPollingInterval>('off');
+  const [lastRestSync, setLastRestSync] = useState<TimestampPair | null>(null);
   const [selectedAlert, setSelectedAlert] = useState<CorrelationAlert | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -337,14 +326,11 @@ export const CorrelationAlertsPage: React.FC = () => {
         setHasMore(Boolean(res.has_more));
         hasMoreRef.current = Boolean(res.has_more);
         loadedPageCountRef.current = 1;
+        setLastRestSync(formatTimestampPair(new Date().toISOString()));
         return true;
       } catch (err) {
         if (controller.signal.aborted || seq !== loadSeqRef.current) return false;
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Không thể tải danh sách cảnh báo tương quan từ API.'
-        );
+        setError(classifyRestError(err, 'danh sách cảnh báo').errorMessage);
         return false;
       } finally {
         if (seq === loadSeqRef.current) {
@@ -491,6 +477,24 @@ export const CorrelationAlertsPage: React.FC = () => {
     });
     return () => controller.abort();
   }, [loadAlerts]);
+
+  useEffect(() => {
+    if (pollingInterval === 'off') return;
+    const intervalMs = POLLING_MS_MAP[pollingInterval];
+    let activeController: AbortController | null = null;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      activeController?.abort();
+      activeController = new AbortController();
+      void loadAlerts(activeController.signal);
+    }, intervalMs);
+
+    return () => {
+      window.clearInterval(timer);
+      activeController?.abort();
+    };
+  }, [loadAlerts, pollingInterval]);
 
   useEffect(() => {
     if (ssePaused || typeof EventSource === 'undefined') {
@@ -873,12 +877,32 @@ export const CorrelationAlertsPage: React.FC = () => {
             </span>
           </h2>
           <p className="text-sm text-slate-400">
-            Bấm vào bất kỳ cảnh báo nào để xem Timeline, sự kiện cấu thành, lịch sử trạng thái và
-            thao tác ACK / CLOSE.
+            Bấm vào bất kỳ cảnh báo nào để xem Timeline, sự kiện cấu thành, lịch sử trạng thái
+            (ACTIVATE / RECOVER) và đối soát bằng chứng qua REST.
+            {lastRestSync && (
+              <span
+                className="ml-2 font-mono text-xs text-slate-500"
+                title={`UTC: ${lastRestSync.utc}`}
+              >
+                · Đồng bộ REST: {lastRestSync.local}
+              </span>
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Chu kỳ tự động làm mới REST"
+            value={pollingInterval}
+            onChange={(e) => setPollingInterval(e.target.value as RestPollingInterval)}
+            className="bg-zinc-900 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            <option value="off">REST Polling: Tắt</option>
+            <option value="10s">REST Polling: 10s</option>
+            <option value="15s">REST Polling: 15s</option>
+            <option value="30s">REST Polling: 30s</option>
+          </select>
+
           <button
             type="button"
             onClick={() => setSsePaused((p) => !p)}
@@ -1025,7 +1049,8 @@ export const CorrelationAlertsPage: React.FC = () => {
                 <th className="px-4 py-3">Cập nhật cuối</th>
                 <th className="px-4 py-3">Thiết bị</th>
                 <th className="px-4 py-3">Đối tượng / Cổng</th>
-                <th className="px-4 py-3">Loại cảnh báo</th>
+                <th className="px-4 py-3">Loại cảnh báo / Luật</th>
+                <th className="px-4 py-3">Mức độ</th>
                 <th className="px-4 py-3">Signal</th>
                 <th className="px-4 py-3">Workflow</th>
                 <th className="px-4 py-3 text-right">Sự kiện</th>
@@ -1034,61 +1059,85 @@ export const CorrelationAlertsPage: React.FC = () => {
             <tbody className="divide-y divide-white/5">
               {loading && filteredAlerts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
                     Đang tải danh sách cảnh báo tương quan...
                   </td>
                 </tr>
               ) : filteredAlerts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     Không có cảnh báo tương quan nào khớp bộ lọc.
                   </td>
                 </tr>
               ) : (
-                filteredAlerts.map((alert) => (
-                  <tr
-                    key={alert.id}
-                    onClick={() => setSelectedAlert(alert)}
-                    className="hover:bg-white/[0.04] cursor-pointer transition"
-                  >
-                    <td className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap">
-                      {fmtTime(alert.last_seen)}
-                    </td>
-                    <td className="px-4 py-3 font-mono font-semibold text-white">
-                      {alert.hostname}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-cyan-300">
-                      {fmtTargetShort(alert.group_values)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-100">
-                        {alert.incident_name || alert.rule_key}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500">{alert.rule_key}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                          SIGNAL_BADGE[alert.signal_status] ?? 'bg-zinc-800 text-slate-300'
-                        }`}
+                filteredAlerts.map((alert) => {
+                  const view = mapAlertSummary(alert);
+                  return (
+                    <tr
+                      key={view.id}
+                      onClick={() => setSelectedAlert(alert)}
+                      className="hover:bg-white/[0.04] cursor-pointer transition"
+                    >
+                      <td
+                        className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap"
+                        title={`UTC: ${view.lastSeen.utc}`}
                       >
-                        {alert.signal_status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                          WORKFLOW_BADGE[alert.workflow_status] ?? 'bg-zinc-800 text-slate-300'
-                        }`}
-                      >
-                        {alert.workflow_status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-bold text-amber-300">
-                      {alert.event_count}
-                    </td>
-                  </tr>
-                ))
+                        {view.lastSeen.local}
+                      </td>
+                      <td className="px-4 py-3 font-mono font-semibold text-white">
+                        {view.hostname}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-cyan-300">
+                        {view.targetLabel}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5 font-medium text-slate-100">
+                          <span>{view.incidentName}</span>
+                          {view.evidenceReviewRequired && (
+                            <span
+                              title="Cần rà soát lại bằng chứng"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px]"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              Review
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {view.ruleLabel} · ID: {view.id}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        {view.severity !== null ? (
+                          <SeverityBadge severity={view.severity} />
+                        ) : (
+                          <span className="font-mono text-slate-500">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            SIGNAL_BADGE[view.signalStatus] ?? 'bg-zinc-800 text-slate-300'
+                          }`}
+                        >
+                          {view.signalStatus}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            WORKFLOW_BADGE[view.workflowStatus] ?? 'bg-zinc-800 text-slate-300'
+                          }`}
+                        >
+                          {view.workflowStatus}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-amber-300">
+                        {view.eventCount}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
