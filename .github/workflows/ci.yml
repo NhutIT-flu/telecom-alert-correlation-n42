@@ -177,6 +177,7 @@ jobs:
             --ignore=tests/test_event_raws_postgres_integration.py \
             --ignore=tests/test_n42_24_cisco_xr_storage_validation.py \
             --ignore=tests/test_n42_25_juniper_storage_validation.py \
+            --ignore=tests/test_n42_55_db_failover_integrity.py \
             --junitxml=reports/junit-report.xml --cov=app --cov-append \
             --cov-report=html:reports/coverage-html --cov-report=xml:reports/coverage.xml \
             2>&1 | tee reports/pytest.txt || pytest_status=$?
@@ -225,7 +226,7 @@ jobs:
   rule-db:
     name: PostgreSQL & TimescaleDB integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     services:
       postgres:
         image: timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
@@ -247,7 +248,37 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-python-ci
         id: setup
+      - name: Provision least-privilege app role in test DB
+        id: db-role
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg2
+
+          conn = psycopg2.connect(os.environ["N42_TEST_DB_DSN"])
+          conn.autocommit = True
+          try:
+              with conn.cursor() as cur:
+                  cur.execute(
+                      """
+                      DO $$ BEGIN
+                          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'n42_pipeline_app') THEN
+                              CREATE ROLE n42_pipeline_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOLOGIN;
+                          END IF;
+                      END $$;
+                      """
+                  )
+                  cur.execute(
+                      "SELECT rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = 'n42_pipeline_app'"
+                  )
+                  row = cur.fetchone()
+                  assert row == (False, False, False), f"Unexpected n42_pipeline_app role flags: {row!r}"
+          finally:
+              conn.close()
+          print("Provisioned least-privilege role n42_pipeline_app (NOSUPERUSER, NOCREATEDB, NOCREATEROLE).")
+          PY
       - name: Rule, correlation & API PostgreSQL tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.db-role.outcome == 'success' }}
         run: |
           set -o pipefail
           pytest_status=0
@@ -291,7 +322,7 @@ jobs:
           fi
           exit "$summarize_status"
       - name: Storage, auth & TimescaleDB integration tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.db-role.outcome == 'success' }}
         run: |
           set -o pipefail
           pytest_status=0
@@ -304,6 +335,7 @@ jobs:
             tests/test_event_raws_postgres_integration.py \
             tests/test_n42_24_cisco_xr_storage_validation.py \
             tests/test_n42_25_juniper_storage_validation.py \
+            tests/test_n42_55_db_failover_integrity.py \
             -v --junitxml=reports/storage-timescaledb.xml \
             2>&1 | tee reports/storage-timescaledb.txt || pytest_status=$?
           summarize_status=0
@@ -311,6 +343,7 @@ jobs:
             --reports reports \
             --group storage-timescaledb \
             --junit reports/storage-timescaledb.xml \
+            --forbid-skipped \
             --pytest-exit "$pytest_status" || summarize_status=$?
           if [ "$pytest_status" -ne 0 ]; then
             exit "$pytest_status"
