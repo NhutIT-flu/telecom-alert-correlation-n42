@@ -144,11 +144,34 @@ REQUIRED_BASELINE_FOREIGN_KEYS: Tuple[Tuple[str, Tuple[str, ...], str, Tuple[str
     ),
 )
 
-# Các unique partial index cốt lõi bắt buộc của Storage v2
-REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES: Tuple[Tuple[str, str], ...] = (
-    ("raw_syslogs", "uq_raw_creator_per_event"),
-    ("rules", "uq_rules_one_enabled_revision"),
-    ("alerts", "uq_alerts_open_group"),
+# Các unique partial index cốt lõi bắt buộc của Storage v2:
+# (table_name, index_name, ordered_key_columns, accepted_predicates_normalized)
+REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES: Tuple[Tuple[str, str, Tuple[str, ...], Tuple[str, ...]], ...] = (
+    (
+        "raw_syslogs",
+        "uq_raw_creator_per_event",
+        ("event_id", "event_received_at"),
+        (
+            "(parse_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying])::text[])",
+            "parse_status = ANY (ARRAY['success'::text, 'partial'::text])",
+        ),
+    ),
+    (
+        "rules",
+        "uq_rules_one_enabled_revision",
+        ("rule_key",),
+        ("enabled", "enabled = true"),
+    ),
+    (
+        "alerts",
+        "uq_alerts_open_group",
+        ("rule_key", "correlation_scope", "group_values"),
+        (
+            "(workflow_status)::text <> 'closed'::text",
+            "workflow_status <> 'closed'::text",
+            "workflow_status <> 'closed'",
+        ),
+    ),
 )
 
 # Các CHECK constraint cốt lõi không thay đổi tên xuyên suốt chuỗi nâng cấp Storage v2
@@ -454,6 +477,29 @@ def validate_migration_history(
             )
 
 
+def _normalize_pg_predicate(expr: Optional[str]) -> str:
+    """Chuẩn hóa biểu thức WHERE của partial index để đối chiếu không phụ thuộc ngoặc bao ngoài."""
+    if not expr:
+        return ""
+    text = " ".join(expr.strip().split())
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        balanced = True
+        for idx, ch in enumerate(text):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(text) - 1:
+                    balanced = False
+                    break
+        if balanced and depth == 0:
+            text = text[1:-1].strip()
+        else:
+            break
+    return text
+
+
 def inspect_baseline_state(conn: Any) -> str:
     """Phân loại và xác thực đầy đủ ràng buộc của baseline Storage v2: 'empty', 'storage_v2', hoặc báo lỗi."""
     with conn.cursor() as cur:
@@ -616,27 +662,61 @@ def inspect_baseline_state(conn: Any) -> str:
         if missing_checks:
             raise MigrationIntegrityError(f"Baseline Storage v2 thiếu ràng buộc CHECK cốt lõi: {missing_checks}.")
 
-        # Kiểm tra 3 unique partial index bắt buộc (indisunique=true, indisvalid=true, indpred IS NOT NULL)
+        # Kiểm tra 3 unique partial index bắt buộc: đúng tên, đúng cột key, đúng btree và đúng predicate
         cur.execute("""
-            SELECT tbl.relname AS table_name, idx_cls.relname AS index_name
+            SELECT tbl.relname AS table_name,
+                   idx_cls.relname AS index_name,
+                   am.amname AS access_method,
+                   i.indnkeyatts,
+                   i.indnatts,
+                   ARRAY(
+                       SELECT COALESCE(a.attname::text, '<expr>')
+                       FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                       LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                       WHERE k.ord <= i.indnkeyatts
+                       ORDER BY k.ord
+                   ) AS key_columns,
+                   pg_get_expr(i.indpred, i.indrelid) AS predicate_expr
             FROM pg_index i
             JOIN pg_class tbl ON tbl.oid = i.indrelid
             JOIN pg_namespace nsp ON nsp.oid = tbl.relnamespace
             JOIN pg_class idx_cls ON idx_cls.oid = i.indexrelid
+            JOIN pg_am am ON am.oid = idx_cls.relam
             WHERE nsp.nspname = 'public'
               AND i.indisunique
               AND i.indisvalid
+              AND i.indislive
               AND i.indpred IS NOT NULL;
             """)
-        valid_partial_unique_indexes = {(r[0], r[1]) for r in cur.fetchall()}
-        missing_partial_uqs = [
-            f"{tbl}.{iname}"
-            for (tbl, iname) in REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES
-            if (tbl, iname) not in valid_partial_unique_indexes
-        ]
-        if missing_partial_uqs:
+        partial_indexes_by_key: Dict[Tuple[str, str], Tuple[str, int, int, Tuple[str, ...], str]] = {
+            (r[0], r[1]): (
+                str(r[2]),
+                int(r[3]),
+                int(r[4]),
+                tuple(r[5]),
+                _normalize_pg_predicate(r[6]),
+            )
+            for r in cur.fetchall()
+        }
+        invalid_partial_uqs: List[str] = []
+        for tbl, iname, expected_cols, expected_preds in REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES:
+            actual = partial_indexes_by_key.get((tbl, iname))
+            if actual is None:
+                invalid_partial_uqs.append(f"{tbl}.{iname} (thiếu hoặc không phải unique partial index hợp lệ)")
+                continue
+            amname, nkeyatts, natts, actual_cols, actual_pred = actual
+            if amname != "btree" or nkeyatts != natts or actual_cols != expected_cols:
+                invalid_partial_uqs.append(
+                    f"{tbl}.{iname} (sai định nghĩa cột/kiểu: {amname} {actual_cols}, kỳ vọng btree {expected_cols})"
+                )
+                continue
+            if actual_pred not in expected_preds:
+                invalid_partial_uqs.append(
+                    f"{tbl}.{iname} (sai điều kiện WHERE: '{actual_pred}', kỳ vọng {expected_preds[0]})"
+                )
+        if invalid_partial_uqs:
             raise MigrationIntegrityError(
-                f"Baseline Storage v2 thiếu hoặc hỏng unique partial index bắt buộc: {missing_partial_uqs}."
+                f"Baseline Storage v2 thiếu hoặc sai định nghĩa unique partial index bắt buộc: {invalid_partial_uqs}."
             )
 
     return "storage_v2"

@@ -19,6 +19,7 @@ from app.store.migration_runner import (
     MigrationIntegrityError,
     STORAGE_V2_MIGRATIONS,
     UPGRADE_ADDED_TABLES,
+    _normalize_pg_predicate,
     collect_reconciliation_snapshot,
     compare_pre_post_snapshots,
     get_recorded_migrations,
@@ -103,6 +104,15 @@ def test_strip_outer_transaction_preserves_plpgsql_blocks() -> None:
 
     sample_without_outer = "ALTER TABLE public.alerts DROP CONSTRAINT ck_test;\n"
     assert strip_outer_transaction(sample_without_outer) == sample_without_outer
+
+
+def test_normalize_pg_predicate_strips_redundant_outer_parens() -> None:
+    assert _normalize_pg_predicate("((parse_status = ANY (ARRAY['success'::text, 'partial'::text])))") == (
+        "parse_status = ANY (ARRAY['success'::text, 'partial'::text])"
+    )
+    assert _normalize_pg_predicate("(workflow_status <> 'closed'::text)") == "workflow_status <> 'closed'::text"
+    assert _normalize_pg_predicate("((enabled))") == "enabled"
+    assert _normalize_pg_predicate("(a = 1) AND (b = 2)") == "(a = 1) AND (b = 2)"
 
 
 def test_validate_migration_history_rejects_unknown_missing_and_out_of_order() -> None:
@@ -349,6 +359,34 @@ def test_baseline_missing_required_fk_or_locator_is_rejected_without_recording()
                 cur.execute("DROP INDEX public.uq_raw_creator_per_event;")
 
             with pytest.raises(MigrationIntegrityError, match="uq_raw_creator_per_event"):
+                run_storage_v2_migrations(conn, root=ROOT)
+            assert get_recorded_migrations(conn) == []
+
+            # Ca 4: Tạo lại uq_raw_creator_per_event ĐÚNG TÊN nhưng sai cột (chỉ có event_id)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "CREATE UNIQUE INDEX uq_raw_creator_per_event ON public.raw_syslogs(event_id) "
+                    "WHERE parse_status IN ('success','partial');"
+                )
+
+            with pytest.raises(MigrationIntegrityError, match="sai định nghĩa"):
+                run_storage_v2_migrations(conn, root=ROOT)
+            assert get_recorded_migrations(conn) == []
+
+            # Ca 5: Khôi phục uq_raw_creator_per_event chuẩn, rồi thay uq_rules_one_enabled_revision sai WHERE
+            with conn.cursor() as cur:
+                cur.execute("DROP INDEX public.uq_raw_creator_per_event;")
+                cur.execute(
+                    "CREATE UNIQUE INDEX uq_raw_creator_per_event "
+                    "ON public.raw_syslogs(event_id,event_received_at) "
+                    "WHERE parse_status IN ('success','partial');"
+                )
+                cur.execute("DROP INDEX public.uq_rules_one_enabled_revision;")
+                cur.execute(
+                    "CREATE UNIQUE INDEX uq_rules_one_enabled_revision ON public.rules(rule_key) WHERE (NOT enabled);"
+                )
+
+            with pytest.raises(MigrationIntegrityError, match="sai điều kiện WHERE"):
                 run_storage_v2_migrations(conn, root=ROOT)
             assert get_recorded_migrations(conn) == []
         finally:
