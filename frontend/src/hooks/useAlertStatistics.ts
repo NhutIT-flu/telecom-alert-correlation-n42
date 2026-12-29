@@ -54,9 +54,10 @@ export function useAlertStatistics({
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [resultKey, setResultKey] = useState<string | null>(null);
   const [lastUpdatedKey, setLastUpdatedKey] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
-  const inFlightRef = useRef<Promise<void> | null>(null);
+  const inFlightRef = useRef<Promise<boolean> | null>(null);
   const requestIdRef = useRef<number>(0);
   const buildQueryRef = useRef(buildQuery);
   const requestKey = `${sourceMode ?? 'default'}:${filterKey}`;
@@ -66,7 +67,7 @@ export function useAlertStatistics({
   }, [buildQuery]);
 
   const load = useCallback(
-    (clearPreviousData: boolean, abortPrevious: boolean): Promise<void> => {
+    (clearPreviousData: boolean, abortPrevious: boolean): Promise<boolean> => {
       if (!abortPrevious && inFlightRef.current) {
         return inFlightRef.current;
       }
@@ -94,15 +95,16 @@ export function useAlertStatistics({
             controller.signal,
             sourceMode,
           );
-          if (currentRequestId !== requestIdRef.current) return;
+          if (controller.signal.aborted || currentRequestId !== requestIdRef.current) return false;
           setData(result);
           setResultKey(requestKey);
           const updatedAt = new Date().toISOString();
           setLastUpdated(updatedAt);
           setLastUpdatedKey(requestKey);
+          return true;
         } catch (err) {
-          if (isAbortError(err)) return;
-          if (currentRequestId !== requestIdRef.current) return;
+          if (controller.signal.aborted || isAbortError(err)) return false;
+          if (currentRequestId !== requestIdRef.current) return false;
           const classified = classifyApiError(err, {
             timeoutMs: STATISTICS_REQUEST_TIMEOUT_MS,
           });
@@ -111,8 +113,9 @@ export function useAlertStatistics({
           setErrorKind(classified.kind);
           setErrorStatus(classified.status ?? null);
           setResultKey(requestKey);
+          return false;
         } finally {
-          if (currentRequestId === requestIdRef.current) {
+          if (!controller.signal.aborted && currentRequestId === requestIdRef.current) {
             setIsLoading(false);
             inFlightRef.current = null;
           }
@@ -134,25 +137,18 @@ export function useAlertStatistics({
       const delay = Math.max(0, refreshIntervalMs - elapsed);
       pollTimer = window.setTimeout(() => {
         const nextStartedAt = Date.now();
-        void load(false, false).finally(() => {
-          if (!stopped) schedulePoll(nextStartedAt);
+        void load(false, false).then((success) => {
+          if (success && !stopped) schedulePoll(nextStartedAt);
         });
       }, delay);
     };
 
     const initialTimer = window.setTimeout(() => {
       const startedAt = Date.now();
-      void load(true, true).finally(() => schedulePoll(startedAt));
+      void load(true, true).then((success) => {
+        if (success) schedulePoll(startedAt);
+      });
     }, 0);
-
-    if (refreshIntervalMs <= 0) {
-      return () => {
-        stopped = true;
-        window.clearTimeout(initialTimer);
-        if (pollTimer !== null) window.clearTimeout(pollTimer);
-        abortRef.current?.abort();
-      };
-    }
 
     return () => {
       stopped = true;
@@ -161,7 +157,9 @@ export function useAlertStatistics({
       abortRef.current?.abort();
       inFlightRef.current = null;
     };
-  }, [filterKey, load, refreshIntervalMs]);
+  }, [filterKey, load, refreshIntervalMs, reloadNonce]);
+
+  const refetch = useCallback(() => setReloadNonce((nonce) => nonce + 1), []);
 
   return {
     data: resultKey === requestKey ? data : null,
@@ -170,8 +168,6 @@ export function useAlertStatistics({
     errorKind: resultKey === requestKey ? errorKind : null,
     errorStatus: resultKey === requestKey ? errorStatus : null,
     lastUpdated: lastUpdatedKey === requestKey ? lastUpdated : null,
-    refetch: () => {
-      void load(true, true);
-    },
+    refetch,
   };
 }

@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   RefreshCw,
   ChevronRight,
-  AlertTriangle,
   FolderOpen,
   Keyboard,
   ChevronLeft,
@@ -21,7 +20,7 @@ import type { StatisticsQuery } from '../types/statistics';
 import { SEVERITY_COLOR_GROUP } from '../types';
 import { useAlertEvents } from '../hooks';
 import { useAlertStatistics } from '../hooks/useAlertStatistics';
-import { SeverityBadge, AlertDetailDrawer, DataSourceBadge } from '../components/common';
+import { SeverityBadge, AlertDetailDrawer, DataSourceBadge, ApiErrorBanner } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
 import { PipelineOverviewPanel } from '../components/PipelineOverviewPanel';
@@ -36,6 +35,8 @@ export const DashboardOverviewPage: React.FC = () => {
       events,
       loading,
       error,
+      errorKind,
+      errorStatus,
       sourceMode,
       filterCriteria,
       appliedCriteria,
@@ -60,6 +61,9 @@ export const DashboardOverviewPage: React.FC = () => {
   ] = useAlertEvents();
 
   const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
+  if (error && selectedEventForDrawer) {
+    setSelectedEventForDrawer(null);
+  }
   const [openAlerts, setOpenAlerts] = useState<number | null>(null);
   const [messageRate, setMessageRate] = useState<number | null>(null);
   const [pipelineHealthError, setPipelineHealthError] = useState<boolean>(false);
@@ -171,6 +175,7 @@ export const DashboardOverviewPage: React.FC = () => {
     if (!cat) return events;
     return events.filter((e) => (e.category || '').toLowerCase().includes(cat));
   }, [appliedCriteria.category, events]);
+  const hasLocalCategoryFilter = Boolean(appliedCriteria.category?.trim());
 
   // Xử lý phím tắt mở chi tiết dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
   const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
@@ -401,7 +406,7 @@ export const DashboardOverviewPage: React.FC = () => {
         onApply={applyFilters}
         onReset={resetFilters}
         totalFilteredCount={displayedEvents.length}
-        totalCount={totalMatched !== null ? totalMatched : undefined}
+        totalCount={!hasLocalCategoryFilter && totalMatched !== null ? totalMatched : undefined}
         singleSeverityMode={sourceMode === 'api'}
       />
 
@@ -425,7 +430,9 @@ export const DashboardOverviewPage: React.FC = () => {
               <span className="text-slate-600">|</span>
               <span>
                 Hiển thị <b className="text-cyan-400">{displayedEvents.length}</b> bản ghi
-                {totalMatched !== null ? ` / ${totalMatched}` : ''}
+                {hasLocalCategoryFilter
+                  ? ` (lọc category trên trang hiện tại)${totalMatched !== null ? ` · Tổng khớp server: ${totalMatched}` : ''}`
+                  : totalMatched !== null ? ` / ${totalMatched}` : ''}
               </span>
             </div>
           </div>
@@ -439,47 +446,14 @@ export const DashboardOverviewPage: React.FC = () => {
               <p className="text-center text-xs text-slate-500 pt-2">Đang nạp dữ liệu cảnh báo...</p>
             </div>
           ) : error ? (
-            /* 2. TRẠNG THÁI LỖI (ERROR STATE — Giữ bộ lọc khi thử lại) */
-            <div role="alert" className="p-12 text-center space-y-4">
-              <div
-                className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto border ${
-                  error.includes('401') || error.includes('403')
-                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
-                    : 'bg-red-500/10 text-red-400 border-red-500/20'
-                }`}
-              >
-                <AlertTriangle className="w-6 h-6" />
-              </div>
-              <div>
-                <h4 className="text-white font-semibold text-sm">
-                  {error.includes('403')
-                    ? 'Chưa được cấp quyền xem sự kiện (HTTP 403)'
-                    : error.includes('401')
-                      ? 'Yêu cầu xác thực để xem sự kiện (HTTP 401)'
-                      : error.includes('Timeout') || error.includes('quá thời gian')
-                        ? 'Yêu cầu truy vấn sự kiện quá thời gian chờ'
-                        : 'Không thể nạp dữ liệu sự kiện'}
-                </h4>
-                <p
-                  className={`text-xs mt-1 max-w-md mx-auto ${
-                    error.includes('401') || error.includes('403')
-                      ? 'text-amber-300/90'
-                      : 'text-red-400/90'
-                  }`}
-                >
-                  {error}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={retry}
-                  className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30 text-xs font-medium transition"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Thử lại kết nối (Retry)</span>
-                </button>
-              </div>
+            <div className="p-4">
+              <ApiErrorBanner
+                kind={errorKind}
+                status={errorStatus}
+                message={error}
+                title={errorKind === 'unauthorized' && errorStatus === 403 ? 'Yêu cầu đăng nhập lại' : undefined}
+                onRetry={retry}
+              />
             </div>
           ) : displayedEvents.length === 0 && hasActiveFilters ? (
             /* 3. TRẠNG THÁI RỖNG CHUYÊN BIỆT DO BỘ LỌC (EMPTY FILTER STATE) */
@@ -645,6 +619,7 @@ export const DashboardOverviewPage: React.FC = () => {
                   <span>
                     Hiển thị <b className="text-white font-mono">{displayedEvents.length}</b> bản ghi trên trang{' '}
                     <b className="text-cyan-400 font-mono">{pageNumber}</b>
+                    {hasLocalCategoryFilter && ' (lọc category trên trang hiện tại)'}
                     {totalMatched !== null && (
                       <>
                         {' '}
@@ -718,7 +693,7 @@ export const DashboardOverviewPage: React.FC = () => {
         {/* Cửa sổ chi tiết dạng Cột kế bên */}
         <AlertDetailDrawer
           event={selectedEventForDrawer}
-          isOpen={Boolean(selectedEventForDrawer)}
+          isOpen={!error && Boolean(selectedEventForDrawer)}
           onClose={() => setSelectedEventForDrawer(null)}
         />
       </div>
