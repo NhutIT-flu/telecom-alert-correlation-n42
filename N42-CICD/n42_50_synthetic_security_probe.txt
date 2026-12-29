@@ -1,0 +1,2 @@
+# Synthetic security gate probe for N42-50 (TC-SEC-003) - NOT a real credential; do not merge.
+password = "synthetic-n42-50-security-probe-value"
