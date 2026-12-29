@@ -125,10 +125,10 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
             logger.error("Unexpected error in datagram_received: %s", exc, exc_info=True)
 
     def error_received(self, exc: Exception) -> None:
-        self.metrics.record_error()
+        self.metrics.record_socket_error()
         logger.error("UDP socket error received: %s", exc)
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         if exc:
-            self.metrics.record_error()
+            self.metrics.record_socket_error()
             logger.error("UDP connection lost with error: %s", exc)

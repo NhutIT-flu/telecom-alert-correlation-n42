@@ -759,3 +759,91 @@ def test_disabled_normalization_drain_between_snapshots_preserves_route_isolatio
         assert snap3["routes"]["file_tailer"]["pending"] == 0
         assert snap3["routes"]["file_import"]["pending"] == 0
         assert snap3["layers"]["queue"]["pending"] == 0
+
+
+def test_udp_socket_errors_do_not_increment_rejected(monkeypatch):
+    """PR #74 rev2: Lỗi socket / mất kết nối UDP chỉ tăng socket_errors, không cộng vào routes.udp.rejected."""
+    from types import SimpleNamespace
+    from app.api.pipeline_health import _build_receive_and_routes
+    from app.receiver.metrics import ReceiverMetrics
+
+    # 1. Kiểm tra trực tiếp hàm tổng hợp với udp_socket_errors=1 và udp_errors=1, không có datagram bị từ chối
+    metrics = ReceiverMetrics(udp_errors=1, udp_socket_errors=1)
+    fake_request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                syslog_receiver=SimpleNamespace(metrics=metrics, is_running=True),
+                file_tailer=None,
+                batch_writer=None,
+                ingest_metrics=ingest_metrics,
+            )
+        )
+    )
+    receive_layer, routes, _ = _build_receive_and_routes(fake_request, {})
+    assert receive_layer["udp"]["udp_socket_errors"] == 1
+    assert receive_layer["udp"]["udp_errors"] == 1
+    assert routes["udp"]["socket_errors"] == 1
+    assert routes["udp"]["processing_errors"] == 1
+    assert routes["udp"]["rejected"] == 0
+
+    # 2. Kiểm tra qua API /api/pipeline/health khi gọi error_received() và connection_lost() trên protocol thật
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
+    monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+    monkeypatch.setenv("N42_UDP_PORT", "0")
+    store = MemoryStore()
+    app = create_app(normalization_store_factory=lambda: store)
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        assert _wait_until(lambda: client.get("/api/pipeline/health").status_code == 200)
+        proto = app.state.syslog_receiver.protocol
+        proto.error_received(OSError("simulated UDP socket error"))
+        proto.connection_lost(OSError("simulated UDP connection lost"))
+
+        body = client.get("/api/pipeline/health").json()
+        assert body["layers"]["receive"]["udp"]["udp_socket_errors"] == 2
+        assert body["layers"]["receive"]["udp"]["udp_errors"] == 0
+        assert body["routes"]["udp"]["socket_errors"] == 2
+        assert body["routes"]["udp"]["processing_errors"] == 0
+        assert body["routes"]["udp"]["rejected"] == 0
+        assert body["routes"]["udp"]["accepted"] == 0
+
+
+def test_udp_truly_rejected_datagram_increments_rejected_by_one(monkeypatch):
+    """PR #74 rev2: Một datagram thực sự bị từ chối chỉ tăng routes.udp.rejected đúng 1, socket_errors giữ 0."""
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "true")
+    monkeypatch.setenv("N42_UDP_HOST", "127.0.0.1")
+    monkeypatch.setenv("N42_UDP_PORT", "0")
+    store = MemoryStore()
+    app = create_app(normalization_store_factory=lambda: store)
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        assert _wait_until(lambda: client.get("/api/pipeline/health").status_code == 200)
+        before = client.get("/api/pipeline/health").json()
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b"", ("127.0.0.1", app.state.syslog_receiver.bound_port))
+
+        assert _wait_until(lambda: client.get("/api/pipeline/health").json()["routes"]["udp"]["rejected"] == 1)
+        after = client.get("/api/pipeline/health").json()
+        assert after["routes"]["udp"]["rejected"] - before["routes"]["udp"]["rejected"] == 1
+        assert after["routes"]["udp"]["socket_errors"] == 0
+        assert after["layers"]["receive"]["udp"]["udp_socket_errors"] == 0
+        assert after["layers"]["receive"]["udp"]["udp_dropped_empty"] == 1
+
+
+def test_disabled_normalization_stopped_batch_writer_marks_unready_reason(monkeypatch):
+    """HUNT 4: Khi N42_ENABLE_NORMALIZATION=false và batch_writer bị dừng -> gắn BATCH_WRITER_STOPPED."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("N42_ENABLE_NORMALIZATION", "false")
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    app = create_app()
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        app.state.batch_writer = SimpleNamespace(is_running=False)
+        resp = client.get("/api/pipeline/health")
+        assert resp.status_code == 503
+        body = resp.json()
+        assert body["components"]["batch_writer"] == {"enabled": True, "status": "stopped"}
+        assert "NORMALIZATION_DISABLED" in body["unready_reasons"]
+        assert "BATCH_WRITER_STOPPED" in body["unready_reasons"]

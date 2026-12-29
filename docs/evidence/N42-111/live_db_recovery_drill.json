@@ -1,7 +1,7 @@
 {
   "ticket": "N42-111",
-  "executed_at_utc": "2026-12-29T06:57:50.928986+00:00",
-  "base_git_sha_before_commit": "64326d9dd28d607b4f3c9fb122b03b9441f678be",
+  "executed_at_utc": "2026-12-29T14:47:59.386120+00:00",
+  "base_git_sha_before_commit": "54909c796a9d09edb2d531b8fa7f362b7669c80a",
   "environment": {
     "db_image": "timescale/timescaledb:latest-pg16",
     "container": "n42-111-live-db",
@@ -26,7 +26,9 @@
           "enabled": true,
           "accepted": 0,
           "pending": 0,
-          "rejected": 0
+          "rejected": 0,
+          "socket_errors": 0,
+          "processing_errors": 0
         },
         "rest": {
           "enabled": true,
@@ -78,7 +80,9 @@
           "enabled": true,
           "accepted": 1,
           "pending": 0,
-          "rejected": 1
+          "rejected": 1,
+          "socket_errors": 0,
+          "processing_errors": 0
         },
         "rest": {
           "enabled": true,
@@ -148,7 +152,7 @@
       }
     },
     "3_during_incident_db_outage_and_queue_full": {
-      "detected_after_seconds": 0.59,
+      "detected_after_seconds": 0.53,
       "liveness_http": 200,
       "liveness_body": {
         "status": "UP",
@@ -171,7 +175,9 @@
           "enabled": true,
           "accepted": 1,
           "pending": 0,
-          "rejected": 2
+          "rejected": 2,
+          "socket_errors": 0,
+          "processing_errors": 0
         },
         "rest": {
           "enabled": true,
@@ -237,7 +243,7 @@
       }
     },
     "4_after_recovery_verified": {
-      "recovered_after_seconds": 0.98,
+      "recovered_after_seconds": 1.02,
       "liveness_http": 200,
       "liveness_body": {
         "status": "UP",
@@ -254,7 +260,9 @@
           "enabled": true,
           "accepted": 1,
           "pending": 0,
-          "rejected": 2
+          "rejected": 2,
+          "socket_errors": 0,
+          "processing_errors": 0
         },
         "rest": {
           "enabled": true,

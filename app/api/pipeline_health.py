@@ -83,11 +83,11 @@ def _build_receive_and_routes(
     rest_counters = http_metrics.snapshot() if http_metrics is not None else {}
     tailer_counters = _file_tailer_metrics_snapshot(file_tailer) if file_tailer is not None else None
 
+    # Chỉ cộng các datagram thực sự bị từ chối/rớt; không cộng lỗi socket/lỗi kết nối (udp_socket_errors, udp_errors).
     udp_rejected = (
         udp_counters["udp_dropped_empty"]
         + udp_counters["udp_queue_full_drops"]
         + udp_counters["udp_handoff_drops"]
-        + udp_counters["udp_errors"]
         + udp_counters["udp_rejected_unregistered_ip"]
         + udp_counters["udp_rejected_disabled_device"]
         if udp_counters is not None
@@ -136,6 +136,8 @@ def _build_receive_and_routes(
             "accepted": udp_counters["udp_enqueued_total"] if udp_counters is not None else 0,
             "pending": int(pending_by_route.get("udp", 0)),
             "rejected": udp_rejected,
+            "socket_errors": udp_counters.get("udp_socket_errors", 0) if udp_counters is not None else 0,
+            "processing_errors": udp_counters.get("udp_errors", 0) if udp_counters is not None else 0,
         },
         "rest": {
             "enabled": True,
@@ -188,6 +190,7 @@ async def pipeline_health(request: Request):
     if runtime is None:
         receiver = getattr(request.app.state, "syslog_receiver", None)
         file_tailer = getattr(request.app.state, "file_tailer", None)
+        batch_writer = getattr(request.app.state, "batch_writer", None)
         active_queue = getattr(request.app.state, "ingest_queue", default_ingest_queue)
         queue_depth = active_queue.qsize()
         queue_maxsize = active_queue.maxsize
@@ -212,6 +215,8 @@ async def pipeline_health(request: Request):
             file_tailer is not None and not file_tailer.is_running
         ):
             unready_reasons.append("PRODUCER_UNHEALTHY")
+        if batch_writer is not None and not getattr(batch_writer, "is_running", False):
+            unready_reasons.append("BATCH_WRITER_STOPPED")
         if queue_full:
             unready_reasons.append("QUEUE_FULL")
 
