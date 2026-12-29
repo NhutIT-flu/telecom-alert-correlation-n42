@@ -47,6 +47,7 @@ export interface UseAlertEventsActions {
 }
 
 const DEFAULT_PAGE_SIZE = 5;
+const ALL_TIME_START_ISO = '2000-01-01T00:00:00.000Z';
 
 function timestampNanoseconds(value: string): bigint | null {
   const fraction = /\.(\d{1,9})(?=Z|[+-]\d{2}:\d{2}$)/i.exec(value);
@@ -148,7 +149,7 @@ export function useAlertEvents(
       const validEndMs = Number.isNaN(endDate.getTime()) ? Date.now() : endDate.getTime();
       const resolvedEnd = criteria.endTime || new Date(validEndMs).toISOString();
       const resolvedStart =
-        criteria.startTime || new Date(validEndMs - 24 * 60 * 60 * 1000).toISOString();
+        criteria.startTime || ALL_TIME_START_ISO;
       return {
         ...criteria,
         startTime: resolvedStart,

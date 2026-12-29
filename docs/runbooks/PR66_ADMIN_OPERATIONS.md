@@ -98,4 +98,4 @@ python -m pytest tests/test_pr66_authorization.py tests/test_user_auth.py tests/
 
 Nhóm sáu file test ở lệnh trên đạt **63 passed, 0 skipped** trên TimescaleDB/PostgreSQL 16 cô lập. Mười ca mới nằm trong `tests/test_pr66_authorization.py`. SQL trong tài liệu được chạy trực tiếp bởi test ở cả nhánh ROLLBACK và COMMIT. Kết quả xác nhận admin được giữ tiếp tục đăng nhập và dùng phiên, admin dư mất quyền đăng nhập và phiên sau COMMIT, còn ROLLBACK giữ dữ liệu như trước khi chạy.
 
-Báo cáo máy đọc được lưu tại [pr66-review-tests.xml](pr66-review-tests.xml). Có hai cảnh báo deprecation từ dependency FastAPI/Starlette. Black, Flake8 và kiểm tra whitespace đều đạt. Việc này xác minh trên DB test riêng, trạng thái DB demo dùng chung cần được người vận hành ghi lại sau khi thực thi.
+Báo cáo máy đọc được lưu tại [pr66-review-tests.xml](../../N42-CICD/pr66-review-tests.xml). Có hai cảnh báo deprecation từ dependency FastAPI/Starlette. Black, Flake8 và kiểm tra whitespace đều đạt. Việc này xác minh trên DB test riêng, trạng thái DB demo dùng chung cần được người vận hành ghi lại sau khi thực thi.

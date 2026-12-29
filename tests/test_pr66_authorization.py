@@ -162,7 +162,7 @@ def test_shared_demo_cleanup_runbook_preserves_selected_admin(isolated_db, commi
         cursor.execute("INSERT INTO n42_user_roles(user_id,role) VALUES (%s,'admin')", (extra_id,))
     keep_token, _, _ = local_auth.login("keep-admin", "review-password-long-123")
     old_token, _, _ = local_auth.login("old-admin", "review-password-long-123")
-    document = Path(__file__).resolve().parents[1] / "N42-CICD/PR66_ADMIN_OPERATIONS.md"
+    document = Path(__file__).resolve().parents[1] / "docs/runbooks/PR66_ADMIN_OPERATIONS.md"
     script = next(
         block
         for block in re.findall(r"```sql\n(.*?)\n```", document.read_text(encoding="utf-8"), re.S)

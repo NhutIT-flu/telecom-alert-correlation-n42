@@ -10,7 +10,7 @@
 | Môi trường kiểm chứng | Windows (PowerShell 5.1) · `Python 3.14.7` · `pytest 9.2.0` · Docker `29.8.2` · PostgreSQL `16.15` / TimescaleDB `2.31.0` |
 | Schema DB đối chiếu | `docker/migrations/20261201_n42_storage_v2_fresh.sql` (`PRIMARY KEY (id, received_at)`, `fk_event_creator_v2`) |
 | Phụ thuộc & đối chiếu | [N42-13](https://nhutp2945-1793259952237.atlassian.net/browse/N42-13) · [N42-14](https://nhutp2945-1793259952237.atlassian.net/browse/N42-14) · [N42-22](https://nhutp2945-1793259952237.atlassian.net/browse/N42-22) · [N42-32](https://nhutp2945-1793259952237.atlassian.net/browse/N42-32) · [N42-62](https://nhutp2945-1793259952237.atlassian.net/browse/N42-62) · PR #51 · `docs/N42-62_DESIGN.md` · `docs/N42_STORAGE_V2.md` |
-| Tài liệu tái chạy đi kèm | `N42-CICD/N42-83_RUNBOOK.md` |
+| Tài liệu tái chạy đi kèm | `docs/runbooks/N42-83_RUNBOOK.md` |
 | Bên nhận bàn giao | **Thành** (BE2 / N42-84) · **Minh** (BE3 / N42-85) · **Kiệt** (QA / N42-79) |
 | Thư mục bằng chứng log | `N42-CICD/evidence/n42-83/` |
 
@@ -203,5 +203,5 @@ Xác nhận môi trường DB thực tế: `PostgreSQL 16.15`, `TimescaleDB 2.31
 3. **Kiểm soát bảo mật mặc định:** Khi bật `N42_ENABLE_NORMALIZATION=true` với `DeviceRegistryCache`, mặc định `N42_UDP_ALLOWLIST_ENABLED=true`, `N42_REQUIRE_REST_DEVICE_AUTH=true` — cần đăng ký thiết bị qua `POST /api/v1/devices` trước khi chạy demo.
 
 ### 7.3. Bàn giao cho Kiệt (QA / N42-79)
-1. **Tái chạy độc lập trên SHA `ee9a2e2`:** Thực hiện theo từng bước PowerShell trong `N42-CICD/N42-83_RUNBOOK.md` (dùng container tạm `n42-83-test-db` cổng `127.0.0.1:25432`, không đụng DB lab) và đối chiếu với 5 tệp log trong `N42-CICD/evidence/n42-83/`.
+1. **Tái chạy độc lập trên SHA `ee9a2e2`:** Thực hiện theo từng bước PowerShell trong `docs/runbooks/N42-83_RUNBOOK.md` (dùng container tạm `n42-83-test-db` cổng `127.0.0.1:25432`, không đụng DB lab) và đối chiếu với 5 tệp log trong `N42-CICD/evidence/n42-83/`.
 2. **Không suy diễn HTTP `201`/`200` là DB commit:** Route REST hiện hành là `POST /api/v1/events/ingest` (`201` = RAM ACK) và File Import là `POST /api/v1/events/import-file` (`200` = RAM ACK từng dòng); khi nghiệm thu DB, luôn đối soát trực tiếp trên `public.raw_syslogs`, `public.events` (`interface_name`/`interface_state`), `public.pipeline_runtime_status` và `GET /api/v1/events/{event_id}/raws?received_at=...`.
