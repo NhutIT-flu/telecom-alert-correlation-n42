@@ -1,0 +1,337 @@
+{
+  "ticket": "N42-115",
+  "task": "T016",
+  "updated_at": "2026-12-30T02:25:28.291Z",
+  "scope": "Local demo only. Live values are a database snapshot cross-checked against the UI, not raw authenticated HTTP responses.",
+  "live": {
+    "frontend": "http://127.0.0.1:5173",
+    "api_paths": [
+      "/api/v1/alerts",
+      "/api/v1/alerts/1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+      "/api/v1/alerts/1061fbaa-ce27-48be-8b5e-36ef1ce7f45b/events",
+      "/api/v1/alerts/1061fbaa-ce27-48be-8b5e-36ef1ce7f45b/history"
+    ],
+    "http_capture": "Unauthenticated direct requests returned 401; authenticated UI displayed the values below.",
+    "database_snapshot": {
+      "alert": {
+        "id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+        "incident_name": "Giao diện mạng GigabitEthernet0/0/0/0 trên thiết bị qa-cisco-lab đang bị dao động (Link Flap)",
+        "rule_key": "interface_link_flap",
+        "rule_version": "1",
+        "correlation_scope": "live",
+        "group_values": {
+          "device_id": "a24d0ac9-50c0-4342-8412-f872214faf72",
+          "interface_name": "GigabitEthernet0/0/0/0"
+        },
+        "state_version": 2,
+        "hostname": "qa-cisco-lab",
+        "root_cause_type": "LINK_FLAP",
+        "root_cause_alert_id": null,
+        "severity": 4,
+        "signal_status": "recovered",
+        "workflow_status": "new",
+        "status": "RESOLVED",
+        "first_seen": "2026-12-30T01:05:25+00:00",
+        "last_seen": "2026-12-30T01:05:35+00:00",
+        "event_count": 6,
+        "summary": null,
+        "evidence": {},
+        "evidence_review_required": false,
+        "created_at": "2026-12-30T01:05:38.534288+00:00",
+        "updated_at": "2026-12-30T01:06:38.712779+00:00"
+      },
+      "events": [
+        {
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "event_id": "9608d7bd-afaf-4c6e-9845-17ea73a8ce0c",
+          "event_received_at": "2026-12-30T01:05:25.230058+00:00",
+          "correlation_scope": "live",
+          "relation_type": "correlated",
+          "matched_at": "2026-12-30T01:05:38.534288+00:00",
+          "evidence_active": true,
+          "invalidated_at": null,
+          "invalidation_reason": null
+        },
+        {
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "event_id": "844babc8-6584-4004-9e32-f7e8b37b368d",
+          "event_received_at": "2026-12-30T01:05:27.300434+00:00",
+          "correlation_scope": "live",
+          "relation_type": "correlated",
+          "matched_at": "2026-12-30T01:05:38.534288+00:00",
+          "evidence_active": true,
+          "invalidated_at": null,
+          "invalidation_reason": null
+        },
+        {
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "event_id": "03b911f9-c160-49ec-89b4-3cc82ee6c745",
+          "event_received_at": "2026-12-30T01:05:29.308384+00:00",
+          "correlation_scope": "live",
+          "relation_type": "correlated",
+          "matched_at": "2026-12-30T01:05:38.534288+00:00",
+          "evidence_active": true,
+          "invalidated_at": null,
+          "invalidation_reason": null
+        },
+        {
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "event_id": "8f99e430-8adb-41ab-83a3-af61bb92ff89",
+          "event_received_at": "2026-12-30T01:05:31.317176+00:00",
+          "correlation_scope": "live",
+          "relation_type": "correlated",
+          "matched_at": "2026-12-30T01:05:38.534288+00:00",
+          "evidence_active": true,
+          "invalidated_at": null,
+          "invalidation_reason": null
+        },
+        {
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "event_id": "d56dc61a-b1d1-41f8-b317-7d09ec02bc03",
+          "event_received_at": "2026-12-30T01:05:33.326769+00:00",
+          "correlation_scope": "live",
+          "relation_type": "correlated",
+          "matched_at": "2026-12-30T01:05:38.534288+00:00",
+          "evidence_active": true,
+          "invalidated_at": null,
+          "invalidation_reason": null
+        },
+        {
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "event_id": "310db10d-fcc7-438a-ab3e-14979353427d",
+          "event_received_at": "2026-12-30T01:05:35.343123+00:00",
+          "correlation_scope": "live",
+          "relation_type": "correlated",
+          "matched_at": "2026-12-30T01:05:38.534288+00:00",
+          "evidence_active": true,
+          "invalidated_at": null,
+          "invalidation_reason": null
+        }
+      ],
+      "history": [
+        {
+          "id": "259a708b-4647-4776-8581-48caa707d86d",
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "state_version": 2,
+          "effective_at": "2026-12-30T01:06:35+00:00",
+          "recorded_at": "2026-12-30T01:06:38.70538+00:00",
+          "actor": null,
+          "decision_source": "timer",
+          "reason_code": "LINK_FLAP_QUIET_PERIOD",
+          "before_state": {
+            "last_seen": "2026-12-30T01:05:35+00:00",
+            "event_count": 6,
+            "signal_status": "active",
+            "workflow_status": "new",
+            "evidence_review_required": false
+          },
+          "after_state": {
+            "outcome": "flap_stopped_up",
+            "coverage": {
+              "gap_epoch": 2,
+              "safe_since": "2026-12-30T00:57:30.092998+00:00",
+              "source_cutoff": "2026-12-30T01:06:35.204424+00:00"
+            },
+            "last_seen": "2026-12-30T01:05:35+00:00",
+            "event_count": 6,
+            "signal_status": "recovered",
+            "workflow_status": "new",
+            "evidence_review_required": false
+          },
+          "changed_event_locators": [
+            {
+              "event_id": "310db10d-fcc7-438a-ab3e-14979353427d",
+              "received_at": "2026-12-30T01:05:35.343123+00:00"
+            }
+          ]
+        },
+        {
+          "id": "a0c7972e-0422-4ac6-9796-c2534e9f5a17",
+          "alert_id": "1061fbaa-ce27-48be-8b5e-36ef1ce7f45b",
+          "state_version": 1,
+          "effective_at": "2026-12-30T01:05:35+00:00",
+          "recorded_at": "2026-12-30T01:05:38.534288+00:00",
+          "actor": null,
+          "decision_source": "syslog",
+          "reason_code": "LINK_FLAP_ACTIVATED",
+          "before_state": {},
+          "after_state": {
+            "last_seen": "2026-12-30T01:05:35+00:00",
+            "event_count": 6,
+            "signal_status": "active",
+            "workflow_status": "new",
+            "evidence_review_required": false
+          },
+          "changed_event_locators": [
+            {
+              "event_id": "9608d7bd-afaf-4c6e-9845-17ea73a8ce0c",
+              "received_at": "2026-12-30T01:05:25.230058+00:00"
+            },
+            {
+              "event_id": "844babc8-6584-4004-9e32-f7e8b37b368d",
+              "received_at": "2026-12-30T01:05:27.300434+00:00"
+            },
+            {
+              "event_id": "03b911f9-c160-49ec-89b4-3cc82ee6c745",
+              "received_at": "2026-12-30T01:05:29.308384+00:00"
+            },
+            {
+              "event_id": "8f99e430-8adb-41ab-83a3-af61bb92ff89",
+              "received_at": "2026-12-30T01:05:31.317176+00:00"
+            },
+            {
+              "event_id": "d56dc61a-b1d1-41f8-b317-7d09ec02bc03",
+              "received_at": "2026-12-30T01:05:33.326769+00:00"
+            },
+            {
+              "event_id": "310db10d-fcc7-438a-ab3e-14979353427d",
+              "received_at": "2026-12-30T01:05:35.343123+00:00"
+            }
+          ]
+        }
+      ]
+    },
+    "ui_observed": {
+      "list_count": 1,
+      "event_count": 6,
+      "history_count": 2,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "severity": 4,
+      "rest_polling_seconds": 10,
+      "sse": "paused",
+      "rest_sync_ict": [
+        "09:21:07 30/12/2026",
+        "09:22:17 30/12/2026"
+      ]
+    }
+  },
+  "simulated": {
+    "sources": [
+      "http://127.0.0.1:18516 (fixture lab, empty evidence and pagination)",
+      "http://127.0.0.1:5174 (frontend preview, 403/404/503 response interception)"
+    ],
+    "responses": [
+      {
+        "method": "GET",
+        "path": "/api/v1/alerts/11111111-1111-4111-8111-111111111103/events",
+        "body": {
+          "items": [],
+          "has_more": false,
+          "next_cursor": null
+        },
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/alerts/11111111-1111-4111-8111-111111111114/events",
+        "body": {
+          "detail": {
+            "code": "EVIDENCE_UNAVAILABLE"
+          }
+        },
+        "status": 403
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/alerts/11111111-1111-4111-8111-111111111115/events",
+        "body": {
+          "detail": {
+            "code": "EVIDENCE_UNAVAILABLE"
+          }
+        },
+        "status": 404
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/alerts/11111111-1111-4111-8111-111111111102/events",
+        "body": {
+          "detail": {
+            "code": "ALERT_STORE_UNAVAILABLE"
+          }
+        },
+        "status": 503
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/alerts/11111111-1111-4111-8111-111111111101/events",
+        "body": {
+          "items": [
+            {
+              "event_id": "22222222-2222-4222-8222-222222222201",
+              "event_received_at": "2026-12-29T02:00:06Z",
+              "relation_type": "TRIGGER",
+              "evidence_active": true,
+              "matched_at": "2026-12-29T02:00:24Z",
+              "invalidated_at": null,
+              "invalidation_reason": null,
+              "event_time": "2026-12-29T02:00:05Z",
+              "effective_ts": "2026-12-29T02:00:05Z",
+              "time_status": "trusted",
+              "source_ip": "198.51.100.10",
+              "hostname": "LAB-XR-PE01",
+              "vendor": "CISCO",
+              "facility": 23,
+              "severity": 3,
+              "program": "ifmgr",
+              "mnemonic": "LINK-3-UPDOWN",
+              "category": "INTERFACE",
+              "message": "Interface GigabitEthernet0/0/0/1, changed state to down",
+              "attributes": {
+                "interface_name": "GigabitEthernet0/0/0/1",
+                "state": "down"
+              },
+              "normalization_status": "ok"
+            }
+          ],
+          "has_more": true,
+          "next_cursor": "page2"
+        },
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/alerts/11111111-1111-4111-8111-111111111101/events?cursor=page2",
+        "body": {
+          "items": [
+            {
+              "event_id": "22222222-2222-4222-8222-222222222202",
+              "event_received_at": "2026-12-29T02:00:19Z",
+              "relation_type": "TRIGGER",
+              "evidence_active": false,
+              "matched_at": "2026-12-29T02:00:24Z",
+              "invalidated_at": "2026-12-29T02:00:40Z",
+              "invalidation_reason": "LATE_EVENT_RECOMPUTE",
+              "event_time": "2026-12-29T02:00:18Z",
+              "effective_ts": "2026-12-29T02:00:18Z",
+              "time_status": "trusted",
+              "source_ip": "198.51.100.10",
+              "hostname": "LAB-XR-PE01",
+              "vendor": "CISCO",
+              "facility": 23,
+              "severity": 5,
+              "program": "ifmgr",
+              "mnemonic": "LINK-5-CHANGED",
+              "category": "INTERFACE",
+              "message": "Interface GigabitEthernet0/0/0/1, changed state to up",
+              "attributes": {
+                "interface_name": "GigabitEthernet0/0/0/1",
+                "state": "up"
+              },
+              "normalization_status": "ok"
+            }
+          ],
+          "has_more": false,
+          "next_cursor": null
+        },
+        "status": 200
+      }
+    ],
+    "note": "Error codes and empty response were displayed in the UI using simulated responses. Pagination was checked only at the fixture HTTP level in this run."
+  },
+  "gaps": [
+    "Live pagination not verified with six linked events.",
+    "No raw authenticated live HTTP response captured.",
+    "No independent N42-44 production readiness or full acceptance verification."
+  ]
+}
