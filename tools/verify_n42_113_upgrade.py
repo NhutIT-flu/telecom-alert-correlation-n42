@@ -1333,6 +1333,47 @@ def run_preflight_guard_scenarios(recorder: TranscriptRecorder) -> Dict[str, Any
                     "WHERE parse_status IN ('success','partial');",
                     "uq_raw_creator_per_event",
                 ),
+                (
+                    "tampered_index_columns_uq_raw_creator_per_event",
+                    "DROP INDEX public.uq_raw_creator_per_event; "
+                    "CREATE UNIQUE INDEX uq_raw_creator_per_event "
+                    "ON public.raw_syslogs(event_id) "
+                    "WHERE parse_status IN ('success','partial');",
+                    "DROP INDEX public.uq_raw_creator_per_event; "
+                    "CREATE UNIQUE INDEX uq_raw_creator_per_event "
+                    "ON public.raw_syslogs(event_id,event_received_at) "
+                    "WHERE parse_status IN ('success','partial');",
+                    "sai định nghĩa",
+                ),
+                (
+                    "tampered_index_where_uq_rules_one_enabled_revision",
+                    "DROP INDEX public.uq_rules_one_enabled_revision; "
+                    "CREATE UNIQUE INDEX uq_rules_one_enabled_revision "
+                    "ON public.rules(rule_key) WHERE (NOT enabled);",
+                    "DROP INDEX public.uq_rules_one_enabled_revision; "
+                    "CREATE UNIQUE INDEX uq_rules_one_enabled_revision "
+                    "ON public.rules(rule_key) WHERE enabled;",
+                    "sai điều kiện WHERE",
+                ),
+                (
+                    "tampered_check_true_ck_alert_close_requires_recovery",
+                    "ALTER TABLE public.alerts DROP CONSTRAINT ck_alert_close_requires_recovery; "
+                    "ALTER TABLE public.alerts ADD CONSTRAINT ck_alert_close_requires_recovery CHECK (true);",
+                    "ALTER TABLE public.alerts DROP CONSTRAINT ck_alert_close_requires_recovery; "
+                    "ALTER TABLE public.alerts ADD CONSTRAINT ck_alert_close_requires_recovery "
+                    "CHECK (NOT (signal_status = 'active' AND workflow_status = 'closed'));",
+                    "ck_alert_close_requires_recovery",
+                ),
+                (
+                    "tampered_check_expr_ck_raw_event_locator_v2",
+                    "ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_event_locator_v2; "
+                    "ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_event_locator_v2 "
+                    "CHECK (event_id IS NULL OR event_received_at IS NOT NULL);",
+                    "ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_event_locator_v2; "
+                    "ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_event_locator_v2 "
+                    "CHECK ((event_id IS NULL) = (event_received_at IS NULL));",
+                    "ck_raw_event_locator_v2",
+                ),
             ]
 
             for case_name, drop_sql, restore_sql, expected_token in constraint_probes:

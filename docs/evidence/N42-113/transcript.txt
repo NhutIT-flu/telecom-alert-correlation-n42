@@ -1,13 +1,13 @@
 ==============================================================================
-[2026-12-28T07:59:36.880373+00:00] N42-113 STORAGE V2 MIGRATION UPGRADE VERIFICATION
+[2026-12-30T13:54:14.332271+00:00] N42-113 STORAGE V2 MIGRATION UPGRADE VERIFICATION
 ==============================================================================
 Git Branch : feature/N42-113-storage-v2-migration-upgrade
-Base SHA   : f00681be82f968dad3f64ab0ae6066c3b3950be0
+Base SHA   : 3664f08b4d4c15c32765c6b6685e75bc1d4c4bef
 DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef31213b87843413b3cf8feeebf54e999a26bb731
 ==============================================================================
-[2026-12-28T07:59:36.880393+00:00] SCENARIO A — CLONE VOLUME LAB HIỆN HỮU & NÂNG CẤP STORAGE V2
+[2026-12-30T13:54:14.332287+00:00] SCENARIO A — CLONE VOLUME LAB HIỆN HỮU & NÂNG CẤP STORAGE V2
 ==============================================================================
-1. Sao chép chỉ đọc từ volume 'telecom-alert-correlation-n42_n42-db-data' sang 'n42-113-volcopy-3689ed6f6d'...
+1. Sao chép chỉ đọc từ volume 'telecom-alert-correlation-n42_n42-db-data' sang 'n42-113-volcopy-69642628c3'...
 --- SQL đối soát TRƯỚC nâng cấp (Bản sao volume lab) ---
  database_name | checked_by |                                        pg_version                                        
 ---------------+------------+------------------------------------------------------------------------------------------
@@ -150,6 +150,51 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_key_version                                    | u       | t            | f             | f
 (28 rows)
 
+       table_name        |                   conname                    | convalidated | connoinherit |                                                                                                                                                   check_definition                                                                                                                                                   
+-------------------------+----------------------------------------------+--------------+--------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ alert_events            | alert_events_relation_type_check             | t            | f            | CHECK (((relation_type)::text = 'correlated'::text))
+ alert_events            | ck_alert_events_effective_v2                 | t            | f            | CHECK (((evidence_active AND (invalidated_at IS NULL) AND (invalidation_reason IS NULL)) OR ((NOT evidence_active) AND (invalidated_at IS NOT NULL) AND (invalidation_reason ~ '[^[:space:]]'::text) AND (invalidation_reason IS NOT NULL))))
+ alert_state_history     | alert_state_history_actor_check              | t            | f            | CHECK (((actor IS NULL) OR (actor ~ '[^[:space:]]'::text)))
+ alert_state_history     | alert_state_history_check                    | t            | f            | CHECK (((actor IS NOT NULL) OR (decision_source IS NOT NULL)))
+ alert_state_history     | alert_state_history_check1                   | t            | f            | CHECK (((jsonb_typeof(before_state) = 'object'::text) AND (jsonb_typeof(after_state) = 'object'::text) AND (jsonb_typeof(changed_event_locators) = 'array'::text)))
+ alert_state_history     | alert_state_history_decision_source_check    | t            | f            | CHECK ((decision_source = ANY (ARRAY['syslog'::text, 'timer'::text, 'correction'::text])))
+ alert_state_history     | alert_state_history_state_version_check      | t            | f            | CHECK ((state_version > 0))
+ alerts                  | alerts_event_count_check                     | t            | f            | CHECK ((event_count >= 1))
+ alerts                  | alerts_group_values_check                    | t            | f            | CHECK ((jsonb_typeof(group_values) = 'object'::text))
+ alerts                  | alerts_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ alerts                  | alerts_state_version_check                   | t            | f            | CHECK ((state_version > 0))
+ alerts                  | ck_alert_close_requires_recovery             | t            | f            | CHECK ((NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))))
+ alerts                  | ck_alert_evidence_object                     | t            | f            | CHECK (((jsonb_typeof(evidence) = 'object'::text) AND (NOT (evidence ?| ARRAY['current_evidence_count'::text, 'current_trigger_count'::text]))))
+ alerts                  | ck_alert_seen_order                          | t            | f            | CHECK ((first_seen <= last_seen))
+ alerts                  | ck_alert_signal_status                       | t            | f            | CHECK (((signal_status)::text = ANY ((ARRAY['active'::character varying, 'recovered'::character varying])::text[])))
+ alerts                  | ck_alert_workflow_status                     | t            | f            | CHECK (((workflow_status)::text = ANY ((ARRAY['new'::character varying, 'acknowledged'::character varying, 'closed'::character varying])::text[])))
+ devices                 | devices_source_metadata_check                | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ events                  | ck_events_v2_json                            | t            | f            | CHECK (((jsonb_typeof(attributes) = 'object'::text) AND (jsonb_typeof(source_metadata) = 'object'::text) AND (jsonb_typeof(correlation_details) = 'object'::text)))
+ events                  | ck_events_v2_time                            | t            | f            | CHECK (((((time_status)::text = 'unknown'::text) AND (event_time IS NULL)) OR (((time_status)::text = ANY ((ARRAY['parsed'::character varying, 'inferred'::character varying])::text[])) AND (event_time IS NOT NULL))))
+ events                  | events_correlation_status_check              | t            | f            | CHECK (((correlation_status)::text = ANY ((ARRAY['pending'::character varying, 'processed'::character varying, 'skipped'::character varying, 'failed'::character varying])::text[])))
+ events                  | events_facility_check                        | t            | f            | CHECK (((facility >= 0) AND (facility <= 23)))
+ events                  | events_normalization_status_check            | t            | f            | CHECK (((normalization_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying])::text[])))
+ events                  | events_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ pipeline_runtime_status | pipeline_runtime_status_details_check        | t            | f            | CHECK ((jsonb_typeof(details) = 'object'::text))
+ pipeline_runtime_status | pipeline_runtime_status_row_version_check    | t            | f            | CHECK ((row_version >= 0))
+ pipeline_runtime_status | pipeline_runtime_status_status_check         | t            | f            | CHECK (((status)::text ~ '[^[:space:]]'::text))
+ raw_syslogs             | ck_raw_creator_time_v2                       | t            | f            | CHECK ((((parse_status)::text <> ALL ((ARRAY['success'::character varying, 'partial'::character varying])::text[])) OR (received_at = event_received_at)))
+ raw_syslogs             | ck_raw_event_locator_v2                      | t            | f            | CHECK (((event_id IS NULL) = (event_received_at IS NULL)))
+ raw_syslogs             | ck_raw_failed_reason                         | t            | f            | CHECK ((((parse_status)::text <> 'failed'::text) OR ((parse_error IS NOT NULL) AND (parse_error ~ '[^[:space:]]'::text))))
+ raw_syslogs             | ck_raw_parse_link_v2                         | t            | f            | CHECK (((((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'failed'::character varying])::text[])) AND (event_id IS NULL)) OR (((parse_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying, 'reused'::character varying])::text[])) AND (event_id IS NOT NULL))))
+ raw_syslogs             | ck_raw_processing_metadata_v2                | t            | f            | CHECK ((jsonb_typeof(processing_metadata) = 'object'::text))
+ raw_syslogs             | raw_syslogs_ingest_source_check              | t            | f            | CHECK (((ingest_source)::text = ANY ((ARRAY['udp'::character varying, 'api'::character varying, 'file'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_parse_status_check               | t            | f            | CHECK (((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'success'::character varying, 'partial'::character varying, 'failed'::character varying, 'reused'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_source_metadata_check            | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ rule_group_states       | ck_rule_group_locator_v2                     | t            | f            | CHECK (((last_event_id IS NULL) = (last_event_received_at IS NULL)))
+ rule_group_states       | rule_group_states_check                      | t            | f            | CHECK (((jsonb_typeof(group_values) = 'object'::text) AND (jsonb_typeof(state_payload) = 'object'::text)))
+ rule_group_states       | rule_group_states_checkpoint_version_check   | t            | f            | CHECK ((checkpoint_version >= 0))
+ rule_group_states       | rule_group_states_state_schema_version_check | t            | f            | CHECK ((state_schema_version > 0))
+ rules                   | ck_rules_enabled_config                      | t            | f            | CHECK (((NOT enabled) OR (((handler_key)::text <> 'unassigned'::text) AND ((handler_key)::text ~ '[^[:space:]]'::text) AND ((handler_revision)::text <> 'unassigned'::text) AND ((handler_revision)::text ~ '[^[:space:]]'::text) AND (activated_at IS NOT NULL))))
+ rules                   | rules_alert_severity_check                   | t            | f            | CHECK (((alert_severity >= 0) AND (alert_severity <= 7)))
+ rules                   | rules_definition_check                       | t            | f            | CHECK ((jsonb_typeof(definition) = 'object'::text))
+(41 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -202,13 +247,13 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
 -------------+---------------------------------------+------------------+------------------+------------+--------------
            1 | 20261201_01_storage_v2_fresh          | baseline_adopted | a704a4ea8fccf821 | n42        |            0
            2 | 20261210_01_n42_38_activation_guard   | applied          | 611f6dd1460068a5 | n42        |            3
-           3 | 20261210_02_n42_38_seed_rules         | applied          | e20566db9904ed68 | n42        |            3
+           3 | 20261210_02_n42_38_seed_rules         | applied          | e20566db9904ed68 | n42        |            2
            4 | 20261210_03_n42_65_evidence_roles     | applied          | 94687c3c3ae29042 | n42        |            4
            5 | 20261213_01_n42_67_events_query_index | applied          | 4bd16dfafd790958 | n42        |            2
-           6 | 20261213_02_default_rules             | applied          | 2f3c29ca0d14e078 | n42        |            2
-           7 | 20261215_01_n42_004_event_stream      | applied          | 48a5852a36da3f2a | n42        |           46
-           8 | 20261215_02_n42_alert_stream          | applied          | 1b66790fa4475540 | n42        |           60
-           9 | 20261215_03_n42_user_auth             | applied          | 969464312be02513 | n42        |           78
+           6 | 20261213_02_default_rules             | applied          | 2f3c29ca0d14e078 | n42        |            1
+           7 | 20261215_01_n42_004_event_stream      | applied          | 48a5852a36da3f2a | n42        |           50
+           8 | 20261215_02_n42_alert_stream          | applied          | 1b66790fa4475540 | n42        |           66
+           9 | 20261215_03_n42_user_auth             | applied          | 969464312be02513 | n42        |           85
 (9 rows)
 
  recorded_count | min_seq | max_seq | contiguous_from_step1 
@@ -383,6 +428,55 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_key_version                                            | u       | t            | f             | f
 (45 rows)
 
+       table_name        |                   conname                    | convalidated | connoinherit |                                                                                                                                                                                                                                                           check_definition                                                                                                                                                                                                                                                            
+-------------------------+----------------------------------------------+--------------+--------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ alert_events            | alert_events_relation_type_check             | t            | f            | CHECK (((relation_type)::text = ANY ((ARRAY['correlated'::character varying, 'trigger'::character varying, 'supporting_down'::character varying, 'recovery'::character varying, 'supporting_reason'::character varying])::text[])))
+ alert_events            | ck_alert_events_effective_v2                 | t            | f            | CHECK (((evidence_active AND (invalidated_at IS NULL) AND (invalidation_reason IS NULL)) OR ((NOT evidence_active) AND (invalidated_at IS NOT NULL) AND (invalidation_reason ~ '[^[:space:]]'::text) AND (invalidation_reason IS NOT NULL))))
+ alert_state_history     | alert_state_history_actor_check              | t            | f            | CHECK (((actor IS NULL) OR (actor ~ '[^[:space:]]'::text)))
+ alert_state_history     | alert_state_history_check                    | t            | f            | CHECK (((actor IS NOT NULL) OR (decision_source IS NOT NULL)))
+ alert_state_history     | alert_state_history_check1                   | t            | f            | CHECK (((jsonb_typeof(before_state) = 'object'::text) AND (jsonb_typeof(after_state) = 'object'::text) AND (jsonb_typeof(changed_event_locators) = 'array'::text)))
+ alert_state_history     | alert_state_history_decision_source_check    | t            | f            | CHECK ((decision_source = ANY (ARRAY['syslog'::text, 'timer'::text, 'correction'::text])))
+ alert_state_history     | alert_state_history_state_version_check      | t            | f            | CHECK ((state_version > 0))
+ alert_stream_outbox     | alert_stream_outbox_payload_check            | t            | f            | CHECK ((jsonb_typeof(payload) = 'object'::text))
+ alerts                  | alerts_event_count_check                     | t            | f            | CHECK ((event_count >= 1))
+ alerts                  | alerts_group_values_check                    | t            | f            | CHECK ((jsonb_typeof(group_values) = 'object'::text))
+ alerts                  | alerts_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ alerts                  | alerts_state_version_check                   | t            | f            | CHECK ((state_version > 0))
+ alerts                  | ck_alert_close_requires_recovery             | t            | f            | CHECK ((NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))))
+ alerts                  | ck_alert_evidence_object                     | t            | f            | CHECK (((jsonb_typeof(evidence) = 'object'::text) AND ((NOT (evidence ?| ARRAY['current_evidence_count'::text, 'current_trigger_count'::text])) OR ((((evidence ->> 'schema_version'::text) = '1'::text) AND (jsonb_typeof((evidence -> 'current_evidence_count'::text)) = 'number'::text) AND (jsonb_typeof((evidence -> 'current_trigger_count'::text)) = 'number'::text) AND ((evidence ->> 'current_evidence_count'::text) ~ '^[0-9]+$'::text) AND ((evidence ->> 'current_trigger_count'::text) ~ '^[0-9]+$'::text)) IS TRUE))))
+ alerts                  | ck_alert_seen_order                          | t            | f            | CHECK ((first_seen <= last_seen))
+ alerts                  | ck_alert_signal_status                       | t            | f            | CHECK (((signal_status)::text = ANY ((ARRAY['active'::character varying, 'recovered'::character varying])::text[])))
+ alerts                  | ck_alert_workflow_status                     | t            | f            | CHECK (((workflow_status)::text = ANY ((ARRAY['new'::character varying, 'acknowledged'::character varying, 'closed'::character varying])::text[])))
+ devices                 | devices_source_metadata_check                | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ events                  | ck_events_v2_json                            | t            | f            | CHECK (((jsonb_typeof(attributes) = 'object'::text) AND (jsonb_typeof(source_metadata) = 'object'::text) AND (jsonb_typeof(correlation_details) = 'object'::text)))
+ events                  | ck_events_v2_time                            | t            | f            | CHECK (((((time_status)::text = 'unknown'::text) AND (event_time IS NULL)) OR (((time_status)::text = ANY ((ARRAY['parsed'::character varying, 'inferred'::character varying])::text[])) AND (event_time IS NOT NULL))))
+ events                  | events_correlation_status_check              | t            | f            | CHECK (((correlation_status)::text = ANY ((ARRAY['pending'::character varying, 'processed'::character varying, 'skipped'::character varying, 'failed'::character varying])::text[])))
+ events                  | events_facility_check                        | t            | f            | CHECK (((facility >= 0) AND (facility <= 23)))
+ events                  | events_normalization_status_check            | t            | f            | CHECK (((normalization_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying])::text[])))
+ events                  | events_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ n42_user_roles          | n42_user_roles_role_check                    | t            | f            | CHECK ((role = ANY (ARRAY['viewer'::text, 'operator'::text, 'auditor'::text, 'admin'::text, 'guard_resolver'::text])))
+ n42_users               | n42_users_status_check                       | t            | f            | CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))
+ n42_users               | n42_users_username_check                     | t            | f            | CHECK (((username = lower(username)) AND ((length(username) >= 3) AND (length(username) <= 80))))
+ pipeline_runtime_status | pipeline_runtime_status_details_check        | t            | f            | CHECK ((jsonb_typeof(details) = 'object'::text))
+ pipeline_runtime_status | pipeline_runtime_status_row_version_check    | t            | f            | CHECK ((row_version >= 0))
+ pipeline_runtime_status | pipeline_runtime_status_status_check         | t            | f            | CHECK (((status)::text ~ '[^[:space:]]'::text))
+ raw_syslogs             | ck_raw_creator_time_v2                       | t            | f            | CHECK ((((parse_status)::text <> ALL ((ARRAY['success'::character varying, 'partial'::character varying])::text[])) OR (received_at = event_received_at)))
+ raw_syslogs             | ck_raw_event_locator_v2                      | t            | f            | CHECK (((event_id IS NULL) = (event_received_at IS NULL)))
+ raw_syslogs             | ck_raw_failed_reason                         | t            | f            | CHECK ((((parse_status)::text <> 'failed'::text) OR ((parse_error IS NOT NULL) AND (parse_error ~ '[^[:space:]]'::text))))
+ raw_syslogs             | ck_raw_parse_link_v2                         | t            | f            | CHECK (((((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'failed'::character varying])::text[])) AND (event_id IS NULL)) OR (((parse_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying, 'reused'::character varying])::text[])) AND (event_id IS NOT NULL))))
+ raw_syslogs             | ck_raw_processing_metadata_v2                | t            | f            | CHECK ((jsonb_typeof(processing_metadata) = 'object'::text))
+ raw_syslogs             | raw_syslogs_ingest_source_check              | t            | f            | CHECK (((ingest_source)::text = ANY ((ARRAY['udp'::character varying, 'api'::character varying, 'file'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_parse_status_check               | t            | f            | CHECK (((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'success'::character varying, 'partial'::character varying, 'failed'::character varying, 'reused'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_source_metadata_check            | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ rule_group_states       | ck_rule_group_locator_v2                     | t            | f            | CHECK (((last_event_id IS NULL) = (last_event_received_at IS NULL)))
+ rule_group_states       | rule_group_states_check                      | t            | f            | CHECK (((jsonb_typeof(group_values) = 'object'::text) AND (jsonb_typeof(state_payload) = 'object'::text)))
+ rule_group_states       | rule_group_states_checkpoint_version_check   | t            | f            | CHECK ((checkpoint_version >= 0))
+ rule_group_states       | rule_group_states_state_schema_version_check | t            | f            | CHECK ((state_schema_version > 0))
+ rules                   | ck_rules_enabled_config                      | t            | f            | CHECK (((NOT enabled) OR (((handler_key)::text <> 'unassigned'::text) AND ((handler_key)::text ~ '[^[:space:]]'::text) AND ((handler_revision)::text <> 'unassigned'::text) AND ((handler_revision)::text ~ '[^[:space:]]'::text) AND (activated_at IS NOT NULL))))
+ rules                   | rules_alert_severity_check                   | t            | f            | CHECK (((alert_severity >= 0) AND (alert_severity <= 7)))
+ rules                   | rules_definition_check                       | t            | f            | CHECK ((jsonb_typeof(definition) = 'object'::text))
+(45 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -415,7 +509,7 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  8220a82708b234441e0303dc3728e966 | c3e0e1e6b88cc55a46c93a32fa28327d | empty
 (1 row)
 ==============================================================================
-[2026-12-28T07:59:46.764552+00:00] SCENARIO B — DB LAB CÔ LẬP ĐA CHUNK (20261201 -> 20261215) & CHẠY LẠI
+[2026-12-30T13:54:18.033600+00:00] SCENARIO B — DB LAB CÔ LẬP ĐA CHUNK (20261201 -> 20261215) & CHẠY LẠI
 ==============================================================================
 1. Kiểm chứng 20261201_n42_storage_v2_verify.sql trên baseline sạch: True
 --- SQL đối soát TRƯỚC nâng cấp (Baseline 20261201 đã nạp dữ liệu đa chunk) ---
@@ -563,6 +657,51 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_key_version                                     | u       | t            | f             | f
 (34 rows)
 
+       table_name        |                   conname                    | convalidated | connoinherit |                                                                                                                                                   check_definition                                                                                                                                                   
+-------------------------+----------------------------------------------+--------------+--------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ alert_events            | alert_events_relation_type_check             | t            | f            | CHECK (((relation_type)::text = 'correlated'::text))
+ alert_events            | ck_alert_events_effective_v2                 | t            | f            | CHECK (((evidence_active AND (invalidated_at IS NULL) AND (invalidation_reason IS NULL)) OR ((NOT evidence_active) AND (invalidated_at IS NOT NULL) AND (invalidation_reason ~ '[^[:space:]]'::text) AND (invalidation_reason IS NOT NULL))))
+ alert_state_history     | alert_state_history_actor_check              | t            | f            | CHECK (((actor IS NULL) OR (actor ~ '[^[:space:]]'::text)))
+ alert_state_history     | alert_state_history_check                    | t            | f            | CHECK (((actor IS NOT NULL) OR (decision_source IS NOT NULL)))
+ alert_state_history     | alert_state_history_check1                   | t            | f            | CHECK (((jsonb_typeof(before_state) = 'object'::text) AND (jsonb_typeof(after_state) = 'object'::text) AND (jsonb_typeof(changed_event_locators) = 'array'::text)))
+ alert_state_history     | alert_state_history_decision_source_check    | t            | f            | CHECK ((decision_source = ANY (ARRAY['syslog'::text, 'timer'::text, 'correction'::text])))
+ alert_state_history     | alert_state_history_state_version_check      | t            | f            | CHECK ((state_version > 0))
+ alerts                  | alerts_event_count_check                     | t            | f            | CHECK ((event_count >= 1))
+ alerts                  | alerts_group_values_check                    | t            | f            | CHECK ((jsonb_typeof(group_values) = 'object'::text))
+ alerts                  | alerts_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ alerts                  | alerts_state_version_check                   | t            | f            | CHECK ((state_version > 0))
+ alerts                  | ck_alert_close_requires_recovery             | t            | f            | CHECK ((NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))))
+ alerts                  | ck_alert_evidence_object                     | t            | f            | CHECK (((jsonb_typeof(evidence) = 'object'::text) AND (NOT (evidence ?| ARRAY['current_evidence_count'::text, 'current_trigger_count'::text]))))
+ alerts                  | ck_alert_seen_order                          | t            | f            | CHECK ((first_seen <= last_seen))
+ alerts                  | ck_alert_signal_status                       | t            | f            | CHECK (((signal_status)::text = ANY ((ARRAY['active'::character varying, 'recovered'::character varying])::text[])))
+ alerts                  | ck_alert_workflow_status                     | t            | f            | CHECK (((workflow_status)::text = ANY ((ARRAY['new'::character varying, 'acknowledged'::character varying, 'closed'::character varying])::text[])))
+ devices                 | devices_source_metadata_check                | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ events                  | ck_events_v2_json                            | t            | f            | CHECK (((jsonb_typeof(attributes) = 'object'::text) AND (jsonb_typeof(source_metadata) = 'object'::text) AND (jsonb_typeof(correlation_details) = 'object'::text)))
+ events                  | ck_events_v2_time                            | t            | f            | CHECK (((((time_status)::text = 'unknown'::text) AND (event_time IS NULL)) OR (((time_status)::text = ANY ((ARRAY['parsed'::character varying, 'inferred'::character varying])::text[])) AND (event_time IS NOT NULL))))
+ events                  | events_correlation_status_check              | t            | f            | CHECK (((correlation_status)::text = ANY ((ARRAY['pending'::character varying, 'processed'::character varying, 'skipped'::character varying, 'failed'::character varying])::text[])))
+ events                  | events_facility_check                        | t            | f            | CHECK (((facility >= 0) AND (facility <= 23)))
+ events                  | events_normalization_status_check            | t            | f            | CHECK (((normalization_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying])::text[])))
+ events                  | events_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ pipeline_runtime_status | pipeline_runtime_status_details_check        | t            | f            | CHECK ((jsonb_typeof(details) = 'object'::text))
+ pipeline_runtime_status | pipeline_runtime_status_row_version_check    | t            | f            | CHECK ((row_version >= 0))
+ pipeline_runtime_status | pipeline_runtime_status_status_check         | t            | f            | CHECK (((status)::text ~ '[^[:space:]]'::text))
+ raw_syslogs             | ck_raw_creator_time_v2                       | t            | f            | CHECK ((((parse_status)::text <> ALL ((ARRAY['success'::character varying, 'partial'::character varying])::text[])) OR (received_at = event_received_at)))
+ raw_syslogs             | ck_raw_event_locator_v2                      | t            | f            | CHECK (((event_id IS NULL) = (event_received_at IS NULL)))
+ raw_syslogs             | ck_raw_failed_reason                         | t            | f            | CHECK ((((parse_status)::text <> 'failed'::text) OR ((parse_error IS NOT NULL) AND (parse_error ~ '[^[:space:]]'::text))))
+ raw_syslogs             | ck_raw_parse_link_v2                         | t            | f            | CHECK (((((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'failed'::character varying])::text[])) AND (event_id IS NULL)) OR (((parse_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying, 'reused'::character varying])::text[])) AND (event_id IS NOT NULL))))
+ raw_syslogs             | ck_raw_processing_metadata_v2                | t            | f            | CHECK ((jsonb_typeof(processing_metadata) = 'object'::text))
+ raw_syslogs             | raw_syslogs_ingest_source_check              | t            | f            | CHECK (((ingest_source)::text = ANY ((ARRAY['udp'::character varying, 'api'::character varying, 'file'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_parse_status_check               | t            | f            | CHECK (((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'success'::character varying, 'partial'::character varying, 'failed'::character varying, 'reused'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_source_metadata_check            | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ rule_group_states       | ck_rule_group_locator_v2                     | t            | f            | CHECK (((last_event_id IS NULL) = (last_event_received_at IS NULL)))
+ rule_group_states       | rule_group_states_check                      | t            | f            | CHECK (((jsonb_typeof(group_values) = 'object'::text) AND (jsonb_typeof(state_payload) = 'object'::text)))
+ rule_group_states       | rule_group_states_checkpoint_version_check   | t            | f            | CHECK ((checkpoint_version >= 0))
+ rule_group_states       | rule_group_states_state_schema_version_check | t            | f            | CHECK ((state_schema_version > 0))
+ rules                   | ck_rules_enabled_config                      | t            | f            | CHECK (((NOT enabled) OR (((handler_key)::text <> 'unassigned'::text) AND ((handler_key)::text ~ '[^[:space:]]'::text) AND ((handler_revision)::text <> 'unassigned'::text) AND ((handler_revision)::text ~ '[^[:space:]]'::text) AND (activated_at IS NOT NULL))))
+ rules                   | rules_alert_severity_check                   | t            | f            | CHECK (((alert_severity >= 0) AND (alert_severity <= 7)))
+ rules                   | rules_definition_check                       | t            | f            | CHECK ((jsonb_typeof(definition) = 'object'::text))
+(41 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -620,14 +759,14 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  sequence_no |                version                |  execution_mode  |  sha256_prefix   | applied_by | execution_ms 
 -------------+---------------------------------------+------------------+------------------+------------+--------------
            1 | 20261201_01_storage_v2_fresh          | baseline_adopted | a704a4ea8fccf821 | n42_lab    |            0
-           2 | 20261210_01_n42_38_activation_guard   | applied          | 611f6dd1460068a5 | n42_lab    |            2
+           2 | 20261210_01_n42_38_activation_guard   | applied          | 611f6dd1460068a5 | n42_lab    |            3
            3 | 20261210_02_n42_38_seed_rules         | applied          | e20566db9904ed68 | n42_lab    |            2
            4 | 20261210_03_n42_65_evidence_roles     | applied          | 94687c3c3ae29042 | n42_lab    |            4
-           5 | 20261213_01_n42_67_events_query_index | applied          | 4bd16dfafd790958 | n42_lab    |          321
-           6 | 20261213_02_default_rules             | applied          | 2f3c29ca0d14e078 | n42_lab    |            2
-           7 | 20261215_01_n42_004_event_stream      | applied          | 48a5852a36da3f2a | n42_lab    |           48
-           8 | 20261215_02_n42_alert_stream          | applied          | 1b66790fa4475540 | n42_lab    |           59
-           9 | 20261215_03_n42_user_auth             | applied          | 969464312be02513 | n42_lab    |           80
+           5 | 20261213_01_n42_67_events_query_index | applied          | 4bd16dfafd790958 | n42_lab    |          347
+           6 | 20261213_02_default_rules             | applied          | 2f3c29ca0d14e078 | n42_lab    |            3
+           7 | 20261215_01_n42_004_event_stream      | applied          | 48a5852a36da3f2a | n42_lab    |           50
+           8 | 20261215_02_n42_alert_stream          | applied          | 1b66790fa4475540 | n42_lab    |           66
+           9 | 20261215_03_n42_user_auth             | applied          | 969464312be02513 | n42_lab    |           84
 (9 rows)
 
  recorded_count | min_seq | max_seq | contiguous_from_step1 
@@ -810,6 +949,55 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  rules                   | uq_rules_key_version                                            | u       | t            | f             | f
 (53 rows)
 
+       table_name        |                   conname                    | convalidated | connoinherit |                                                                                                                                                                                                                                                           check_definition                                                                                                                                                                                                                                                            
+-------------------------+----------------------------------------------+--------------+--------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ alert_events            | alert_events_relation_type_check             | t            | f            | CHECK (((relation_type)::text = ANY ((ARRAY['correlated'::character varying, 'trigger'::character varying, 'supporting_down'::character varying, 'recovery'::character varying, 'supporting_reason'::character varying])::text[])))
+ alert_events            | ck_alert_events_effective_v2                 | t            | f            | CHECK (((evidence_active AND (invalidated_at IS NULL) AND (invalidation_reason IS NULL)) OR ((NOT evidence_active) AND (invalidated_at IS NOT NULL) AND (invalidation_reason ~ '[^[:space:]]'::text) AND (invalidation_reason IS NOT NULL))))
+ alert_state_history     | alert_state_history_actor_check              | t            | f            | CHECK (((actor IS NULL) OR (actor ~ '[^[:space:]]'::text)))
+ alert_state_history     | alert_state_history_check                    | t            | f            | CHECK (((actor IS NOT NULL) OR (decision_source IS NOT NULL)))
+ alert_state_history     | alert_state_history_check1                   | t            | f            | CHECK (((jsonb_typeof(before_state) = 'object'::text) AND (jsonb_typeof(after_state) = 'object'::text) AND (jsonb_typeof(changed_event_locators) = 'array'::text)))
+ alert_state_history     | alert_state_history_decision_source_check    | t            | f            | CHECK ((decision_source = ANY (ARRAY['syslog'::text, 'timer'::text, 'correction'::text])))
+ alert_state_history     | alert_state_history_state_version_check      | t            | f            | CHECK ((state_version > 0))
+ alert_stream_outbox     | alert_stream_outbox_payload_check            | t            | f            | CHECK ((jsonb_typeof(payload) = 'object'::text))
+ alerts                  | alerts_event_count_check                     | t            | f            | CHECK ((event_count >= 1))
+ alerts                  | alerts_group_values_check                    | t            | f            | CHECK ((jsonb_typeof(group_values) = 'object'::text))
+ alerts                  | alerts_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ alerts                  | alerts_state_version_check                   | t            | f            | CHECK ((state_version > 0))
+ alerts                  | ck_alert_close_requires_recovery             | t            | f            | CHECK ((NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))))
+ alerts                  | ck_alert_evidence_object                     | t            | f            | CHECK (((jsonb_typeof(evidence) = 'object'::text) AND ((NOT (evidence ?| ARRAY['current_evidence_count'::text, 'current_trigger_count'::text])) OR ((((evidence ->> 'schema_version'::text) = '1'::text) AND (jsonb_typeof((evidence -> 'current_evidence_count'::text)) = 'number'::text) AND (jsonb_typeof((evidence -> 'current_trigger_count'::text)) = 'number'::text) AND ((evidence ->> 'current_evidence_count'::text) ~ '^[0-9]+$'::text) AND ((evidence ->> 'current_trigger_count'::text) ~ '^[0-9]+$'::text)) IS TRUE))))
+ alerts                  | ck_alert_seen_order                          | t            | f            | CHECK ((first_seen <= last_seen))
+ alerts                  | ck_alert_signal_status                       | t            | f            | CHECK (((signal_status)::text = ANY ((ARRAY['active'::character varying, 'recovered'::character varying])::text[])))
+ alerts                  | ck_alert_workflow_status                     | t            | f            | CHECK (((workflow_status)::text = ANY ((ARRAY['new'::character varying, 'acknowledged'::character varying, 'closed'::character varying])::text[])))
+ devices                 | devices_source_metadata_check                | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ events                  | ck_events_v2_json                            | t            | f            | CHECK (((jsonb_typeof(attributes) = 'object'::text) AND (jsonb_typeof(source_metadata) = 'object'::text) AND (jsonb_typeof(correlation_details) = 'object'::text)))
+ events                  | ck_events_v2_time                            | t            | f            | CHECK (((((time_status)::text = 'unknown'::text) AND (event_time IS NULL)) OR (((time_status)::text = ANY ((ARRAY['parsed'::character varying, 'inferred'::character varying])::text[])) AND (event_time IS NOT NULL))))
+ events                  | events_correlation_status_check              | t            | f            | CHECK (((correlation_status)::text = ANY ((ARRAY['pending'::character varying, 'processed'::character varying, 'skipped'::character varying, 'failed'::character varying])::text[])))
+ events                  | events_facility_check                        | t            | f            | CHECK (((facility >= 0) AND (facility <= 23)))
+ events                  | events_normalization_status_check            | t            | f            | CHECK (((normalization_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying])::text[])))
+ events                  | events_severity_check                        | t            | f            | CHECK (((severity >= 0) AND (severity <= 7)))
+ n42_user_roles          | n42_user_roles_role_check                    | t            | f            | CHECK ((role = ANY (ARRAY['viewer'::text, 'operator'::text, 'auditor'::text, 'admin'::text, 'guard_resolver'::text])))
+ n42_users               | n42_users_status_check                       | t            | f            | CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))
+ n42_users               | n42_users_username_check                     | t            | f            | CHECK (((username = lower(username)) AND ((length(username) >= 3) AND (length(username) <= 80))))
+ pipeline_runtime_status | pipeline_runtime_status_details_check        | t            | f            | CHECK ((jsonb_typeof(details) = 'object'::text))
+ pipeline_runtime_status | pipeline_runtime_status_row_version_check    | t            | f            | CHECK ((row_version >= 0))
+ pipeline_runtime_status | pipeline_runtime_status_status_check         | t            | f            | CHECK (((status)::text ~ '[^[:space:]]'::text))
+ raw_syslogs             | ck_raw_creator_time_v2                       | t            | f            | CHECK ((((parse_status)::text <> ALL ((ARRAY['success'::character varying, 'partial'::character varying])::text[])) OR (received_at = event_received_at)))
+ raw_syslogs             | ck_raw_event_locator_v2                      | t            | f            | CHECK (((event_id IS NULL) = (event_received_at IS NULL)))
+ raw_syslogs             | ck_raw_failed_reason                         | t            | f            | CHECK ((((parse_status)::text <> 'failed'::text) OR ((parse_error IS NOT NULL) AND (parse_error ~ '[^[:space:]]'::text))))
+ raw_syslogs             | ck_raw_parse_link_v2                         | t            | f            | CHECK (((((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'failed'::character varying])::text[])) AND (event_id IS NULL)) OR (((parse_status)::text = ANY ((ARRAY['success'::character varying, 'partial'::character varying, 'reused'::character varying])::text[])) AND (event_id IS NOT NULL))))
+ raw_syslogs             | ck_raw_processing_metadata_v2                | t            | f            | CHECK ((jsonb_typeof(processing_metadata) = 'object'::text))
+ raw_syslogs             | raw_syslogs_ingest_source_check              | t            | f            | CHECK (((ingest_source)::text = ANY ((ARRAY['udp'::character varying, 'api'::character varying, 'file'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_parse_status_check               | t            | f            | CHECK (((parse_status)::text = ANY ((ARRAY['pending'::character varying, 'success'::character varying, 'partial'::character varying, 'failed'::character varying, 'reused'::character varying])::text[])))
+ raw_syslogs             | raw_syslogs_source_metadata_check            | t            | f            | CHECK ((jsonb_typeof(source_metadata) = 'object'::text))
+ rule_group_states       | ck_rule_group_locator_v2                     | t            | f            | CHECK (((last_event_id IS NULL) = (last_event_received_at IS NULL)))
+ rule_group_states       | rule_group_states_check                      | t            | f            | CHECK (((jsonb_typeof(group_values) = 'object'::text) AND (jsonb_typeof(state_payload) = 'object'::text)))
+ rule_group_states       | rule_group_states_checkpoint_version_check   | t            | f            | CHECK ((checkpoint_version >= 0))
+ rule_group_states       | rule_group_states_state_schema_version_check | t            | f            | CHECK ((state_schema_version > 0))
+ rules                   | ck_rules_enabled_config                      | t            | f            | CHECK (((NOT enabled) OR (((handler_key)::text <> 'unassigned'::text) AND ((handler_key)::text ~ '[^[:space:]]'::text) AND ((handler_revision)::text <> 'unassigned'::text) AND ((handler_revision)::text ~ '[^[:space:]]'::text) AND (activated_at IS NOT NULL))))
+ rules                   | rules_alert_severity_check                   | t            | f            | CHECK (((alert_severity >= 0) AND (alert_severity <= 7)))
+ rules                   | rules_definition_check                       | t            | f            | CHECK ((jsonb_typeof(definition) = 'object'::text))
+(45 rows)
+
  table_name | conname | contype | convalidated 
 ------------+---------+---------+--------------
 (0 rows)
@@ -847,7 +1035,7 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
  d20817d5b00940e31bbe1145009ae0e0 | 00db25234fc3e1991eb2974c54f41731 | b84a10fb919a35e6711f77f3e908a78f
 (1 row)
 ==============================================================================
-[2026-12-28T08:00:01.564036+00:00] SCENARIO C — KIỂM CHỨNG MIGRATION THẤT BẠI, ROLLBACK & KHÔI PHỤC NHẤT QUÁN
+[2026-12-30T13:54:32.844861+00:00] SCENARIO C — KIỂM CHỨNG MIGRATION THẤT BẠI, ROLLBACK & KHÔI PHỤC NHẤT QUÁN
 ==============================================================================
 1. Tạo bản sao lưu pg_dump -Fc trước nâng cấp (/tmp/pre_upgrade.dump)...
 2. Bắt đúng lỗi migration mong đợi: {'caught': True, 'failed_version': '20261213_01_n42_67_events_query_index', 'failed_script': 'docker/migrations/20261213_n42_67_events_query_index.sql', 'sqlstate': '42P07', 'message': 'Migration 20261213_01_n42_67_events_query_index (docker/migrations/20261213_n42_67_events_query_index.sql) thất bại [SQLSTATE=42P07]: relation "events" already exists\n'}
@@ -855,11 +1043,15 @@ DB Image   : timescale/timescaledb:latest-pg16@sha256:322ae364eca3321cf2a48f1ef3
    -> Đối soát DB sau restore khớp 100% baseline (data + constraints): True
 3B. Chạy tiếp bộ migration chuẩn từ bước 5 trên DB dừng ở bước 4...
 ==============================================================================
-[2026-12-28T08:00:15.448140+00:00] SCENARIO D — KIỂM CHỨNG TỪ CHỐI BASELINE THIẾU RÀNG BUỘC & LỊCH SỬ MIGRATION SAI
+[2026-12-30T13:54:45.529101+00:00] SCENARIO D — KIỂM CHỨNG TỪ CHỐI BASELINE THIẾU RÀNG BUỘC & LỊCH SỬ MIGRATION SAI
 ==============================================================================
 [Baseline Guard] missing_fk_event_creator_v2: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu khóa ngoại (FK) bắt buộc hoặc sai thuộc tính deferrable: ['fk_event_creator_v2 [DEFERRABLE INITIALLY DEFERRED]'].
 [Baseline Guard] missing_pk_alert_events_v2: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu khóa chính / khóa locator UNIQUE bắt buộc: ['alert_events(p:alert_id,event_id,event_received_at)'].
-[Baseline Guard] missing_uq_raw_creator_per_event: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc hỏng unique partial index bắt buộc: ['raw_syslogs.uq_raw_creator_per_event'].
+[Baseline Guard] missing_uq_raw_creator_per_event: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc sai định nghĩa unique partial index bắt buộc: ['raw_syslogs.uq_raw_creator_per_event (thiếu hoặc không phải unique partial index hợp lệ)'].
+[Baseline Guard] tampered_index_columns_uq_raw_creator_per_event: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc sai định nghĩa unique partial index bắt buộc: ["raw_syslogs.uq_raw_creator_per_event (sai định nghĩa cột/kiểu: btree ('event_id',), kỳ vọng btree ('event_id', 'event_received_at'))"].
+[Baseline Guard] tampered_index_where_uq_rules_one_enabled_revision: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc sai định nghĩa unique partial index bắt buộc: ["rules.uq_rules_one_enabled_revision (sai điều kiện WHERE: 'NOT enabled', kỳ vọng enabled)"].
+[Baseline Guard] tampered_check_true_ck_alert_close_requires_recovery: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc sai biểu thức ràng buộc CHECK cốt lõi: ["alerts.ck_alert_close_requires_recovery (sai biểu thức CHECK: 'true', kỳ vọng 'NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))')"].
+[Baseline Guard] tampered_check_expr_ck_raw_event_locator_v2: rejected=True, no_baseline_recorded=True, preserved=True | reason=Baseline Storage v2 thiếu hoặc sai biểu thức ràng buộc CHECK cốt lõi: ["raw_syslogs.ck_raw_event_locator_v2 (sai biểu thức CHECK: '(event_id IS NULL) OR (event_received_at IS NOT NULL)', kỳ vọng '(event_id IS NULL) = (event_received_at IS NULL)')"].
 [History Guard] unknown_version: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration không hợp lệ — phát hiện version lạ không thuộc manifest: ['20261299_99_unknown_patch'].
 [History Guard] missing_step4_with_step5_present: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration bị thiếu bước hoặc không liên tục tại vị trí #4: kỳ vọng '20261210_03_n42_65_evidence_roles' (seq=4), thực tế thấy '20261213_01_n42_67_events_query_index' (seq=5); lịch sử hiện tại=['20261201_01_storage_v2_fresh', '20261210_01_n42_38_activation_guard', '20261210_02_n42_38_seed_rules', '20261213_01_n42_67_events_query_index'].
 [History Guard] missing_step1_baseline: caught=True, schema_and_history_preserved=True | reason=Lịch sử migration bị thiếu bước hoặc không liên tục tại vị trí #1: kỳ vọng '20261201_01_storage_v2_fresh' (seq=1), thực tế thấy '20261210_01_n42_38_activation_guard' (seq=2); lịch sử hiện tại=['20261210_01_n42_38_activation_guard', '20261210_02_n42_38_seed_rules', '20261210_03_n42_65_evidence_roles', '20261213_01_n42_67_events_query_index'].

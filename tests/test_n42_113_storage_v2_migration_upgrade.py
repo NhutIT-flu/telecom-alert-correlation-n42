@@ -19,6 +19,7 @@ from app.store.migration_runner import (
     MigrationIntegrityError,
     STORAGE_V2_MIGRATIONS,
     UPGRADE_ADDED_TABLES,
+    _normalize_check_constraintdef,
     _normalize_pg_predicate,
     collect_reconciliation_snapshot,
     compare_pre_post_snapshots,
@@ -113,6 +114,20 @@ def test_normalize_pg_predicate_strips_redundant_outer_parens() -> None:
     assert _normalize_pg_predicate("(workflow_status <> 'closed'::text)") == "workflow_status <> 'closed'::text"
     assert _normalize_pg_predicate("((enabled))") == "enabled"
     assert _normalize_pg_predicate("(a = 1) AND (b = 2)") == "(a = 1) AND (b = 2)"
+
+
+def test_normalize_check_constraintdef_extracts_canonical_expression() -> None:
+    assert (
+        _normalize_check_constraintdef(
+            "CHECK ((NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))))"
+        )
+        == "NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))"
+    )
+    assert (
+        _normalize_check_constraintdef("CHECK (((event_id IS NULL) = (event_received_at IS NULL)))")
+        == "(event_id IS NULL) = (event_received_at IS NULL)"
+    )
+    assert _normalize_check_constraintdef("CHECK (true)") == "true"
 
 
 def test_validate_migration_history_rejects_unknown_missing_and_out_of_order() -> None:
@@ -389,6 +404,94 @@ def test_baseline_missing_required_fk_or_locator_is_rejected_without_recording()
             with pytest.raises(MigrationIntegrityError, match="sai điều kiện WHERE"):
                 run_storage_v2_migrations(conn, root=ROOT)
             assert get_recorded_migrations(conn) == []
+        finally:
+            conn.close()
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Requires Docker Engine for TimescaleDB integration")
+def test_baseline_tampered_check_expression_is_rejected_without_recording() -> None:
+    """CHECK đúng tên nhưng sai biểu thức (ví dụ CHECK (true)) phải bị từ chối và không ghi baseline_adopted."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    postgres = pytest.importorskip("testcontainers.postgres")
+
+    with postgres.PostgresContainer(
+        IMAGE, dbname="n42_ckguard", username="n42", password=uuid.uuid4().hex
+    ) as container:
+        url = container.get_connection_url().replace("+psycopg2", "")
+        conn = psycopg2.connect(url)
+        try:
+            apply_init_ddl(conn)
+            seed_synthetic_baseline_dataset(conn)
+            clean_snap = collect_reconciliation_snapshot(conn)
+
+            # Ca 1: Vòng đời alert - ck_alert_close_requires_recovery giữ nguyên tên nhưng thay bằng CHECK (true)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.alerts DROP CONSTRAINT ck_alert_close_requires_recovery;")
+                cur.execute("ALTER TABLE public.alerts ADD CONSTRAINT ck_alert_close_requires_recovery CHECK (true);")
+            tampered_alert_snap = collect_reconciliation_snapshot(conn)
+
+            with pytest.raises(MigrationIntegrityError, match="ck_alert_close_requires_recovery.*sai biểu thức CHECK"):
+                run_storage_v2_migrations(conn, root=ROOT)
+
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('n42_meta.schema_migrations');")
+                assert cur.fetchone()[0] is None
+            assert get_recorded_migrations(conn) == []
+            after_alert_reject = collect_reconciliation_snapshot(conn)
+            assert after_alert_reject["public_tables"] == tampered_alert_snap["public_tables"]
+            assert after_alert_reject["constraints"] == tampered_alert_snap["constraints"]
+            assert after_alert_reject["data_digests"] == clean_snap["data_digests"]
+
+            # Ca 2: Cặp locator event_id / event_received_at - ck_raw_event_locator_v2 giữ tên nhưng sai biểu thức
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.alerts DROP CONSTRAINT ck_alert_close_requires_recovery;")
+                cur.execute(
+                    "ALTER TABLE public.alerts ADD CONSTRAINT ck_alert_close_requires_recovery "
+                    "CHECK (NOT (signal_status = 'active' AND workflow_status = 'closed'));"
+                )
+                cur.execute("ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_event_locator_v2;")
+                cur.execute(
+                    "ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_event_locator_v2 "
+                    "CHECK (event_id IS NULL OR event_received_at IS NOT NULL);"
+                )
+            tampered_locator_snap = collect_reconciliation_snapshot(conn)
+
+            with pytest.raises(MigrationIntegrityError, match="ck_raw_event_locator_v2.*sai biểu thức CHECK"):
+                run_storage_v2_migrations(conn, root=ROOT)
+
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('n42_meta.schema_migrations');")
+                assert cur.fetchone()[0] is None
+            assert get_recorded_migrations(conn) == []
+            after_locator_reject = collect_reconciliation_snapshot(conn)
+            assert after_locator_reject["constraints"] == tampered_locator_snap["constraints"]
+            assert after_locator_reject["data_digests"] == clean_snap["data_digests"]
+
+            # Ca 3: Khôi phục ck_raw_event_locator_v2 nhưng gắn NO INHERIT -> cũng phải bị từ chối
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_event_locator_v2;")
+                cur.execute(
+                    "ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_event_locator_v2 "
+                    "CHECK ((event_id IS NULL) = (event_received_at IS NULL)) NO INHERIT;"
+                )
+
+            with pytest.raises(MigrationIntegrityError, match="ck_raw_event_locator_v2"):
+                run_storage_v2_migrations(conn, root=ROOT)
+            assert get_recorded_migrations(conn) == []
+
+            # Khôi phục chuẩn -> runner chấp nhận baseline_adopted và nâng cấp đủ 9 bước thành công
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.raw_syslogs DROP CONSTRAINT ck_raw_event_locator_v2;")
+                cur.execute(
+                    "ALTER TABLE public.raw_syslogs ADD CONSTRAINT ck_raw_event_locator_v2 "
+                    "CHECK ((event_id IS NULL) = (event_received_at IS NULL));"
+                )
+            outcomes = run_storage_v2_migrations(conn, root=ROOT)
+            assert len(outcomes) == 9
+            assert outcomes[0].action == "baseline_adopted"
         finally:
             conn.close()
 

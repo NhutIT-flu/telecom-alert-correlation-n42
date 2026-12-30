@@ -174,16 +174,190 @@ REQUIRED_BASELINE_UNIQUE_PARTIAL_INDEXES: Tuple[Tuple[str, str, Tuple[str, ...],
     ),
 )
 
-# Các CHECK constraint cốt lõi không thay đổi tên xuyên suốt chuỗi nâng cấp Storage v2
-REQUIRED_BASELINE_CHECK_CONSTRAINTS: Tuple[Tuple[str, str], ...] = (
-    ("events", "ck_events_v2_time"),
-    ("events", "ck_events_v2_json"),
-    ("raw_syslogs", "ck_raw_event_locator_v2"),
-    ("raw_syslogs", "ck_raw_parse_link_v2"),
-    ("raw_syslogs", "ck_raw_creator_time_v2"),
-    ("alerts", "ck_alert_close_requires_recovery"),
-    ("alert_events", "ck_alert_events_effective_v2"),
-    ("rule_group_states", "ck_rule_group_locator_v2"),
+# Các CHECK constraint đặt tên cốt lõi của Storage v2:
+# (table_name, constraint_name, accepted_expressions_normalized)
+# Ưu tiên bảo vệ vòng đời alert, cặp locator event_id/event_received_at và tính toàn vẹn thời gian/bằng chứng.
+REQUIRED_BASELINE_CHECK_CONSTRAINTS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    # 1. Vòng đời & cấu trúc bằng chứng của public.alerts
+    (
+        "alerts",
+        "ck_alert_close_requires_recovery",
+        ("NOT (((signal_status)::text = 'active'::text) AND ((workflow_status)::text = 'closed'::text))",),
+    ),
+    (
+        "alerts",
+        "ck_alert_signal_status",
+        (
+            "(signal_status)::text = ANY "
+            "((ARRAY['active'::character varying, 'recovered'::character varying])::text[])",
+        ),
+    ),
+    (
+        "alerts",
+        "ck_alert_workflow_status",
+        (
+            "(workflow_status)::text = ANY "
+            "((ARRAY['new'::character varying, 'acknowledged'::character varying, "
+            "'closed'::character varying])::text[])",
+        ),
+    ),
+    (
+        "alerts",
+        "ck_alert_seen_order",
+        ("first_seen <= last_seen",),
+    ),
+    (
+        "alerts",
+        "ck_alert_evidence_object",
+        (
+            "(jsonb_typeof(evidence) = 'object'::text) AND "
+            "(NOT (evidence ?| ARRAY['current_evidence_count'::text, 'current_trigger_count'::text]))",
+            "(jsonb_typeof(evidence) = 'object'::text) AND "
+            "((NOT (evidence ?| ARRAY['current_evidence_count'::text, 'current_trigger_count'::text])) OR "
+            "((((evidence ->> 'schema_version'::text) = '1'::text) AND "
+            "(jsonb_typeof((evidence -> 'current_evidence_count'::text)) = 'number'::text) AND "
+            "(jsonb_typeof((evidence -> 'current_trigger_count'::text)) = 'number'::text) AND "
+            "((evidence ->> 'current_evidence_count'::text) ~ '^[0-9]+$'::text) AND "
+            "((evidence ->> 'current_trigger_count'::text) ~ '^[0-9]+$'::text)) IS TRUE))",
+        ),
+    ),
+    # 2. Cặp locator event_id/event_received_at, last_event_id/last_event_received_at và liên kết raw_syslogs
+    (
+        "raw_syslogs",
+        "ck_raw_event_locator_v2",
+        ("(event_id IS NULL) = (event_received_at IS NULL)",),
+    ),
+    (
+        "raw_syslogs",
+        "ck_raw_parse_link_v2",
+        (
+            "(((parse_status)::text = ANY "
+            "((ARRAY['pending'::character varying, 'failed'::character varying])::text[])) AND (event_id IS NULL)) "
+            "OR (((parse_status)::text = ANY "
+            "((ARRAY['success'::character varying, 'partial'::character varying, "
+            "'reused'::character varying])::text[])) AND (event_id IS NOT NULL))",
+        ),
+    ),
+    (
+        "raw_syslogs",
+        "ck_raw_creator_time_v2",
+        (
+            "((parse_status)::text <> ALL "
+            "((ARRAY['success'::character varying, 'partial'::character varying])::text[])) "
+            "OR (received_at = event_received_at)",
+        ),
+    ),
+    (
+        "raw_syslogs",
+        "ck_raw_failed_reason",
+        (
+            "((parse_status)::text <> 'failed'::text) "
+            "OR ((parse_error IS NOT NULL) AND (parse_error ~ '[^[:space:]]'::text))",
+        ),
+    ),
+    (
+        "raw_syslogs",
+        "ck_raw_processing_metadata_v2",
+        ("jsonb_typeof(processing_metadata) = 'object'::text",),
+    ),
+    (
+        "rule_group_states",
+        "ck_rule_group_locator_v2",
+        ("(last_event_id IS NULL) = (last_event_received_at IS NULL)",),
+    ),
+    # 3. Toàn vẹn thời gian/JSON của events, trạng thái bằng chứng alert_events và cấu hình rules
+    (
+        "events",
+        "ck_events_v2_time",
+        (
+            "(((time_status)::text = 'unknown'::text) AND (event_time IS NULL)) OR "
+            "(((time_status)::text = ANY ((ARRAY['parsed'::character varying, "
+            "'inferred'::character varying])::text[])) AND (event_time IS NOT NULL))",
+        ),
+    ),
+    (
+        "events",
+        "ck_events_v2_json",
+        (
+            "(jsonb_typeof(attributes) = 'object'::text) AND "
+            "(jsonb_typeof(source_metadata) = 'object'::text) AND "
+            "(jsonb_typeof(correlation_details) = 'object'::text)",
+        ),
+    ),
+    (
+        "alert_events",
+        "ck_alert_events_effective_v2",
+        (
+            "(evidence_active AND (invalidated_at IS NULL) AND (invalidation_reason IS NULL)) OR "
+            "((NOT evidence_active) AND (invalidated_at IS NOT NULL) AND "
+            "(invalidation_reason ~ '[^[:space:]]'::text) AND (invalidation_reason IS NOT NULL))",
+        ),
+    ),
+    (
+        "rules",
+        "ck_rules_enabled_config",
+        (
+            "(NOT enabled) OR (((handler_key)::text <> 'unassigned'::text) AND "
+            "((handler_key)::text ~ '[^[:space:]]'::text) AND "
+            "((handler_revision)::text <> 'unassigned'::text) AND "
+            "((handler_revision)::text ~ '[^[:space:]]'::text) AND (activated_at IS NOT NULL))",
+        ),
+    ),
+)
+
+# Các ràng buộc CHECK cấp cột/bảng không đặt tên tường minh nhưng bắt buộc đúng biểu thức trên Storage v2:
+# (table_name, invariant_label, accepted_expressions_normalized)
+REQUIRED_BASELINE_TABLE_CHECK_EXPRESSIONS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("alerts", "alerts.event_count>=1", ("event_count >= 1",)),
+    ("alerts", "alerts.state_version>0", ("state_version > 0",)),
+    ("alerts", "alerts.severity_0_7", ("(severity >= 0) AND (severity <= 7)",)),
+    ("alerts", "alerts.group_values_object", ("jsonb_typeof(group_values) = 'object'::text",)),
+    (
+        "alert_events",
+        "alert_events.relation_type_domain",
+        (
+            "(relation_type)::text = 'correlated'::text",
+            "(relation_type)::text = ANY ((ARRAY['correlated'::character varying, "
+            "'trigger'::character varying, 'supporting_down'::character varying, "
+            "'recovery'::character varying, 'supporting_reason'::character varying])::text[])",
+        ),
+    ),
+    ("alert_state_history", "alert_state_history.state_version>0", ("state_version > 0",)),
+    (
+        "alert_state_history",
+        "alert_state_history.actor_or_source",
+        ("(actor IS NOT NULL) OR (decision_source IS NOT NULL)",),
+    ),
+    (
+        "alert_state_history",
+        "alert_state_history.decision_source_domain",
+        ("decision_source = ANY (ARRAY['syslog'::text, 'timer'::text, 'correction'::text])",),
+    ),
+    (
+        "events",
+        "events.normalization_status_domain",
+        (
+            "(normalization_status)::text = ANY "
+            "((ARRAY['success'::character varying, 'partial'::character varying])::text[])",
+        ),
+    ),
+    (
+        "raw_syslogs",
+        "raw_syslogs.parse_status_domain",
+        (
+            "(parse_status)::text = ANY ((ARRAY['pending'::character varying, "
+            "'success'::character varying, 'partial'::character varying, "
+            "'failed'::character varying, 'reused'::character varying])::text[])",
+        ),
+    ),
+    (
+        "raw_syslogs",
+        "raw_syslogs.ingest_source_domain",
+        (
+            "(ingest_source)::text = ANY "
+            "((ARRAY['udp'::character varying, 'api'::character varying, 'file'::character varying])::text[])",
+        ),
+    ),
 )
 
 
@@ -500,6 +674,18 @@ def _normalize_pg_predicate(expr: Optional[str]) -> str:
     return text
 
 
+def _normalize_check_constraintdef(defn: Optional[str]) -> str:
+    """Chuẩn hóa pg_get_constraintdef(oid) của ràng buộc CHECK về biểu thức lõi để đối chiếu."""
+    if not defn:
+        return ""
+    body = " ".join(defn.strip().split())
+    if body.upper().startswith("CHECK"):
+        body = body[5:].strip()
+    if body.upper().endswith("NOT VALID"):
+        body = body[:-9].strip()
+    return _normalize_pg_predicate(body)
+
+
 def inspect_baseline_state(conn: Any) -> str:
     """Phân loại và xác thực đầy đủ ràng buộc của baseline Storage v2: 'empty', 'storage_v2', hoặc báo lỗi."""
     with conn.cursor() as cur:
@@ -565,7 +751,7 @@ def inspect_baseline_state(conn: Any) -> str:
         if not dim_row or dim_row[0] != "received_at":
             raise MigrationIntegrityError("Bảng public.events không phải hypertable phân vùng theo received_at.")
 
-        # Đọc toàn bộ PK, UNIQUE, FK, CHECK trong schema public cùng thứ tự cột và trạng thái convalidated
+        # Đọc toàn bộ PK, UNIQUE, FK, CHECK trong schema public cùng thứ tự cột, trạng thái convalidated và định nghĩa
         cur.execute("""
             SELECT src.relname AS src_table,
                    con.conname,
@@ -587,7 +773,9 @@ def inspect_baseline_state(conn: Any) -> str:
                            JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum
                            ORDER BY k.ord
                        )
-                   ELSE ARRAY[]::text[] END AS dst_cols
+                   ELSE ARRAY[]::text[] END AS dst_cols,
+                   con.connoinherit,
+                   CASE WHEN con.contype = 'c' THEN pg_get_constraintdef(con.oid) ELSE '' END AS check_def
             FROM pg_constraint con
             JOIN pg_class src ON src.oid = con.conrelid
             JOIN pg_namespace nsp ON nsp.oid = src.relnamespace
@@ -631,7 +819,7 @@ def inspect_baseline_state(conn: Any) -> str:
         for src_tbl, src_cols, dst_tbl, dst_cols, must_defer, expected_name in REQUIRED_BASELINE_FOREIGN_KEYS:
             matched = False
             for r in fk_rows:
-                r_src_tbl, r_name, _, _, r_deferrable, r_deferred, r_src_cols, r_dst_tbl, r_dst_cols = r
+                r_src_tbl, r_name, _, _, r_deferrable, r_deferred, r_src_cols, r_dst_tbl, r_dst_cols = r[:9]
                 if (
                     r_src_tbl == src_tbl
                     and tuple(r_src_cols) == src_cols
@@ -652,15 +840,35 @@ def inspect_baseline_state(conn: Any) -> str:
                 f"Baseline Storage v2 thiếu khóa ngoại (FK) bắt buộc hoặc sai thuộc tính deferrable: {missing_fks}."
             )
 
-        # Kiểm tra các CHECK constraint cốt lõi
-        present_checks = {(r[0], r[1]) for r in constraint_rows if r[2] == "c" and bool(r[3])}
-        missing_checks = [
-            f"{tbl}.{cname}"
-            for (tbl, cname) in REQUIRED_BASELINE_CHECK_CONSTRAINTS
-            if (tbl, cname) not in present_checks
-        ]
-        if missing_checks:
-            raise MigrationIntegrityError(f"Baseline Storage v2 thiếu ràng buộc CHECK cốt lõi: {missing_checks}.")
+        # Kiểm tra các CHECK constraint cốt lõi: đúng tên, đã validate, không NO INHERIT và đúng biểu thức thực tế
+        valid_named_checks: Dict[Tuple[str, str], str] = {}
+        valid_table_check_exprs: Dict[str, set[str]] = {}
+        for r in constraint_rows:
+            if r[2] == "c" and bool(r[3]) and not bool(r[9]):
+                norm_expr = _normalize_check_constraintdef(r[10])
+                valid_named_checks[(r[0], r[1])] = norm_expr
+                valid_table_check_exprs.setdefault(r[0], set()).add(norm_expr)
+
+        invalid_checks: List[str] = []
+        for tbl, cname, expected_exprs in REQUIRED_BASELINE_CHECK_CONSTRAINTS:
+            actual_expr = valid_named_checks.get((tbl, cname))
+            if actual_expr is None:
+                invalid_checks.append(f"{tbl}.{cname} (thiếu hoặc NO INHERIT / chưa validate)")
+                continue
+            if actual_expr not in expected_exprs:
+                invalid_checks.append(
+                    f"{tbl}.{cname} (sai biểu thức CHECK: '{actual_expr}', kỳ vọng '{expected_exprs[0]}')"
+                )
+
+        for tbl, label, expected_exprs in REQUIRED_BASELINE_TABLE_CHECK_EXPRESSIONS:
+            present_exprs = valid_table_check_exprs.get(tbl, set())
+            if not any(exp in present_exprs for exp in expected_exprs):
+                invalid_checks.append(f"{label} (thiếu hoặc sai biểu thức CHECK bắt buộc trên bảng {tbl})")
+
+        if invalid_checks:
+            raise MigrationIntegrityError(
+                f"Baseline Storage v2 thiếu hoặc sai biểu thức ràng buộc CHECK cốt lõi: {invalid_checks}."
+            )
 
         # Kiểm tra 3 unique partial index bắt buộc: đúng tên, đúng cột key, đúng btree và đúng predicate
         cur.execute("""

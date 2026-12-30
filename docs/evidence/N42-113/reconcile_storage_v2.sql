@@ -64,7 +64,7 @@ FROM pg_indexes
 WHERE schemaname = 'public'
 ORDER BY tablename, indexname;
 
--- 6. Kiểm tra khóa locator, 10 khóa ngoại (FK) bắt buộc và constraints chưa validate
+-- 6. Kiểm tra khóa locator, 10 khóa ngoại (FK) bắt buộc, biểu thức CHECK cốt lõi và constraints chưa validate
 SELECT rel.relname AS table_name,
        con.conname,
        con.contype::text,
@@ -77,6 +77,18 @@ JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
 WHERE nsp.nspname = 'public'
   AND con.contype IN ('p', 'u', 'f')
 ORDER BY rel.relname, con.contype, con.conname;
+
+SELECT rel.relname AS table_name,
+       con.conname,
+       con.convalidated,
+       con.connoinherit,
+       pg_get_constraintdef(con.oid) AS check_definition
+FROM pg_constraint con
+JOIN pg_class rel ON rel.oid = con.conrelid
+JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+WHERE nsp.nspname = 'public'
+  AND con.contype = 'c'
+ORDER BY rel.relname, con.conname;
 
 SELECT rel.relname AS table_name, con.conname, con.contype::text, con.convalidated
 FROM pg_constraint con
