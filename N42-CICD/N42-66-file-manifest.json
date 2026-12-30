@@ -1,0 +1,97 @@
+{
+  "generated_at": "2026-12-30T14:30:11.735008+00:00",
+  "base_revision": "9db0aa2da37f8d11e6b6ce1e08da1f0fe8955877",
+  "branch": "feature/N42-66-cpu-high-temperature-rule",
+  "uncommitted": true,
+  "files": [
+    {
+      "path": "N42-CICD/N42-66-rule.json",
+      "sha256": "34fe2067f4621a170abd2a73dfcff367ae30b9cc321813821c479c4e0afd2c51"
+    },
+    {
+      "path": "app/api/alerts.py",
+      "sha256": "c0abc6a58668778895ed07eadb50ff983d9c6d06a31a2c2024ffb22a08f1220b"
+    },
+    {
+      "path": "app/handlers/cpu_temperature.py",
+      "sha256": "267222f837129c77549326feeba5601cd3afa06b1d9e5758626e64f59b22d668"
+    },
+    {
+      "path": "app/models/correlation_batch.py",
+      "sha256": "bc1145b45c1813b8158ca321a8a7cea08540ff29bb2acf7801c81232304f9bc1"
+    },
+    {
+      "path": "app/models/cpu_temperature.py",
+      "sha256": "4f626cdb733731361b441db911efafa8efa0b4a12a100ed53bc2d186cb069e1e"
+    },
+    {
+      "path": "app/pipeline/cpu_temperature_mapping.py",
+      "sha256": "223ebac15c425f55b81f8db872b45eb1c8a2dbfcd0dd6a5583e18429a5b3c249"
+    },
+    {
+      "path": "app/pipeline/storage_mapping.py",
+      "sha256": "1e5c97893bcb9cf88f6086bc19c0898dff679d7ae65ba60d0b5041a6c0377d18"
+    },
+    {
+      "path": "app/services/correlation_input.py",
+      "sha256": "d1e6897160a0d7ad8824618d4275cf04be023fd8dc55d59780736d99fe25f844"
+    },
+    {
+      "path": "app/services/correlation_metrics.py",
+      "sha256": "0f177b3ca714e401fbfabdeb5cc6acc2489d0f630744312e2909d86c9c213771"
+    },
+    {
+      "path": "app/services/cpu_temperature_input.py",
+      "sha256": "0b244d872c9dab26c4d42027049de4d512369b4f5e92c472dc23dfb3e015b2df"
+    },
+    {
+      "path": "app/services/input_metrics.py",
+      "sha256": "e9de05bfc85e6ec46ca444565bd018faaccf0b83038b9bebd2baf92322b3e0d0"
+    },
+    {
+      "path": "app/services/rule_registry.py",
+      "sha256": "a260f6134fff1a3ae80a022854fb1ee35bac7cfddd968e429d910c8a251c7fa0"
+    },
+    {
+      "path": "app/store/correlation_batch.py",
+      "sha256": "36417bad41f857cd6d2bc10791302e413813ad0c28e4ba8f53f154d88199942c"
+    },
+    {
+      "path": "app/store/cpu_temperature_batch.py",
+      "sha256": "cfcad8804aaf3512b7dcc51165a180d4e1501de5a75d438a3dd30b3cd57e74b3"
+    },
+    {
+      "path": "app/store/postgres_correlation.py",
+      "sha256": "ec793a9b66ce47a580ed4bb5443b7d7f1ba95fc7bda1d19648b428a43e97f45f"
+    },
+    {
+      "path": "app/workers/correlation_batch.py",
+      "sha256": "6320a387a2fa308950188d7a198ea2c2b5a4ec2f5b6093e0648b94fa509df383"
+    },
+    {
+      "path": "docker/migrations/20261230_n42_66_cpu_history_index.sql",
+      "sha256": "de9b37c30bdcc2209968572595c67bf67fec12af2e54556bf382632427f2a1bb"
+    },
+    {
+      "path": "tests/test_cpu_temperature.py",
+      "sha256": "ce3700da2412ad4cfc243dd9dd91a8e6f89a9ecfae8a06a45b38034ebd60c0df"
+    },
+    {
+      "path": "tests/test_cpu_temperature_mapping.py",
+      "sha256": "62ce25f2222b37d7a364897bbf32632fc9213a9206eb48713f86a8be8c7e6378"
+    },
+    {
+      "path": "tests/test_cpu_temperature_postgres.py",
+      "sha256": "b0a1f28154fe43afcc641fe1ceaf75cb37d0be69dda36ad739cde1c5893db2b7"
+    },
+    {
+      "path": "tests/test_cpu_temperature_runtime.py",
+      "sha256": "201fad77d2e112a798fc6e0b21675479c5edc5b4b11142f7f98b18606d8d5af0"
+    },
+    {
+      "path": "tools/cpu_temperature_rule.py",
+      "sha256": "622c4b853dc725e9631b2e0c22ec1ce6769e3a46265f3cd03e942704822e1137"
+    }
+  ],
+  "snapshot": "git-index blobs; SHA-256 before commit, independent of checkout line endings"
+}

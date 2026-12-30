@@ -55,7 +55,7 @@ def fingerprint(event: NormalizedEvent) -> str:
 def group_for(candidate: RuleCandidate, event: NormalizedEvent) -> GroupKey:
     rule = candidate.rule
     version = canonical_rule_version(rule.version)
-    if rule.handler_key == "bgp_peer_down":
+    if rule.handler_key in ("bgp_peer_down", "cpu_high_temperature"):
         from app.services.handler_contract import GroupIdentity
 
         return GroupIdentity(
@@ -83,13 +83,19 @@ def input_guard(event: NormalizedEvent, rule_id: UUID | str, reason_code: str) -
     bgp = event.event_type in ("bgp_session_observation", "bgp_session_diagnostic")
     instance, peer = event.fields.get("routing_instance"), event.fields.get("peer_ip")
     known_bgp = bgp and all(isinstance(x, str) and x.strip() for x in (instance, peer))
+    cpu = event.event_type == "cpu_temperature_observation"
+    component, sensor = event.fields.get("component_id"), event.fields.get("sensor_id")
+    known_cpu = cpu and all(isinstance(x, str) and x.strip() for x in (component, sensor))
     return {
+        **({"component_id": component, "sensor_id": sensor} if known_cpu else {}),
         **({"routing_instance": instance, "peer_ip": peer} if known_bgp else {}),
         "kind": "BLOCKED_FOR_QUIET",
         "rule_id": str(rule_id),
         "reason_code": reason_code,
         "scope_kind": (
-            "group" if event.device_id and (known_name or known_bgp) else ("device" if event.device_id else "scope")
+            "group"
+            if event.device_id and (known_name or known_bgp or known_cpu)
+            else ("device" if event.device_id else "scope")
         ),
         "device_id": str(event.device_id) if event.device_id else None,
         "interface_name": name if known_name else None,

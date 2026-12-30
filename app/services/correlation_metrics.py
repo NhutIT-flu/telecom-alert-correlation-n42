@@ -73,7 +73,10 @@ class CorrelationMetrics:
             cursor.execute(
                 """SELECT
                      (SELECT jsonb_build_object('groups',count(*),
-                         'observations',COALESCE(sum(jsonb_array_length(state_payload->'observations')),0),
+                         'observations',COALESCE(sum(COALESCE(
+                           jsonb_array_length(state_payload->'observations'),
+                           CASE WHEN state_payload->'first' IS NULL OR state_payload->'first'='null'::jsonb THEN 0
+                                WHEN state_payload->'first'=state_payload->'last' THEN 1 ELSE 2 END)),0),
                          'payload_bytes',COALESCE(sum(pg_column_size(state_payload)),0))
                       FROM rule_group_states WHERE correlation_scope=%s),
                      (SELECT jsonb_build_object('status',status,'inflight',details ? 'inflight',

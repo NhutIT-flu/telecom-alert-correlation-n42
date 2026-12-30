@@ -1,0 +1,15 @@
+{
+  "subscribed_event_types": ["cpu_temperature_observation"],
+  "group_by": ["device_id", "component_id", "sensor_id"],
+  "parameters": {
+    "temperature_unit": "C",
+    "threshold_source": "rule_config",
+    "trigger_operator": "gt",
+    "trigger_threshold": 80.0
+  },
+  "recovery": {
+    "mode": "observed_temperature",
+    "operator": "lte",
+    "threshold": 75.0
+  }
+}

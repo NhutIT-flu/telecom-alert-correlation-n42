@@ -75,7 +75,18 @@ def map_normalized_event(
 
     fields = {}
     event_type = None
-    if event.category == "link_status":
+    from app.pipeline.cpu_temperature_mapping import is_cpu_profile, map_cpu_observation, profile_for
+
+    if is_cpu_profile(event):
+        observation = map_cpu_observation(event)
+        if observation is None:
+            diagnostics.append("CPU_PROFILE_UNSUPPORTED")
+        else:
+            event_type = "cpu_temperature_observation"
+            fields.update(observation)
+            metadata["cpu_temperature_profile"] = profile_for(event)
+            metadata["parser_revision"] = "normalization-cpu-observation-1"
+    elif event.category == "link_status":
         event_type = "interface_state_change"
         for old, new in (("interface", "interface_name"), ("state", "interface_state")):
             value = getattr(event, old, None)

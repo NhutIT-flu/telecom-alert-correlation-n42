@@ -95,6 +95,11 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
     never short-circuits classification of another candidate in the workset.
     """
     from app.handlers.link_flap import LinkFlapHandler
+    from app.handlers.cpu_temperature import CpuHighTemperatureHandler
+    from app.services.cpu_temperature_input import classify_cpu_input
+
+    if isinstance(rule.handler, CpuHighTemperatureHandler):
+        return classify_cpu_input(event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified)
 
     from app.handlers.bgp_peer_down import BgpPeerDownHandler
 

@@ -74,7 +74,7 @@ def _alert(alert_id):
     rows = _read(
         """SELECT id,incident_name,rule_key,rule_version,group_values,hostname,severity,
                   signal_status,workflow_status,state_version,first_seen,last_seen,event_count,
-                  summary,evidence_review_required,created_at,updated_at
+                  summary,evidence,evidence_review_required,created_at,updated_at
            FROM alerts WHERE id=%s AND correlation_scope='live'""",
         (str(alert_id),),
     )
@@ -133,7 +133,7 @@ def list_alerts(
     rows = _read(
         """SELECT id,incident_name,rule_key,rule_version,group_values,hostname,severity,
                   signal_status,workflow_status,state_version,first_seen,last_seen,event_count,
-                  summary,evidence_review_required,created_at,updated_at
+                  summary,evidence,evidence_review_required,created_at,updated_at
            FROM alerts WHERE """ + " AND ".join(where) + " ORDER BY last_seen DESC,id DESC LIMIT %s",
         (*params, limit + 1),
     )

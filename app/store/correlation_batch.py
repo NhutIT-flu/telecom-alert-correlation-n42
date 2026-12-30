@@ -485,9 +485,15 @@ class BatchTransaction:
         from app.services.handler_contract import GroupIdentity
 
         if isinstance(group, GroupIdentity):
-            from app.store.bgp_batch import restore_bgp_checkpoint
+            rule = self.store._registry_snapshot.by_id(rule_id)
+            if rule.handler_key == "cpu_high_temperature":
+                from app.store.cpu_temperature_batch import restore_cpu_checkpoint
 
-            state = restore_bgp_checkpoint(row)
+                state = restore_cpu_checkpoint(row)
+            else:
+                from app.store.bgp_batch import restore_bgp_checkpoint
+
+                state = restore_bgp_checkpoint(row)
         else:
             state = restore_checkpoint(group, row[1], row[2], row[0]) if row else Checkpoint(0, (), True)
         self.states[group] = state

@@ -26,7 +26,8 @@ def read_input_metrics(cursor, scope):
           SELECT DISTINCT id,received_at,g->>'rule_id' AS rule_id,
             COALESCE(g->>'scope_kind','unknown') AS scope_kind,
             COALESCE(g->>'reason_code','UNSPECIFIED') AS reason,
-            g->>'device_id' AS device_id,g->>'interface_name' AS interface_name,g->>'source_ip' AS source_ip
+            g->>'device_id' AS device_id,g->>'interface_name' AS interface_name,g->>'source_ip' AS source_ip,
+            g->>'component_id' AS component_id,g->>'sensor_id' AS sensor_id
           FROM inputs CROSS JOIN LATERAL jsonb_array_elements(
             CASE WHEN jsonb_typeof(details->'guards')='array' THEN details->'guards'
                  WHEN jsonb_typeof(details->'guard')='object' THEN jsonb_build_array(details->'guard')
@@ -63,8 +64,10 @@ def read_input_metrics(cursor, scope):
             'open',(SELECT count(*) FROM guards),
             'affected_event_ids',(SELECT count(DISTINCT id) FROM guards),
             'affected_locators',(SELECT count(DISTINCT (id,received_at)) FROM guards),
-            'group_guard_targets',(SELECT count(DISTINCT (rule_id,device_id,interface_name)) FROM guards
-              WHERE scope_kind='group' AND device_id IS NOT NULL AND interface_name IS NOT NULL),
+            'group_guard_targets',(SELECT count(DISTINCT
+                (rule_id,device_id,interface_name,component_id,sensor_id)) FROM guards
+              WHERE scope_kind='group' AND device_id IS NOT NULL
+                AND (interface_name IS NOT NULL OR (component_id IS NOT NULL AND sensor_id IS NOT NULL))),
             'total_buckets',(SELECT count(*) FROM guard_counts),
             'truncated',(SELECT count(*)>128 FROM guard_counts),
             'buckets',COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -75,7 +78,8 @@ def read_input_metrics(cursor, scope):
             'samples',COALESCE((SELECT jsonb_agg(jsonb_build_object(
                'event_id',id,'received_at',received_at,'rule_id',left(rule_id,128),
                'scope_kind',left(scope_kind,64),'reason_code',left(reason,256),
-               'device_id',left(device_id,128),'interface_name',left(interface_name,256)))
+               'device_id',left(device_id,128),'interface_name',left(interface_name,256),
+               'component_id',left(component_id,256),'sensor_id',left(sensor_id,256)))
                FROM (SELECT * FROM guards ORDER BY received_at,id,rule_id,scope_kind,reason,
                      device_id,interface_name,source_ip LIMIT 20) s),'[]'::jsonb)))""",
         (scope, scope),

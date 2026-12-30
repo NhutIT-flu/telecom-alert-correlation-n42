@@ -277,10 +277,15 @@ def _build_link_flap(definition: LinkFlapDefinition) -> LinkFlapHandler:
 
 
 def default_registrations() -> tuple[HandlerRegistration, ...]:
+    from app.handlers.cpu_temperature import CpuHighTemperatureHandler
+    from app.models.cpu_temperature import CpuDefinition
     from app.handlers.bgp_peer_down import BgpPeerDownHandler
     from app.models.bgp_rule import BgpDefinition
 
     return (
+        HandlerRegistration(
+            "cpu_high_temperature", "1", CpuDefinition, CpuHighTemperatureHandler, supports_recovery=True
+        ),
         HandlerRegistration("link_flap", "1", LinkFlapDefinition, _build_link_flap, supports_recovery=True),
         HandlerRegistration(
             "bgp_peer_down",

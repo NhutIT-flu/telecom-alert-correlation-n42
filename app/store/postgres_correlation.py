@@ -84,6 +84,11 @@ class PostgresCorrelationStore:
                 row = cursor.fetchone()
                 if row is None or row[0] != expected_version or not row[1] or not row[2]:
                     return False
+                if row[6] == "cpu_high_temperature":
+                    from app.store.cpu_temperature_batch import restore_cpu_checkpoint
+
+                    state = restore_cpu_checkpoint((row[5], row[4], row[0]))
+                    return not state.active
                 if row[6] == "bgp_peer_down":
                     from app.store.bgp_batch import can_evict_bgp_group
 
@@ -305,6 +310,10 @@ class PostgresCorrelationStore:
         from app.services.handler_contract import GroupIdentity
 
         if isinstance(group_key, GroupIdentity):
+            if self._registry_snapshot.by_id(rule_id).handler_key == "cpu_high_temperature":
+                from app.store.cpu_temperature_batch import restore_cpu_checkpoint
+
+                return restore_cpu_checkpoint(row)
             from app.store.bgp_batch import restore_bgp_checkpoint
 
             return restore_bgp_checkpoint(row)
@@ -653,9 +662,12 @@ class PostgresCorrelationStore:
         if checkpoint.version != expected_version + 1:
             raise RuntimeError("checkpoint generation must advance exactly once per operation")
         from app.models.bgp_rule import BgpState
+        from app.models.cpu_temperature import CpuState
 
         payload = (
-            checkpoint.model_dump(mode="json") if isinstance(checkpoint, BgpState) else checkpoint_payload(checkpoint)
+            checkpoint.model_dump(mode="json")
+            if isinstance(checkpoint, (BgpState, CpuState))
+            else checkpoint_payload(checkpoint)
         )
         encoded = json.dumps(payload)
         if len(encoded.encode()) > 262_144:
