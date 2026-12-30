@@ -15,13 +15,17 @@ Supports two reproducible modes:
 from __future__ import annotations
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.cookiejar
+import ipaddress
 import json
+import math
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 import time
@@ -36,18 +40,34 @@ DEFAULT_SEED = "n42-110-seed-20261223"
 SHARED_INTERFACE = "GigabitEthernet0/0/0/0"
 
 FIXTURE_CORPUS_DIR = Path(__file__).resolve().parents[1] / "tests" / "parsers" / "fixtures"
+_ISO_TIME_COMPONENT_RE = re.compile(r"[T ]\d{2}:\d{2}")
 
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _compute_raw_sha256(raw_payload: str, raw_encoding: str | None = None) -> str:
+    """Hash original datagram bytes, decoding base64 when raw_encoding == 'base64'."""
+    if raw_encoding == "base64":
+        try:
+            return hashlib.sha256(base64.b64decode(raw_payload, validate=True)).hexdigest()
+        except ValueError:
+            pass
+    return hashlib.sha256(raw_payload.encode("utf-8")).hexdigest()
+
+
 def _count_nonempty_lines(path: Path) -> int:
-    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    return sum(1 for line in path.read_bytes().splitlines() if line.strip())
 
 
 def _parse_iso_utc(raw: str) -> datetime:
-    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if not isinstance(raw, str):
+        raise ValueError("timestamp must be a string")
+    text = raw.strip()
+    if not _ISO_TIME_COMPONENT_RE.search(text):
+        raise ValueError(f"ISO-8601 timestamp must include a time component (got {raw!r})")
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
@@ -73,6 +93,8 @@ class ApiClient:
             if cookie.name == "n42_csrf":
                 self.csrf_token = cookie.value
                 break
+        if not self.csrf_token:
+            raise RuntimeError("Local auth login succeeded (HTTP 200) without setting n42_csrf cookie")
 
     def request(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
         url = f"{self.api_base}{path}"
@@ -85,7 +107,14 @@ class ApiClient:
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with self.opener.open(req, timeout=10) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
+                raw_text = resp.read().decode("utf-8", errors="replace")
+                try:
+                    parsed = json.loads(raw_text)
+                except json.JSONDecodeError:
+                    return resp.status, {"detail": raw_text, "_non_json": True}
+                if not isinstance(parsed, dict):
+                    return resp.status, {"data": parsed}
+                return resp.status, parsed
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
             try:
@@ -101,10 +130,16 @@ def _send_udp(source_ip: str, target_host: str, target_port: int, payload: bytes
 
 
 def _parse_ip_list(raw: str) -> list[str]:
-    ips = [part.strip() for part in raw.split(",") if part.strip()]
-    if not ips:
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
         raise ValueError("at least one IP address is required")
-    return list(dict.fromkeys(ips))
+    validated: list[str] = []
+    for part in parts:
+        try:
+            validated.append(str(ipaddress.ip_address(part)))
+        except ValueError as exc:
+            raise ValueError(f"invalid IP address {part!r}") from exc
+    return list(dict.fromkeys(validated))
 
 
 def _device_diff_patch(existing: dict, spec: dict) -> dict:
@@ -114,11 +149,11 @@ def _device_diff_patch(existing: dict, spec: dict) -> dict:
         patch["status"] = spec.get("status", "active")
     if existing.get("vendor") != spec.get("vendor"):
         patch["vendor"] = spec.get("vendor")
-    existing_ips = list(existing.get("allowed_ips") or [])
+    existing_ips = list(dict.fromkeys(existing.get("allowed_ips") or []))
     merged_ips = list(dict.fromkeys([*existing_ips, *(spec.get("allowed_ips") or [])]))
     if merged_ips != existing_ips:
         patch["allowed_ips"] = merged_ips
-    existing_channels = list(existing.get("channels") or [])
+    existing_channels = list(dict.fromkeys(existing.get("channels") or []))
     merged_channels = list(dict.fromkeys([*existing_channels, *(spec.get("channels") or [])]))
     if merged_channels != existing_channels:
         patch["channels"] = merged_channels
@@ -153,6 +188,10 @@ def _ensure_device(client: ApiClient, spec: dict) -> dict:
                         f"HTTP {p_status} {updated}"
                     )
                 return updated
+        raise RuntimeError(
+            f"POST /api/v1/devices returned 409 Conflict for {spec['hostname']!r}, "
+            f"but GET /api/v1/devices?q={q} found no matching hostname"
+        )
     raise RuntimeError(f"Failed to register device {spec['hostname']}: HTTP {status} {body}")
 
 
@@ -166,6 +205,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_primary",
             "expected_status": "success",
+            "expected_hostname": cisco_host,
             "expected_vendor": "cisco",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": SHARED_INTERFACE,
@@ -173,6 +213,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:01.100000+00:00",
+            "expected_time_status": "inferred",
             "expected_diagnostics": [],
             "payload": (
                 f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:00:01.100 +07: ifmgr[193]: "
@@ -186,6 +227,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_primary",
             "expected_status": "success",
+            "expected_hostname": cisco_host,
             "expected_vendor": "cisco",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": SHARED_INTERFACE,
@@ -193,6 +235,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:05.200000+00:00",
+            "expected_time_status": "inferred",
             "expected_diagnostics": [],
             "payload": (
                 f"<187>{cisco_host} LC/0/0/CPU0:Dec 23 14:00:05.200 +07: ifmgr[193]: "
@@ -206,13 +249,16 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_hostname": juniper_host,
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": "em1",
             "expected_interface_state": "DOWN",
+            "expected_if_admin_status": "UP",
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:02.150000+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": [],
             "payload": (
                 f"<132>Dec 23 14:00:02.150 2026 +07:00 {juniper_host} mib2d[11256]: "
@@ -226,13 +272,16 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_hostname": juniper_host,
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": "em1",
             "expected_interface_state": "UP",
+            "expected_if_admin_status": "UP",
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:06.250000+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": [],
             "payload": (
                 f"<133>Dec 23 14:00:06.250 2026 +07:00 {juniper_host} mib2d[11256]: "
@@ -246,13 +295,16 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_hostname": juniper_host,
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": SHARED_INTERFACE,
             "expected_interface_state": "DOWN",
+            "expected_if_admin_status": "DOWN",
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:03.300000+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": [],
             "payload": (
                 f"<132>Dec 23 14:00:03.300 2026 +07:00 {juniper_host} mib2d[11256]: "
@@ -267,13 +319,16 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "success",
+            "expected_hostname": juniper_host,
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": SHARED_INTERFACE,
             "expected_interface_state": "UP",
+            "expected_if_admin_status": "UP",
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:07.400000+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": [],
             "payload": (
                 f"<133>Dec 23 14:00:07.400 2026 +07:00 {juniper_host} mib2d[11256]: "
@@ -288,6 +343,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "juniper",
             "source_key": "juniper_primary",
             "expected_status": "partial",
+            "expected_hostname": juniper_host,
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": None,
@@ -295,6 +351,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:01:00+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": ["MISSING_GROUP_FIELD", "missing_interface_or_state"],
             "payload": (
                 f"<132>Dec 23 14:01:00.000 2026 +07:00 {juniper_host} mib2d[11256]: "
@@ -308,6 +365,7 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
             "vendor": "cisco",
             "source_key": "cisco_unverified",
             "expected_status": "partial",
+            "expected_hostname": unverified_host,
             "expected_vendor": "cisco",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": "GigabitEthernet0/0/0/1",
@@ -368,38 +426,87 @@ def _wait_for_drain(
     target_ips: list[str],
     timeout_s: float,
     min_finalized: int = 0,
-) -> tuple[int, dict]:
-    """Poll pipeline health and DB until queue is drained and no target raw rows remain pending."""
-    deadline = time.monotonic() + max(0.5, timeout_s)
+) -> tuple[int, dict, dict]:
+    """Poll pipeline health and DB until queue is drained; return (health_status, health, drain_status)."""
+    if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or not math.isfinite(timeout_s):
+        raise ValueError(f"timeout_s must be a finite non-negative number (got {timeout_s!r})")
+    if timeout_s < 0.0:
+        raise ValueError(f"timeout_s must be >= 0 (got {timeout_s!r})")
+
+    effective_timeout = float(timeout_s)
+    start = time.monotonic()
+    deadline = start + effective_timeout
     health_status, health = 0, {}
+    pending_cnt, finalized_cnt = 0, 0
+    last_poll_error: str | None = None
     while True:
-        health_status, health = client.request("GET", "/api/pipeline/health")
-        conn = psycopg2.connect(dsn)
+        poll_error: str | None = None
         try:
-            with conn, conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT count(*) FILTER (WHERE parse_status = 'pending'),
-                           count(*) FILTER (WHERE parse_status <> 'pending')
-                    FROM public.raw_syslogs
-                    WHERE received_at >= %s
-                      AND source_metadata->>'source_ip' = ANY(%s)
-                    """,
-                    (since_utc, target_ips),
-                )
-                pending_cnt, finalized_cnt = cur.fetchone()
-        finally:
-            conn.close()
-        drained = (
-            health_status == 200
-            and health.get("queue_depth", 1) == 0
-            and not health.get("in_flight", True)
-            and pending_cnt == 0
-            and finalized_cnt >= min_finalized
-        )
-        if drained or time.monotonic() >= deadline:
-            return health_status, health
-        time.sleep(0.1)
+            health_status, health = client.request("GET", "/api/pipeline/health")
+        except (urllib.error.URLError, OSError) as exc:
+            health_status, health = 0, {}
+            poll_error = f"health_poll_error={exc}"
+
+        if poll_error is None:
+            conn = None
+            try:
+                conn = psycopg2.connect(dsn)
+                with conn, conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT count(*) FILTER (WHERE parse_status = 'pending'),
+                               count(*) FILTER (WHERE parse_status <> 'pending')
+                        FROM public.raw_syslogs
+                        WHERE received_at >= %s
+                          AND source_metadata->>'source_ip' = ANY(%s)
+                        """,
+                        (since_utc, target_ips),
+                    )
+                    pending_cnt, finalized_cnt = cur.fetchone()
+            except psycopg2.Error as exc:
+                poll_error = f"db_poll_error={exc}"
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        last_poll_error = poll_error
+        queue_depth = health.get("queue_depth") if isinstance(health, dict) else None
+        in_flight = health.get("in_flight") if isinstance(health, dict) else None
+        health_ok = poll_error is None and health_status == 200
+        queue_empty = isinstance(queue_depth, int) and not isinstance(queue_depth, bool) and queue_depth == 0
+        not_in_flight = in_flight is False
+        drained = health_ok and queue_empty and not_in_flight and pending_cnt == 0 and finalized_cnt >= min_finalized
+        now = time.monotonic()
+        if drained or now >= deadline:
+            reasons: list[str] = []
+            if not drained:
+                if last_poll_error:
+                    reasons.append(last_poll_error)
+                if not health_ok and not last_poll_error:
+                    reasons.append(f"health_status={health_status}")
+                if not queue_empty:
+                    reasons.append(f"queue_depth={queue_depth!r}")
+                if not not_in_flight:
+                    reasons.append(f"in_flight={in_flight!r}")
+                if pending_cnt > 0:
+                    reasons.append(f"pending_rows={pending_cnt}")
+                if finalized_cnt < min_finalized:
+                    reasons.append(f"finalized_rows={finalized_cnt}<min_finalized={min_finalized}")
+            drain_status = {
+                "drained": drained,
+                "timed_out": not drained,
+                "timeout_seconds": effective_timeout,
+                "elapsed_seconds": round(now - start, 3),
+                "health_status": health_status,
+                "queue_depth": queue_depth,
+                "in_flight": in_flight,
+                "pending_rows": int(pending_cnt),
+                "finalized_rows": int(finalized_cnt),
+                "min_finalized": int(min_finalized),
+                "reason": None if drained else (f"drain timeout after {effective_timeout}s: " + ", ".join(reasons)),
+            }
+            return health_status, health, drain_status
+        time.sleep(min(0.1, max(0.01, deadline - now)))
 
 
 def reconcile_storage_v2(
@@ -427,6 +534,7 @@ def reconcile_storage_v2(
                        r.parse_error,
                        r.ingest_source,
                        r.source_metadata->>'source_ip' AS raw_source_ip,
+                       r.source_metadata->>'raw_encoding' AS raw_encoding,
                        r.received_at AS raw_received_at,
                        r.correlation_scope AS raw_scope,
                        r.event_id::text AS event_id,
@@ -444,7 +552,8 @@ def reconcile_storage_v2(
                        e.correlation_scope AS ev_scope,
                        e.normalization_status,
                        e.attributes,
-                       e.source_metadata->'diagnostics' AS diagnostics
+                       e.source_metadata->'diagnostics' AS diagnostics,
+                       e.source_metadata->'parser_details'->>'if_admin_status' AS if_admin_status
                 FROM public.raw_syslogs r
                 LEFT JOIN public.events e
                   ON e.id = r.event_id
@@ -518,7 +627,8 @@ def reconcile_storage_v2(
             {
                 "source_type": source_type,
                 "raw_id": row["raw_id"],
-                "raw_sha256": hashlib.sha256(row["raw_payload"].encode("utf-8")).hexdigest(),
+                "raw_encoding": row.get("raw_encoding"),
+                "raw_sha256": _compute_raw_sha256(row["raw_payload"], row.get("raw_encoding")),
                 "raw_source_ip": row["raw_source_ip"],
                 "parse_status": row["parse_status"],
                 "parse_error": row["parse_error"],
@@ -536,6 +646,7 @@ def reconcile_storage_v2(
                 "normalization_status": row["normalization_status"],
                 "interface_name": (row["attributes"] or {}).get("interface_name"),
                 "interface_state": (row["attributes"] or {}).get("interface_state"),
+                "if_admin_status": row.get("if_admin_status"),
                 "interface_layer": (row["attributes"] or {}).get("interface_layer"),
                 "diagnostics": row["diagnostics"],
                 "raw_api_drilldown_ok": drill_ok,
@@ -628,6 +739,19 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
                 case_errors.append(f"expected no event_locator for failed case, got {rec.get('event_locator')}")
             if rec.get("device_id") is not None:
                 case_errors.append(f"expected device_id=None for failed case, got {rec.get('device_id')!r}")
+            if rec.get("normalization_status") is not None:
+                case_errors.append(
+                    f"expected normalization_status=None for failed case, got {rec.get('normalization_status')!r}"
+                )
+            if rec.get("raw_api_drilldown_ok") is not None:
+                case_errors.append(
+                    f"expected raw_api_drilldown_ok=None for failed case, got {rec.get('raw_api_drilldown_ok')!r}"
+                )
+            if expected_scope is not None and rec.get("correlation_scope") != expected_scope:
+                case_errors.append(
+                    f"expected correlation_scope={expected_scope!r} for failed case, "
+                    f"got {rec.get('correlation_scope')!r}"
+                )
             if "expected_parse_error" in case and case["expected_parse_error"] is not None:
                 if rec.get("parse_error") != case["expected_parse_error"]:
                     case_errors.append(
@@ -646,6 +770,9 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
                 case_errors.append("raw drill-down API verification failed")
             if expected_device_id is not None and rec.get("device_id") != expected_device_id:
                 case_errors.append(f"expected device_id={expected_device_id!r}, got {rec.get('device_id')!r}")
+            if "expected_hostname" in case and case["expected_hostname"] is not None:
+                if rec.get("hostname") != case["expected_hostname"]:
+                    case_errors.append(f"expected hostname={case['expected_hostname']!r}, got {rec.get('hostname')!r}")
             if expected_scope is not None and rec.get("correlation_scope") != expected_scope:
                 case_errors.append(
                     f"expected correlation_scope={expected_scope!r}, got {rec.get('correlation_scope')!r}"
@@ -681,6 +808,13 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
             elif expected_status == "success" and not rec.get("interface_state"):
                 case_errors.append("missing interface_state on success case")
 
+            if "expected_if_admin_status" in case and case["expected_if_admin_status"] is not None:
+                if rec.get("if_admin_status") != case["expected_if_admin_status"]:
+                    case_errors.append(
+                        f"expected if_admin_status={case['expected_if_admin_status']!r}, "
+                        f"got {rec.get('if_admin_status')!r}"
+                    )
+
             if "expected_interface_layer" in case and case["expected_interface_layer"] is not None:
                 if rec.get("interface_layer") != case["expected_interface_layer"]:
                     case_errors.append(
@@ -712,12 +846,17 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
             if expected_status == "partial":
                 if not isinstance(actual_diags, list) or len(actual_diags) == 0:
                     case_errors.append(f"partial case missing required diagnostics, got {actual_diags!r}")
-                else:
+                elif "expected_diagnostics" in case:
                     expected_diags = case.get("expected_diagnostics") or []
                     missing_diags = [code for code in expected_diags if code not in actual_diags]
+                    extra_diags = [code for code in actual_diags if code not in expected_diags]
                     if missing_diags:
                         case_errors.append(
                             f"partial case missing expected diagnostics {missing_diags} in {actual_diags}"
+                        )
+                    if extra_diags:
+                        case_errors.append(
+                            f"partial case has unexpected extra diagnostics {extra_diags} in {actual_diags}"
                         )
             elif "expected_diagnostics" in case:
                 expected_diags = case.get("expected_diagnostics") or []
@@ -888,6 +1027,7 @@ def verify_reconciliation(
     expected_cisco_interface: str = SHARED_INTERFACE,
     expected_scope: str = "live",
     fixture_manifest_path: str | None = None,
+    drain_status: dict | None = None,
 ) -> list[str]:
     """Return a list of verification error messages; empty list means PASS."""
     errors: list[str] = []
@@ -895,6 +1035,25 @@ def verify_reconciliation(
     records = reconciled.get("records") or []
     if health_status != 200:
         errors.append(f"pipeline health returned HTTP {health_status} (expected 200)")
+    else:
+        state = health.get("state") if isinstance(health, dict) else None
+        if state != "running":
+            errors.append(f"pipeline health state={state!r} (expected 'running')")
+        if isinstance(health, dict) and "ready" in health and health.get("ready") is not True:
+            errors.append(f"pipeline health ready={health.get('ready')!r} (expected True)")
+        queue_depth = health.get("queue_depth") if isinstance(health, dict) else None
+        in_flight = health.get("in_flight") if isinstance(health, dict) else None
+        if not (isinstance(queue_depth, int) and not isinstance(queue_depth, bool) and queue_depth == 0):
+            errors.append(f"pipeline queue is not drained: queue_depth={queue_depth!r} (expected 0)")
+        if in_flight is not False:
+            errors.append(f"pipeline still has in-flight work: in_flight={in_flight!r} (expected False)")
+    if drain_status is not None:
+        if drain_status.get("timed_out") is True or drain_status.get("drained") is not True:
+            reason = (
+                drain_status.get("reason")
+                or f"drained={drain_status.get('drained')!r}, timed_out={drain_status.get('timed_out')!r}"
+            )
+            errors.append(f"pipeline drain did not complete before timeout: {reason}")
     if counts["pending"] > 0:
         errors.append(f"{counts['pending']} raw_syslogs rows are still pending")
     if counts["raw_api_verified"] != counts["events_total"]:
@@ -946,7 +1105,13 @@ def verify_reconciliation(
             source_counts: dict[str, int] = {key: 0 for key in devices}
             for key, dev in devices.items():
                 for ip in dev.get("allowed_ips") or []:
-                    ip_to_source[ip] = (key, dev)
+                    if ip in ip_to_source and ip_to_source[ip][0] != key:
+                        errors.append(
+                            f"pnetlab duplicate allowed_ip {ip!r} shared between "
+                            f"{ip_to_source[ip][0]!r} and {key!r}"
+                        )
+                    else:
+                        ip_to_source[ip] = (key, dev)
 
             verified_cisco_link_states: set[str] = set()
             cisco_device = devices.get("cisco_primary")
@@ -961,8 +1126,13 @@ def verify_reconciliation(
                 expected_device_id = expected_dev.get("device_id")
                 actual_device_id = rec.get("device_id")
                 loc = rec.get("event_locator")
+                parse_status = rec.get("parse_status")
+                expects_event = parse_status in ("success", "partial")
                 has_event = (
-                    loc is not None or actual_device_id is not None or rec.get("normalization_status") is not None
+                    expects_event
+                    or loc is not None
+                    or actual_device_id is not None
+                    or rec.get("normalization_status") is not None
                 )
 
                 if actual_device_id is not None and actual_device_id != expected_device_id:
@@ -975,7 +1145,10 @@ def verify_reconciliation(
                 if has_event:
                     loc_ok = isinstance(loc, dict) and bool(loc.get("id")) and bool(loc.get("received_at"))
                     if not loc_ok:
-                        errors.append(f"pnetlab event raw_id={rec.get('raw_id')} has invalid event_locator ({loc!r})")
+                        errors.append(
+                            f"pnetlab event raw_id={rec.get('raw_id')} (parse_status={parse_status!r}) "
+                            f"has missing or invalid event_locator ({loc!r})"
+                        )
                     if actual_device_id != expected_device_id:
                         if actual_device_id is None:
                             errors.append(
@@ -1055,6 +1228,31 @@ def verify_reconciliation(
                                 f"pnetlab mode referenced fixture manifest has "
                                 f"verification_passed={loaded_manifest.get('verification_passed')!r} (expected True)"
                             )
+                        manifest_errors = loaded_manifest.get("verification_errors")
+                        if manifest_errors:
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest has non-empty "
+                                f"verification_errors ({len(manifest_errors)} error(s))"
+                            )
+                        if "exit_code" in loaded_manifest and loaded_manifest.get("exit_code") != 0:
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest has "
+                                f"exit_code={loaded_manifest.get('exit_code')!r} (expected 0)"
+                            )
+                        manifest_drain = loaded_manifest.get("drain_status")
+                        if isinstance(manifest_drain, dict) and (
+                            manifest_drain.get("timed_out") is True or manifest_drain.get("drained") is not True
+                        ):
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest did not drain cleanly: {manifest_drain}"
+                            )
+                        manifest_reconciled = loaded_manifest.get("reconciliation")
+                        if isinstance(manifest_reconciled, dict):
+                            raw_total = (manifest_reconciled.get("counts") or {}).get("raw_total", 0)
+                            if not isinstance(raw_total, int) or raw_total <= 0:
+                                errors.append(
+                                    f"pnetlab mode referenced fixture manifest has invalid raw_total={raw_total!r}"
+                                )
     return errors
 
 
@@ -1101,23 +1299,51 @@ def main() -> int:
 
     tz_name = args.timezone or ("UTC" if args.mode == "pnetlab" else "+07:00")
     now_utc = datetime.now(timezone.utc)
+
+    if not math.isfinite(args.wait_seconds) or args.wait_seconds < 0.0:
+        parser.error(f"--wait-seconds must be a finite number >= 0 (got {args.wait_seconds!r})")
+    if args.lookback_seconds is not None and (not math.isfinite(args.lookback_seconds) or args.lookback_seconds < 0.0):
+        parser.error(f"--lookback-seconds must be a finite number >= 0 (got {args.lookback_seconds!r})")
     if args.since_utc:
-        query_since = _parse_iso_utc(args.since_utc)
+        try:
+            query_since = _parse_iso_utc(args.since_utc)
+        except ValueError as exc:
+            parser.error(f"invalid --since-utc value: {exc}")
     else:
         lookback = (
             args.lookback_seconds if args.lookback_seconds is not None else (300.0 if args.mode == "pnetlab" else 0.0)
         )
-        query_since = now_utc - timedelta(seconds=max(0.0, lookback))
+        query_since = now_utc - timedelta(seconds=lookback)
 
-    client = ApiClient(args.api_base, origin=args.auth_origin)
+    try:
+        cisco_ips = _parse_ip_list(args.cisco_ip)
+        juniper_ips = _parse_ip_list(args.juniper_ip)
+        unverified_ip = _parse_ip_list(args.unverified_ip)[0] if args.mode == "fixture" else args.unverified_ip
+        unregistered_ip = _parse_ip_list(args.unregistered_ip)[0] if args.mode == "fixture" else args.unregistered_ip
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    ip_overlap = set(cisco_ips) & set(juniper_ips)
+    if ip_overlap:
+        parser.error(f"--cisco-ip and --juniper-ip must not overlap: {sorted(ip_overlap)}")
+    if args.mode == "fixture":
+        used_registered = set(cisco_ips) | set(juniper_ips)
+        if unverified_ip in used_registered:
+            parser.error(f"--unverified-ip ({unverified_ip}) overlaps with primary device IPs")
+        if unregistered_ip in (used_registered | {unverified_ip}):
+            parser.error(f"--unregistered-ip ({unregistered_ip}) overlaps with registered device IPs")
+
+    password: str | None = None
     if args.auth_username:
+        if not args.auth_origin:
+            parser.error("--auth-origin is required when using --auth-username")
         password = os.environ.get(args.auth_password_env)
         if not password:
-            raise RuntimeError(f"Environment variable {args.auth_password_env} is empty or unset")
-        client.login_local(args.auth_username, password)
+            parser.error(f"environment variable {args.auth_password_env} is empty or unset")
 
-    cisco_ips = _parse_ip_list(args.cisco_ip)
-    juniper_ips = _parse_ip_list(args.juniper_ip)
+    client = ApiClient(args.api_base, origin=args.auth_origin)
+    if args.auth_username and password is not None:
+        client.login_local(args.auth_username, password)
 
     devices = {
         "cisco_primary": _ensure_device(
@@ -1160,7 +1386,7 @@ def main() -> int:
             {
                 "hostname": unverified_host,
                 "vendor": "cisco",
-                "allowed_ips": [args.unverified_ip],
+                "allowed_ips": [unverified_ip],
                 "channels": ["udp"],
                 "timezone_name": tz_name,
                 "reference_year": 2026,
@@ -1171,10 +1397,10 @@ def main() -> int:
         ip_map = {
             "cisco_primary": cisco_ips[0],
             "juniper_primary": juniper_ips[0],
-            "cisco_unverified": args.unverified_ip,
-            "unregistered": args.unregistered_ip,
+            "cisco_unverified": unverified_ip,
+            "unregistered": unregistered_ip,
         }
-        unregistered_ips = [args.unregistered_ip]
+        unregistered_ips = [unregistered_ip]
         health_before_status, health_before = client.request("GET", "/api/pipeline/health")
         cases = build_fixture_cases(args.cisco_host, args.juniper_host, unverified_host)
         cisco_cases = [c for c in cases if c["source_key"] in ("cisco_primary", "cisco_unverified", "unregistered")]
@@ -1193,10 +1419,12 @@ def main() -> int:
 
         min_finalized = 10
         expected_fields = (
+            "expected_hostname",
             "expected_vendor",
             "expected_event_type",
             "expected_interface_name",
             "expected_interface_state",
+            "expected_if_admin_status",
             "expected_interface_layer",
             "expected_event_time_present",
             "expected_event_time",
@@ -1224,7 +1452,7 @@ def main() -> int:
     target_ips = list(dict.fromkeys(ip for dev in devices.values() for ip in (dev.get("allowed_ips") or [])))
     target_device_ids = [dev["device_id"] for dev in devices.values()]
 
-    health_status, health = _wait_for_drain(
+    health_status, health, drain_status = _wait_for_drain(
         args.db_dsn,
         client,
         query_since,
@@ -1251,6 +1479,7 @@ def main() -> int:
         devices=devices,
         expected_cisco_interface=args.cisco_interface,
         fixture_manifest_path=args.fixture_manifest if args.mode == "pnetlab" else None,
+        drain_status=drain_status,
     )
     case_reconciliation = (
         _reconcile_fixture_cases(sent_cases, reconciled["records"])[0] if args.mode == "fixture" else []
@@ -1274,6 +1503,7 @@ def main() -> int:
     cisco_corpus = FIXTURE_CORPUS_DIR / "cisco_ios_xr.jsonl"
     juniper_corpus = FIXTURE_CORPUS_DIR / "juniper_vmx_vjunos.jsonl"
 
+    exit_code = 0 if len(verification_errors) == 0 else 1
     report = {
         "ticket": "N42-110",
         "mode": args.mode,
@@ -1283,7 +1513,9 @@ def main() -> int:
         "device_timezone": tz_name,
         "correlation_scope": "live",
         "verification_passed": len(verification_errors) == 0,
+        "exit_code": exit_code,
         "verification_errors": verification_errors,
+        "drain_status": drain_status,
         "devices": {
             key: {
                 "device_id": dev["device_id"],
@@ -1324,14 +1556,17 @@ def main() -> int:
     summary = {
         "output": str(out_path),
         "verification_passed": report["verification_passed"],
+        "exit_code": exit_code,
+        "pipeline_health_status": health_status,
+        "drain_status": drain_status,
         "counts": reconciled["counts"],
         "errors": verification_errors,
     }
     print(json.dumps(summary, ensure_ascii=False))
     if verification_errors:
         print(f"VERIFICATION FAILED: {verification_errors}", file=sys.stderr)
-        return 1
-    return 0
+        return exit_code
+    return exit_code
 
 
 if __name__ == "__main__":

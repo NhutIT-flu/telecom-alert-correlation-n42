@@ -437,6 +437,7 @@ def _make_fixture_sent_and_records():
             "source_ip": CISCO_IP,
             "expected_status": "success",
             "expected_device_id": cisco_id,
+            "expected_hostname": CISCO_HOST,
             "expected_scope": "live",
             "expected_vendor": "cisco",
             "expected_event_type": "interface_state_change",
@@ -445,6 +446,7 @@ def _make_fixture_sent_and_records():
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:01.100000+00:00",
+            "expected_time_status": "inferred",
             "expected_diagnostics": [],
             "payload_sha256": "sha-c1",
         },
@@ -454,14 +456,17 @@ def _make_fixture_sent_and_records():
             "source_ip": JUNIPER_IP,
             "expected_status": "success",
             "expected_device_id": juniper_id,
+            "expected_hostname": JUNIPER_HOST,
             "expected_scope": "live",
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
             "expected_interface_name": "em1",
             "expected_interface_state": "UP",
+            "expected_if_admin_status": "UP",
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:00:06.250000+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": [],
             "payload_sha256": "sha-j1",
         },
@@ -471,6 +476,7 @@ def _make_fixture_sent_and_records():
             "source_ip": JUNIPER_IP,
             "expected_status": "partial",
             "expected_device_id": juniper_id,
+            "expected_hostname": JUNIPER_HOST,
             "expected_scope": "live",
             "expected_vendor": "juniper",
             "expected_event_type": "interface_state_change",
@@ -479,6 +485,7 @@ def _make_fixture_sent_and_records():
             "expected_interface_layer": "physical",
             "expected_event_time_present": True,
             "expected_event_time": "2026-12-23T07:01:00+00:00",
+            "expected_time_status": "parsed",
             "expected_diagnostics": ["MISSING_GROUP_FIELD", "missing_interface_or_state"],
             "payload_sha256": "sha-jp1",
         },
@@ -516,10 +523,12 @@ def _make_fixture_sent_and_records():
             "event_time": "2026-12-23T07:00:01.100000+00:00",
             "time_status": "inferred",
             "device_id": cisco_id,
+            "hostname": CISCO_HOST,
             "vendor": "cisco",
             "event_type": "interface_state_change",
             "interface_name": SHARED_INTERFACE,
             "interface_state": "DOWN",
+            "if_admin_status": None,
             "interface_layer": "physical",
             "diagnostics": [],
             "correlation_scope": "live",
@@ -538,10 +547,12 @@ def _make_fixture_sent_and_records():
             "event_time": "2026-12-23T07:00:06.250000+00:00",
             "time_status": "parsed",
             "device_id": juniper_id,
+            "hostname": JUNIPER_HOST,
             "vendor": "juniper",
             "event_type": "interface_state_change",
             "interface_name": "em1",
             "interface_state": "UP",
+            "if_admin_status": "UP",
             "interface_layer": "physical",
             "diagnostics": [],
             "correlation_scope": "live",
@@ -560,10 +571,12 @@ def _make_fixture_sent_and_records():
             "event_time": "2026-12-23T07:01:00+00:00",
             "time_status": "parsed",
             "device_id": juniper_id,
+            "hostname": JUNIPER_HOST,
             "vendor": "juniper",
             "event_type": "interface_state_change",
             "interface_name": None,
             "interface_state": None,
+            "if_admin_status": "UP",
             "interface_layer": "physical",
             "diagnostics": ["MISSING_GROUP_FIELD", "missing_interface_or_state"],
             "correlation_scope": "live",
@@ -609,6 +622,15 @@ def _make_fixture_sent_and_records():
     return sent_cases, reconciled
 
 
+def _healthy_pipeline_health(*, rejected: int = 0) -> dict:
+    return {
+        "state": "running",
+        "queue_depth": 0,
+        "in_flight": False,
+        "udp_auth": {"rejected_unregistered_ip": rejected},
+    }
+
+
 def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
     """Guardrail unit tests for tools/n42_110_multi_vendor_runner.py exit-code checks."""
     from tools.n42_110_multi_vendor_runner import _device_diff_patch, verify_reconciliation
@@ -641,7 +663,7 @@ def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
         },
         "records": [],
     }
-    errs = verify_reconciliation("pnetlab", 200, {"state": "running"}, empty, devices=pnetlab_devices)
+    errs = verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), empty, devices=pnetlab_devices)
     assert any("0 raw_syslogs" in e for e in errs)
     assert any("missing required source 'cisco_primary'" in e for e in errs)
     assert any("missing required source 'juniper_primary'" in e for e in errs)
@@ -659,10 +681,10 @@ def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
     errs2 = verify_reconciliation(
         "fixture",
         503,
-        {"udp_auth": {"rejected_unregistered_ip": 0}},
+        _healthy_pipeline_health(rejected=0),
         broken_fixture,
         sent_cases=sent_cases,
-        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+        health_before=_healthy_pipeline_health(rejected=0),
     )
     assert any("HTTP 503" in e for e in errs2)
     assert any("still pending" in e for e in errs2)
@@ -674,10 +696,10 @@ def test_runner_verification_fails_on_empty_pnetlab_404_raws_503_or_pending():
         verify_reconciliation(
             "fixture",
             200,
-            {"udp_auth": {"rejected_unregistered_ip": 1}},
+            _healthy_pipeline_health(rejected=1),
             ok_reconciled,
             sent_cases=sent_cases,
-            health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+            health_before=_healthy_pipeline_health(rejected=0),
         )
         == []
     )
@@ -726,10 +748,10 @@ def test_runner_fixture_fails_on_missing_message_even_when_totals_match():
     errs = verify_reconciliation(
         "fixture",
         200,
-        {"udp_auth": {"rejected_unregistered_ip": 1}},
+        _healthy_pipeline_health(rejected=1),
         tampered,
         sent_cases=sent_cases,
-        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+        health_before=_healthy_pipeline_health(rejected=0),
     )
     assert any("J-OK-1" in e and "missing DB record" in e for e in errs)
     assert any("unexpected extra DB record" in e for e in errs)
@@ -744,10 +766,10 @@ def test_runner_fixture_fails_on_stale_rejected_counter_or_unregistered_db_leak(
     errs_stale = verify_reconciliation(
         "fixture",
         200,
-        {"udp_auth": {"rejected_unregistered_ip": 2}},
+        _healthy_pipeline_health(rejected=2),
         reconciled,
         sent_cases=sent_cases,
-        health_before={"udp_auth": {"rejected_unregistered_ip": 2}},
+        health_before=_healthy_pipeline_health(rejected=2),
     )
     assert any("rejected_unregistered_ip delta>=1, got 0" in e for e in errs_stale)
 
@@ -759,10 +781,10 @@ def test_runner_fixture_fails_on_stale_rejected_counter_or_unregistered_db_leak(
     errs_leak = verify_reconciliation(
         "fixture",
         200,
-        {"udp_auth": {"rejected_unregistered_ip": 3}},
+        _healthy_pipeline_health(rejected=3),
         leaked,
         sent_cases=sent_cases,
-        health_before={"udp_auth": {"rejected_unregistered_ip": 2}},
+        health_before=_healthy_pipeline_health(rejected=2),
     )
     assert any("unregistered source created DB rows" in e for e in errs_leak)
 
@@ -779,10 +801,10 @@ def test_runner_fixture_fails_on_wrong_device_id_or_scope():
     errs = verify_reconciliation(
         "fixture",
         200,
-        {"udp_auth": {"rejected_unregistered_ip": 1}},
+        _healthy_pipeline_health(rejected=1),
         bad,
         sent_cases=sent_cases,
-        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+        health_before=_healthy_pipeline_health(rejected=0),
     )
     assert any("C-OK-1" in e and "expected device_id" in e for e in errs)
     assert any("J-OK-1" in e and "expected correlation_scope" in e for e in errs)
@@ -808,10 +830,10 @@ def test_runner_fixture_fails_on_corrupted_normalized_fields_and_missing_diagnos
     errs = verify_reconciliation(
         "fixture",
         200,
-        {"udp_auth": {"rejected_unregistered_ip": 1}},
+        _healthy_pipeline_health(rejected=1),
         bad,
         sent_cases=sent_cases,
-        health_before={"udp_auth": {"rejected_unregistered_ip": 0}},
+        health_before=_healthy_pipeline_health(rejected=0),
     )
     assert any("C-OK-1" in e and "expected interface_name" in e for e in errs)
     assert any("C-OK-1" in e and "expected interface_state" in e for e in errs)
@@ -899,7 +921,7 @@ def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
         "records": [cisco_down, cisco_up],
     }
     # 1. Cisco only -> missing Juniper -> MUST FAIL
-    errs_missing = verify_reconciliation("pnetlab", 200, {"state": "running"}, cisco_only, devices=devices)
+    errs_missing = verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), cisco_only, devices=devices)
     assert any("missing required source 'juniper_primary'" in e for e in errs_missing)
 
     # 2. Both sources present, but Cisco IP mapped to Juniper device_id -> MUST FAIL
@@ -915,7 +937,7 @@ def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
         },
         "records": [{**cisco_down, "device_id": "dev-juniper"}, cisco_up, juniper_raw],
     }
-    errs_map = verify_reconciliation("pnetlab", 200, {"state": "running"}, mismapped, devices=devices)
+    errs_map = verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), mismapped, devices=devices)
     assert any("device mapping mismatch" in e and "dev-juniper" in e for e in errs_map)
 
     # 3. Both sources present (Cisco UP + DOWN + Juniper real raw) -> PASS
@@ -923,7 +945,7 @@ def test_runner_pnetlab_fails_on_missing_source_or_wrong_device_mapping():
         "counts": dict(mismapped["counts"]),
         "records": [cisco_down, cisco_up, juniper_raw],
     }
-    assert verify_reconciliation("pnetlab", 200, {"state": "running"}, valid_both, devices=devices) == []
+    assert verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), valid_both, devices=devices) == []
     summary = build_pnetlab_summary(devices, valid_both["records"])
     assert summary["cisco_real_link_up_down"]["count"] == 2
     assert summary["cisco_real_link_up_down"]["source_type"] == "real_pnetlab"
@@ -954,7 +976,7 @@ def test_runner_pnetlab_fails_when_only_failed_raws_or_missing_cisco_up_down_or_
             _make_pnetlab_juniper_raw("r-jvrr-failed"),
         ],
     }
-    errs_failed_only = verify_reconciliation("pnetlab", 200, {"state": "running"}, failed_only, devices=devices)
+    errs_failed_only = verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), failed_only, devices=devices)
     assert any("missing verified Cisco DOWN event" in e for e in errs_failed_only)
     assert any("missing verified Cisco UP event" in e for e in errs_failed_only)
 
@@ -971,7 +993,7 @@ def test_runner_pnetlab_fails_when_only_failed_raws_or_missing_cisco_up_down_or_
         },
         "records": [_make_pnetlab_cisco_event("r-xrv-down", "DOWN"), _make_pnetlab_juniper_raw("r-jvrr-1")],
     }
-    errs_down_only = verify_reconciliation("pnetlab", 200, {"state": "running"}, down_only, devices=devices)
+    errs_down_only = verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), down_only, devices=devices)
     assert any("missing verified Cisco UP event" in e for e in errs_down_only)
 
     # 3. Cisco UP/DOWN exist, but wrong interface name, wrong scope, or failed drill-down -> MUST FAIL
@@ -995,7 +1017,7 @@ def test_runner_pnetlab_fails_when_only_failed_raws_or_missing_cisco_up_down_or_
             _make_pnetlab_juniper_raw("r-jvrr-1"),
         ],
     }
-    errs_bad = verify_reconciliation("pnetlab", 200, {"state": "running"}, bad_events, devices=devices)
+    errs_bad = verify_reconciliation("pnetlab", 200, _healthy_pipeline_health(), bad_events, devices=devices)
     assert any("missing verified Cisco DOWN event" in e for e in errs_bad)
     assert any("missing verified Cisco UP event" in e for e in errs_bad)
     assert any("correlation_scope" in e for e in errs_bad)
@@ -1032,7 +1054,7 @@ def test_runner_pnetlab_fails_closed_on_invalid_or_failed_fixture_manifest(tmp_p
     errs_false = verify_reconciliation(
         "pnetlab",
         200,
-        {"state": "running"},
+        _healthy_pipeline_health(),
         valid_pnetlab,
         devices=devices,
         fixture_manifest_path=str(failed_manifest),
@@ -1043,7 +1065,7 @@ def test_runner_pnetlab_fails_closed_on_invalid_or_failed_fixture_manifest(tmp_p
     errs_missing = verify_reconciliation(
         "pnetlab",
         200,
-        {"state": "running"},
+        _healthy_pipeline_health(),
         valid_pnetlab,
         devices=devices,
         fixture_manifest_path=str(tmp_path / "does_not_exist.json"),
@@ -1057,10 +1079,353 @@ def test_runner_pnetlab_fails_closed_on_invalid_or_failed_fixture_manifest(tmp_p
         verify_reconciliation(
             "pnetlab",
             200,
-            {"state": "running"},
+            _healthy_pipeline_health(),
             valid_pnetlab,
             devices=devices,
             fixture_manifest_path=str(ok_manifest),
         )
         == []
     )
+
+
+def test_runner_fails_on_drain_timeout_or_nonzero_queue_depth_or_in_flight(monkeypatch):
+    """Lead review round 3: HTTP 200 + DB pending=0 but queue_depth>0 or in_flight=True or drain timeout MUST FAIL."""
+    import tools.n42_110_multi_vendor_runner as runner
+
+    sent_cases, ok_reconciled = _make_fixture_sent_and_records()
+    devices = _make_pnetlab_devices()
+    valid_pnetlab = {
+        "counts": {
+            "raw_total": 3,
+            "pending": 0,
+            "success": 2,
+            "partial": 0,
+            "failed": 1,
+            "events_total": 2,
+            "raw_api_verified": 2,
+        },
+        "records": [
+            _make_pnetlab_cisco_event("r-xrv-down", "DOWN"),
+            _make_pnetlab_cisco_event("r-xrv-up", "UP"),
+            _make_pnetlab_juniper_raw("r-jvrr-1"),
+        ],
+    }
+
+    # 1. Exact TL repro: HTTP 200, DB pending=0, but queue_depth=12 and in_flight=True -> MUST FAIL in both modes
+    busy_health = {
+        "state": "running",
+        "queue_depth": 12,
+        "in_flight": True,
+        "udp_auth": {"rejected_unregistered_ip": 1},
+    }
+    errs_fix = runner.verify_reconciliation(
+        "fixture",
+        200,
+        busy_health,
+        ok_reconciled,
+        sent_cases=sent_cases,
+        health_before=_healthy_pipeline_health(rejected=0),
+    )
+    assert any("queue_depth=12" in e for e in errs_fix)
+    assert any("in_flight=True" in e for e in errs_fix)
+
+    errs_pnet = runner.verify_reconciliation("pnetlab", 200, busy_health, valid_pnetlab, devices=devices)
+    assert any("queue_depth=12" in e for e in errs_pnet)
+    assert any("in_flight=True" in e for e in errs_pnet)
+
+    # 2. _wait_for_drain() timeout vs success explicit state
+    class _FakeCursor:
+        def __init__(self, row):
+            self._row = row
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *_args, **_kwargs):
+            return None
+
+        def fetchone(self):
+            return self._row
+
+    class _FakeConn:
+        def __init__(self, row):
+            self._row = row
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FakeCursor(self._row)
+
+        def close(self):
+            return None
+
+    class _FakeClient:
+        def __init__(self, status, payload):
+            self._status = status
+            self._payload = payload
+
+        def request(self, _method, _path):
+            return self._status, self._payload
+
+    monkeypatch.setattr(runner.psycopg2, "connect", lambda _dsn: _FakeConn((0, 10)))
+
+    # 2a. Timeout with HTTP 200, DB pending=0, queue_depth=12, in_flight=True
+    st, hp, drain_timeout = runner._wait_for_drain(
+        "postgresql://fake",
+        _FakeClient(200, busy_health),
+        datetime.now(timezone.utc),
+        target_ips=[CISCO_IP],
+        timeout_s=0.05,
+        min_finalized=10,
+    )
+    assert st == 200
+    assert drain_timeout["drained"] is False
+    assert drain_timeout["timed_out"] is True
+    assert "drain timeout" in drain_timeout["reason"]
+    assert "queue_depth=12" in drain_timeout["reason"]
+    assert "in_flight=True" in drain_timeout["reason"]
+
+    errs_timeout = runner.verify_reconciliation(
+        "fixture",
+        st,
+        hp,
+        ok_reconciled,
+        sent_cases=sent_cases,
+        health_before=_healthy_pipeline_health(rejected=0),
+        drain_status=drain_timeout,
+    )
+    assert any("pipeline drain did not complete before timeout" in e for e in errs_timeout)
+    assert any("queue_depth=12" in e for e in errs_timeout)
+    assert any("in_flight=True" in e for e in errs_timeout)
+
+    # 2b. Successful drain returns drained=True, timed_out=False, reason=None -> PASS
+    st2, hp2, drain_ok = runner._wait_for_drain(
+        "postgresql://fake",
+        _FakeClient(200, _healthy_pipeline_health(rejected=1)),
+        datetime.now(timezone.utc),
+        target_ips=[CISCO_IP],
+        timeout_s=0.5,
+        min_finalized=10,
+    )
+    assert st2 == 200
+    assert drain_ok["drained"] is True
+    assert drain_ok["timed_out"] is False
+    assert drain_ok["reason"] is None
+    assert (
+        runner.verify_reconciliation(
+            "fixture",
+            st2,
+            hp2,
+            ok_reconciled,
+            sent_cases=sent_cases,
+            health_before=_healthy_pipeline_health(rejected=0),
+            drain_status=drain_ok,
+        )
+        == []
+    )
+
+
+def test_db_runner_wait_for_drain_timeout_and_success_on_timescaledb(isolated_db, monkeypatch):
+    """TimescaleDB E2E: verify _wait_for_drain() distinguishes drain timeout vs clean drain on real DB."""
+    import tools.n42_110_multi_vendor_runner as runner
+
+    dsn = lab_dsn(isolated_db)
+    since_utc = datetime.now(timezone.utc)
+
+    class _StaticHealthClient:
+        def __init__(self, status: int, body: dict):
+            self._status = status
+            self._body = body
+
+        def request(self, _method: str, _path: str):
+            return self._status, self._body
+
+    # 1. Real TimescaleDB query (pending=0, finalized=0), HTTP 200, but queue_depth=12 & in_flight=True -> TIMEOUT
+    st_to, hp_to, drain_to = runner._wait_for_drain(
+        dsn,
+        _StaticHealthClient(200, {"state": "running", "queue_depth": 12, "in_flight": True}),
+        since_utc,
+        target_ips=[CISCO_IP, JUNIPER_IP],
+        timeout_s=0.05,
+        min_finalized=0,
+    )
+    assert st_to == 200
+    assert drain_to["drained"] is False
+    assert drain_to["timed_out"] is True
+    assert drain_to["pending_rows"] == 0
+    assert "queue_depth=12" in drain_to["reason"]
+    assert "in_flight=True" in drain_to["reason"]
+
+    # 2. Real TimescaleDB query (pending=0), HTTP 200, queue_depth=0 & in_flight=False -> DRAINED
+    st_ok, hp_ok, drain_ok = runner._wait_for_drain(
+        dsn,
+        _StaticHealthClient(200, _healthy_pipeline_health()),
+        since_utc,
+        target_ips=[CISCO_IP, JUNIPER_IP],
+        timeout_s=1.0,
+        min_finalized=0,
+    )
+    assert st_ok == 200
+    assert drain_ok["drained"] is True
+    assert drain_ok["timed_out"] is False
+    assert drain_ok["reason"] is None
+
+
+def test_runner_hardening_base64_sha_orphan_raw_degraded_health_duplicate_ip_and_edge_cases(tmp_path):
+    """Regression suite covering high/medium/low runner hardening edge cases."""
+    import base64
+    import json
+
+    import tools.n42_110_multi_vendor_runner as runner
+
+    # 1. Base64 raw_encoding SHA-256 hashes original datagram bytes (not base64 text)
+    raw_bytes = b"\xff\xfe\xfd<187>non-utf8"
+    b64_payload = base64.b64encode(raw_bytes).decode("ascii")
+    assert runner._compute_raw_sha256(b64_payload, "base64") == hashlib.sha256(raw_bytes).hexdigest()
+
+    # 2. HTTP 200 with state='degraded' or ready=False MUST FAIL
+    sent_cases, ok_reconciled = _make_fixture_sent_and_records()
+    degraded = {
+        "state": "degraded",
+        "ready": False,
+        "queue_depth": 0,
+        "in_flight": False,
+        "udp_auth": {"rejected_unregistered_ip": 1},
+    }
+    errs_deg = runner.verify_reconciliation(
+        "fixture",
+        200,
+        degraded,
+        ok_reconciled,
+        sent_cases=sent_cases,
+        health_before=_healthy_pipeline_health(rejected=0),
+    )
+    assert any("state='degraded'" in e for e in errs_deg)
+    assert any("ready=False" in e for e in errs_deg)
+
+    # 3. pnetlab orphan raw (parse_status='success' without joined event) MUST FAIL
+    devices = _make_pnetlab_devices()
+    orphan_raw = {
+        "source_type": "real_pnetlab",
+        "raw_id": "r-orphan",
+        "raw_source_ip": "127.0.0.2",
+        "parse_status": "success",
+        "normalization_status": None,
+        "event_locator": None,
+        "creator_raw_id_matches": None,
+        "event_time": None,
+        "device_id": None,
+        "correlation_scope": "live",
+        "raw_api_drilldown_ok": None,
+    }
+    pnetlab_orphan = {
+        "counts": {
+            "raw_total": 3,
+            "pending": 0,
+            "success": 3,
+            "partial": 0,
+            "failed": 0,
+            "events_total": 2,
+            "raw_api_verified": 2,
+        },
+        "records": [
+            _make_pnetlab_cisco_event("r-xrv-down", "DOWN"),
+            _make_pnetlab_cisco_event("r-xrv-up", "UP"),
+            orphan_raw,
+        ],
+    }
+    errs_orphan = runner.verify_reconciliation(
+        "pnetlab", 200, _healthy_pipeline_health(), pnetlab_orphan, devices=devices
+    )
+    assert any("r-orphan" in e and "missing or invalid event_locator" in e for e in errs_orphan)
+
+    # 4. pnetlab tampered fixture manifest (verification_passed=True with errors or raw_total=0) -> FAIL
+    tampered_manifest = tmp_path / "tampered.json"
+    tampered_manifest.write_text(
+        json.dumps(
+            {
+                "mode": "fixture",
+                "verification_passed": True,
+                "verification_errors": ["tampered error"],
+                "reconciliation": {"counts": {"raw_total": 0}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    valid_pnetlab = {
+        "counts": {
+            "raw_total": 3,
+            "pending": 0,
+            "success": 2,
+            "partial": 0,
+            "failed": 1,
+            "events_total": 2,
+            "raw_api_verified": 2,
+        },
+        "records": [
+            _make_pnetlab_cisco_event("r-xrv-down", "DOWN"),
+            _make_pnetlab_cisco_event("r-xrv-up", "UP"),
+            _make_pnetlab_juniper_raw("r-jvrr-1"),
+        ],
+    }
+    errs_tampered = runner.verify_reconciliation(
+        "pnetlab",
+        200,
+        _healthy_pipeline_health(),
+        valid_pnetlab,
+        devices=devices,
+        fixture_manifest_path=str(tampered_manifest),
+    )
+    assert any("non-empty verification_errors" in e for e in errs_tampered)
+    assert any("invalid raw_total=0" in e for e in errs_tampered)
+
+    # 5. pnetlab duplicate allowed_ips across devices MUST FAIL
+    dup_devices = {
+        "cisco_primary": {**devices["cisco_primary"], "allowed_ips": ["127.0.0.1"]},
+        "juniper_primary": {**devices["juniper_primary"], "allowed_ips": ["127.0.0.1", "127.0.0.2"]},
+    }
+    errs_dup = runner.verify_reconciliation(
+        "pnetlab", 200, _healthy_pipeline_health(), valid_pnetlab, devices=dup_devices
+    )
+    assert any("duplicate allowed_ip '127.0.0.1'" in e for e in errs_dup)
+
+    # 6. Fixture strictness: wrong hostname, wrong time_status, wrong if_admin_status, extra partial diagnostic -> FAIL
+    mut_recs = [dict(r) for r in ok_reconciled["records"]]
+    mut_recs[0]["hostname"] = "wrong-host"
+    mut_recs[0]["time_status"] = "parsed"
+    mut_recs[1]["if_admin_status"] = "DOWN"
+    mut_recs[2]["diagnostics"] = ["MISSING_GROUP_FIELD", "missing_interface_or_state", "DEVICE_HOSTNAME_MISMATCH"]
+    mut_recs[3]["correlation_scope"] = "replay"
+    errs_strict = runner.verify_reconciliation(
+        "fixture",
+        200,
+        _healthy_pipeline_health(rejected=1),
+        {"counts": dict(ok_reconciled["counts"]), "records": mut_recs},
+        sent_cases=sent_cases,
+        health_before=_healthy_pipeline_health(rejected=0),
+    )
+    assert any("expected hostname" in e for e in errs_strict)
+    assert any("expected time_status" in e for e in errs_strict)
+    assert any("expected if_admin_status" in e for e in errs_strict)
+    assert any("unexpected extra diagnostics" in e for e in errs_strict)
+    assert any("expected correlation_scope='live' for failed case" in e for e in errs_strict)
+
+    # 7. Input helpers: date-only ISO rejected, invalid IP rejected, binary file line count safe, NaN timeout rejected
+    assert runner._is_valid_iso_timestamp("2026-12-23") is False
+    assert runner._is_valid_iso_timestamp("2026-12-23T07:00:01+00:00") is True
+    with pytest.raises(ValueError, match="invalid IP address"):
+        runner._parse_ip_list("not-an-ip")
+    bin_file = tmp_path / "binary.dat"
+    bin_file.write_bytes(b"\xff\xfe\n\x00\x01\n")
+    assert runner._count_nonempty_lines(bin_file) == 2
+    with pytest.raises(ValueError, match="finite non-negative"):
+        runner._wait_for_drain(
+            "postgresql://fake", None, datetime.now(timezone.utc), target_ips=[], timeout_s=float("nan")
+        )
