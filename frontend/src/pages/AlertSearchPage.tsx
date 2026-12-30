@@ -126,6 +126,7 @@ export const AlertSearchPage: React.FC = () => {
         if (controller.signal.aborted || isRequestCanceled(err)) return;
         const classified = classifyApiError(err);
         setEvents([]);
+        setSelectedEvent(null);
         setNextCursor(null);
         setHasMore(false);
         ipResultsRef.current = null;
@@ -151,12 +152,14 @@ export const AlertSearchPage: React.FC = () => {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    setSelectedEvent(null);
     setCursorStack([]);
     setCurrentCursor(null);
     void executeQuery(null, { criteria: buildCriteria(), sourceIp: sourceIp.trim().toLowerCase() });
   };
 
   const handleReset = () => {
+    setSelectedEvent(null);
     setHostname('');
     setVendor('ALL');
     setSeverityStr('');

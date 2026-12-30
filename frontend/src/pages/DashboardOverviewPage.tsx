@@ -177,11 +177,46 @@ export const DashboardOverviewPage: React.FC = () => {
   }, [appliedCriteria.category, events]);
   const hasLocalCategoryFilter = Boolean(appliedCriteria.category?.trim());
 
+  const handleApplyFilters = useCallback(() => {
+    setSelectedEventForDrawer(null);
+    applyFilters();
+  }, [applyFilters]);
+
+  const handleResetFilters = useCallback(() => {
+    setSelectedEventForDrawer(null);
+    resetFilters();
+  }, [resetFilters]);
+
+  const appliedScopeKey = useMemo(
+    () =>
+      JSON.stringify({
+        startTime: appliedCriteria.startTime ?? '',
+        endTime: appliedCriteria.endTime ?? '',
+        hostname: appliedCriteria.hostname ?? '',
+        vendor: appliedCriteria.vendor ?? '',
+        category: appliedCriteria.category ?? '',
+        severity: appliedCriteria.severity ?? [],
+      }),
+    [appliedCriteria]
+  );
+
+  const [drawerScopeKey, setDrawerScopeKey] = useState<string>(appliedScopeKey);
+  const handleSelectEvent = useCallback(
+    (evt: AlertEvent) => {
+      setDrawerScopeKey(appliedScopeKey);
+      setSelectedEventForDrawer(evt);
+    },
+    [appliedScopeKey]
+  );
+
+  const activeDrawerEvent =
+    !error && drawerScopeKey === appliedScopeKey ? selectedEventForDrawer : null;
+
   // Xử lý phím tắt mở chi tiết dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
   const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      setSelectedEventForDrawer(eventItem);
+      handleSelectEvent(eventItem);
     }
   };
 
@@ -403,8 +438,8 @@ export const DashboardOverviewPage: React.FC = () => {
       <AlertFilterPanel
         criteria={filterCriteria}
         onChange={setFilterCriteria}
-        onApply={applyFilters}
-        onReset={resetFilters}
+        onApply={handleApplyFilters}
+        onReset={handleResetFilters}
         totalFilteredCount={displayedEvents.length}
         totalCount={!hasLocalCategoryFilter && totalMatched !== null ? totalMatched : undefined}
         singleSeverityMode={sourceMode === 'api'}
@@ -561,7 +596,7 @@ export const DashboardOverviewPage: React.FC = () => {
                           tabIndex={0}
                           role="button"
                           aria-label={`Xem chi tiết cảnh báo từ ${evt.hostname}`}
-                          onClick={() => setSelectedEventForDrawer(evt)}
+                          onClick={() => handleSelectEvent(evt)}
                           onKeyDown={(e) => handleKeyDown(e, evt)}
                           className={`cursor-pointer transition hover:bg-white/5 focus:outline-none focus:ring-1 focus:ring-cyan-500 ${
                             isSelected ? 'bg-cyan-950/30 border-l-2 border-cyan-400' : ''
@@ -692,8 +727,8 @@ export const DashboardOverviewPage: React.FC = () => {
 
         {/* Cửa sổ chi tiết dạng Cột kế bên */}
         <AlertDetailDrawer
-          event={selectedEventForDrawer}
-          isOpen={!error && Boolean(selectedEventForDrawer)}
+          event={activeDrawerEvent}
+          isOpen={Boolean(activeDrawerEvent)}
           onClose={() => setSelectedEventForDrawer(null)}
         />
       </div>

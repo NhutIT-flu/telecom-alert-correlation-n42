@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -138,20 +138,58 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [drawerEvent, setDrawerEvent] = useState<AlertEvent | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailRequestSeqRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const activeAlertIdRef = useRef<string>(alert.id);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeAlertIdRef.current = alert.id;
+  }, [alert.id]);
 
   const loadDetailData = useCallback(
-    async (signal?: AbortSignal) => {
+    async () => {
+      detailAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      const reqSeq = ++detailRequestSeqRef.current;
+      const targetAlertId = alert.id;
+      const isStale = () =>
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        reqSeq !== detailRequestSeqRef.current ||
+        activeAlertIdRef.current !== targetAlertId;
+
       setLoading(true);
       setError(null);
       try {
         const [freshAlert, eventsRes, historyRes, revRes] = await Promise.allSettled([
-          correlationAlertService.getAlert(alert.id, signal),
-          correlationAlertService.getAlertEvents(alert.id, { limit: 50, signal }),
-          correlationAlertService.getAlertHistory(alert.id, { limit: 50, signal }),
-          correlationAlertService.getRuleRevision(alert.rule_key, alert.rule_version, signal),
+          correlationAlertService.getAlert(targetAlertId, controller.signal),
+          correlationAlertService.getAlertEvents(targetAlertId, {
+            limit: 50,
+            signal: controller.signal,
+          }),
+          correlationAlertService.getAlertHistory(targetAlertId, {
+            limit: 50,
+            signal: controller.signal,
+          }),
+          correlationAlertService.getRuleRevision(
+            alert.rule_key,
+            alert.rule_version,
+            controller.signal
+          ),
         ]);
 
-        if (signal?.aborted) return;
+        if (isStale()) return;
 
         if (freshAlert.status === 'fulfilled') {
           onAlertUpdated(freshAlert.value);
@@ -192,20 +230,27 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
           setError(authErr ?? rejectedErrors[0]);
         }
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!isStale()) {
+          setLoading(false);
+          if (detailAbortRef.current === controller) {
+            detailAbortRef.current = null;
+          }
+        }
       }
     },
     [alert.id, alert.rule_key, alert.rule_version, onAlertUpdated]
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    queueMicrotask(() => {
-      if (!controller.signal.aborted) {
-        void loadDetailData(controller.signal);
+    const timer = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        void loadDetailData();
       }
-    });
-    return () => controller.abort();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      detailAbortRef.current?.abort();
+    };
   }, [loadDetailData]);
 
   useEffect(() => {

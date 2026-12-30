@@ -835,7 +835,7 @@ export const CorrelationAlertsPage: React.FC = () => {
 
   const handleAlertUpdated = useCallback(
     (updated: CorrelationAlert) => {
-      setSelectedAlert(updated);
+      setSelectedAlert((prev) => (prev && prev.id === updated.id ? updated : prev));
       applyAlertStreamDelta([updated]);
     },
     [applyAlertStreamDelta]
