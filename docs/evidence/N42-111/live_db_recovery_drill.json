@@ -1,7 +1,7 @@
 {
   "ticket": "N42-111",
-  "executed_at_utc": "2026-12-29T14:47:59.386120+00:00",
-  "base_git_sha_before_commit": "54909c796a9d09edb2d531b8fa7f362b7669c80a",
+  "executed_at_utc": "2026-12-31T08:06:16.912119+00:00",
+  "base_git_sha_before_commit": "f4122f1a6cb56d55297ac21c206e5e22da8a3a77",
   "environment": {
     "db_image": "timescale/timescaledb:latest-pg16",
     "container": "n42-111-live-db",
@@ -152,7 +152,7 @@
       }
     },
     "3_during_incident_db_outage_and_queue_full": {
-      "detected_after_seconds": 0.53,
+      "detected_after_seconds": 0.44,
       "liveness_http": 200,
       "liveness_body": {
         "status": "UP",
@@ -181,8 +181,8 @@
         },
         "rest": {
           "enabled": true,
-          "accepted": 3,
-          "pending": 2,
+          "accepted": 4,
+          "pending": 3,
           "rejected": 2
         },
         "file_import": {
@@ -208,8 +208,8 @@
           "rejected": 1
         },
         "rest": {
-          "accepted": 2,
-          "pending": 2,
+          "accepted": 3,
+          "pending": 3,
           "rejected": 1
         },
         "file_import": {
@@ -226,7 +226,7 @@
       "queue": {
         "depth": 2,
         "maxsize": 2,
-        "pending": 2,
+        "pending": 3,
         "full": true,
         "utilization_pct": 100.0
       },
@@ -243,7 +243,7 @@
       }
     },
     "4_after_recovery_verified": {
-      "recovered_after_seconds": 1.02,
+      "recovered_after_seconds": 1.17,
       "liveness_http": 200,
       "liveness_body": {
         "status": "UP",
@@ -266,7 +266,7 @@
         },
         "rest": {
           "enabled": true,
-          "accepted": 4,
+          "accepted": 5,
           "pending": 0,
           "rejected": 2
         },
@@ -293,7 +293,7 @@
           "rejected": 2
         },
         "rest": {
-          "accepted": 4,
+          "accepted": 5,
           "pending": 0,
           "rejected": 2
         },
@@ -316,19 +316,19 @@
         "utilization_pct": 0.0
       },
       "raw": {
-        "committed": 7,
+        "committed": 8,
         "shutdown_uncommitted": 0
       },
       "event": {
         "normalized_success": 0,
-        "normalized_partial": 7,
+        "normalized_partial": 8,
         "normalized_failed": 0,
-        "persisted_total": 7,
+        "persisted_total": 8,
         "db_retries": 1
       },
       "db_counts": {
-        "raw_syslogs": 7,
-        "events": 7
+        "raw_syslogs": 8,
+        "events": 8
       }
     }
   },

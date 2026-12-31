@@ -847,3 +847,235 @@ def test_disabled_normalization_stopped_batch_writer_marks_unready_reason(monkey
         assert body["components"]["batch_writer"] == {"enabled": True, "status": "stopped"}
         assert "NORMALIZATION_DISABLED" in body["unready_reasons"]
         assert "BATCH_WRITER_STOPPED" in body["unready_reasons"]
+
+
+@pytest.mark.asyncio
+async def test_n42_12_udp_check_pass_when_all_packets_received_without_errors():
+    """PR #74 rev3 ca 1: n42_12_udp_check nhận đủ gói và không có lỗi -> PASS, tách riêng socket/datagram errors."""
+    from tools import n42_12_udp_check
+
+    case = {"parser": "rfc3164", "source_ip": "10.10.1.1", "raw": VALID_SYSLOG}
+    result = await n42_12_udp_check.check_case("udp-ok", case)
+    recv = result["receiver"]
+    assert recv["status"] == "PASS"
+    assert recv["sent_datagrams"] == 1
+    assert recv["received_datagrams"] == 1
+    assert recv["rejected_datagrams"] == 0
+    assert recv["rejected_unregistered_ip"] == 0
+    assert recv["rejected_disabled_device"] == 0
+    assert recv["truncated_datagrams"] == 0
+    assert recv["datagram_errors"] == 0
+    assert recv["receiver_errors"] == 0
+    assert recv["socket_errors"] == 0
+
+
+@pytest.mark.asyncio
+async def test_n42_12_udp_check_fails_when_all_packets_received_but_socket_error_occurs(monkeypatch):
+    """PR #74 rev3 ca 2: Nhận đủ gói nhưng có 1 lỗi socket -> n42_12_udp_check PHẢI FAIL (không được báo PASS)."""
+    from app.receiver.server import SyslogReceiverServer
+    from tools import n42_12_udp_check
+
+    class _SocketErrorAfterReceiveServer(SyslogReceiverServer):
+        async def start(self) -> None:
+            await super().start()
+            orig_get = self.queue.get
+
+            async def _get_and_inject_socket_error():
+                item = await orig_get()
+                self.protocol.error_received(OSError("simulated UDP socket error"))
+                return item
+
+            self.queue.get = _get_and_inject_socket_error  # type: ignore[method-assign]
+
+    monkeypatch.setattr(n42_12_udp_check, "SyslogReceiverServer", _SocketErrorAfterReceiveServer)
+    case = {"parser": "rfc3164", "source_ip": "10.10.1.1", "raw": VALID_SYSLOG}
+
+    with pytest.raises(RuntimeError, match=r"datagram_errors=0, socket_errors=1"):
+        await n42_12_udp_check.check_case("udp-socket-err", case)
+
+
+def test_n42_12_udp_check_fails_on_rejected_datagram_and_separates_error_types():
+    """PR #74 rev3 ca 3: Một datagram bị từ chối hoặc lỗi xử lý datagram làm FAIL và tách rõ từng bộ đếm."""
+    from app.receiver.metrics import ReceiverMetrics
+    from tools.n42_12_udp_check import evaluate_receiver_metrics
+
+    rejected_metrics = ReceiverMetrics(udp_received_total=1, udp_dropped_empty=1)
+    with pytest.raises(RuntimeError, match=r"rejected_datagrams=1, datagram_errors=0, socket_errors=0"):
+        evaluate_receiver_metrics("udp-rejected", 1, True, rejected_metrics)
+
+    datagram_err_metrics = ReceiverMetrics(udp_received_total=1, udp_errors=1)
+    with pytest.raises(RuntimeError, match=r"rejected_datagrams=0, datagram_errors=1, socket_errors=0"):
+        evaluate_receiver_metrics("udp-datagram-err", 1, True, datagram_err_metrics)
+
+
+@pytest.mark.asyncio
+async def test_udp_buffer_benchmark_separates_socket_errors_and_preserves_datagram_reconciliation(monkeypatch):
+    """PR #74 rev3: udp_buffer_benchmark hiển thị lỗi socket riêng và giữ đúng đối soát datagram."""
+    from app.receiver.server import SyslogReceiverServer
+    from tools import udp_buffer_benchmark as bench
+
+    class _BenchmarkSocketErrorServer(SyslogReceiverServer):
+        async def start(self) -> None:
+            await super().start()
+            self.protocol.error_received(OSError("simulated socket error during benchmark"))
+
+    monkeypatch.setattr(bench, "SyslogReceiverServer", _BenchmarkSocketErrorServer)
+    result = await bench.run_single_benchmark(
+        label="SocketErr-Isolation",
+        so_rcvbuf=262144,
+        queue_size=100,
+        count=5,
+        rate_pps=0,
+        payload_bytes=0,
+        consumer_delay_ms=0.0,
+        drain_timeout_sec=1.0,
+    )
+    assert result.sent_count == 5
+    assert result.udp_received_total == 5
+    assert result.udp_enqueued_total == 5
+    assert result.missing_ids_count == 0
+    assert result.udp_errors == 0
+    assert result.udp_socket_errors == 1
+
+    report = bench.format_markdown_report([result], count=5, payload_bytes=0)
+    assert "Lỗi socket" in report
+    assert "Lỗi xử lý" in report
+    assert "udp_socket_errors" in report
+
+
+def test_n42_12_udp_check_fails_on_enqueued_mismatch_or_truncated_datagram():
+    """evaluate_receiver_metrics phải FAIL khi udp_enqueued_total != expected_count hoặc udp_truncated_total > 0."""
+    from app.receiver.metrics import ReceiverMetrics
+    from tools.n42_12_udp_check import evaluate_receiver_metrics
+
+    not_enqueued = ReceiverMetrics(udp_received_total=1, udp_enqueued_total=0)
+    with pytest.raises(RuntimeError, match=r"enqueued=0, expected=1"):
+        evaluate_receiver_metrics("udp-not-enqueued", 1, True, not_enqueued)
+
+    truncated = ReceiverMetrics(udp_received_total=1, udp_enqueued_total=1, udp_truncated_total=1)
+    with pytest.raises(RuntimeError, match=r"truncated=1"):
+        evaluate_receiver_metrics("udp-truncated", 1, True, truncated)
+
+
+def test_invalid_content_length_400_counts_as_rejected_on_rest_and_import_file(monkeypatch):
+    """IngestBodyLimit trả 400 Invalid Content-Length phải ghi nhận vào routes.rest.rejected và file_import."""
+    monkeypatch.setenv("N42_ENABLE_UDP_RECEIVER", "false")
+    store = MemoryStore()
+    app = create_app(normalization_store_factory=lambda: store)
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        r_rest = client.post(
+            "/api/v1/events/ingest",
+            content=b"{}",
+            headers={"content-type": "application/json", "content-length": "not-int"},
+        )
+        assert r_rest.status_code == 400
+        assert r_rest.json()["detail"] == "Invalid Content-Length"
+
+        r_imp = client.post(
+            "/api/v1/events/import-file",
+            content=b"abc",
+            headers={"content-type": "text/plain", "content-length": "abc"},
+        )
+        assert r_imp.status_code == 400
+        assert r_imp.json()["detail"] == "Invalid Content-Length"
+
+        body = client.get("/api/pipeline/health").json()
+        assert body["layers"]["receive"]["rest"]["ingest_requests_total"] == 1
+        assert body["layers"]["receive"]["rest"]["ingest_rejected_validation_total"] == 1
+        assert body["routes"]["rest"]["rejected"] == 1
+        assert body["layers"]["receive"]["file_import"]["import_requests_total"] == 1
+        assert body["layers"]["receive"]["file_import"]["import_requests_rejected_total"] == 1
+        assert body["routes"]["file_import"]["rejected_requests"] == 1
+        assert body["routes"]["file_import"]["rejected"] == 1
+
+
+def test_udp_expired_device_cache_keeps_sub_buckets_aligned_with_protocol():
+    """Khi DeviceRegistryCache hết hạn với IP của thiết bị disabled -> protocol và cache cùng đếm unregistered."""
+    from types import SimpleNamespace
+    from app.pipeline.device_cache import DeviceRegistryCache, RegistrySnapshot
+    from app.receiver.metrics import ReceiverMetrics
+    from app.receiver.protocol import SyslogUDPProtocol
+
+    cache = DeviceRegistryCache(SimpleNamespace(), refresh_seconds=5.0, max_stale_seconds=0.01)
+    cache._snapshot = RegistrySnapshot(
+        by_id={},
+        by_active_udp_ip={},
+        by_hostname={},
+        by_token_hash={},
+        disabled_or_non_udp_ips={"10.9.9.9"},
+        loaded_at=datetime.now(timezone.utc),
+    )
+    cache._last_success_monotonic = time.monotonic() - 10.0  # Hết hạn (expired)
+
+    metrics = ReceiverMetrics()
+    proto = SyslogUDPProtocol(queue=asyncio.Queue(maxsize=10), metrics=metrics, device_cache=cache)
+    proto.datagram_received(VALID_SYSLOG.encode("utf-8"), ("10.9.9.9", 5514))
+
+    assert cache.rejected_unregistered_ip == 1
+    assert cache.rejected_disabled_device == 0
+    assert metrics.udp_rejected_unregistered_ip == 1
+    assert metrics.udp_rejected_disabled_device == 0
+
+    # Minimal device_cache stub chỉ có authorize_udp (không có .snapshot) không được ném AttributeError
+    minimal_metrics = ReceiverMetrics()
+    minimal_proto = SyslogUDPProtocol(
+        queue=asyncio.Queue(maxsize=10),
+        metrics=minimal_metrics,
+        device_cache=SimpleNamespace(authorize_udp=lambda _ip: False),
+    )
+    minimal_proto.datagram_received(VALID_SYSLOG.encode("utf-8"), ("10.9.9.10", 5514))
+    assert minimal_metrics.udp_rejected_unregistered_ip == 1
+    assert minimal_metrics.udp_errors == 0
+
+
+@pytest.mark.asyncio
+async def test_ingest_body_limit_rejects_underscore_plus_and_duplicate_content_length():
+    """IngestBodyLimit từ chối Content-Length kiểu '1_0', '+5' hoặc trùng lặp header -> 400 và đếm rejected."""
+    from app.api.ingest_limits import IngestBodyLimit
+
+    called = False
+
+    async def _dummy_app(scope, receive, send):
+        nonlocal called
+        called = True
+
+    middleware = IngestBodyLimit(_dummy_app)
+
+    for headers in (
+        [(b"content-length", b"1_0")],
+        [(b"content-length", b"+5")],
+        [(b"content-length", b"10\x0b")],
+        [(b"content-length", b"10\x0c")],
+        [(b"content-length", b"5"), (b"content-length", b"5")],
+    ):
+        responses = []
+
+        async def _send(msg):
+            responses.append(msg)
+
+        async def _receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = {"type": "http", "method": "POST", "path": "/api/v1/events/ingest", "headers": headers}
+        await middleware(scope, _receive, _send)
+        assert responses[0]["status"] == 400
+
+    assert called is False
+    assert ingest_metrics.ingest_requests_total == 5
+    assert ingest_metrics.ingest_rejected_validation_total == 5
+
+
+def test_n42_12_udp_check_main_creates_missing_parent_directory(monkeypatch, tmp_path):
+    """CLI n42_12_udp_check --report tự tạo thư mục cha nếu chưa tồn tại (tránh FileNotFoundError)."""
+    import sys
+    from tools import n42_12_udp_check
+
+    async def _fake_run_checks():
+        return '{"status":"PASS"}\n'
+
+    target = tmp_path / "missing_dir" / "nested" / "n42_12_udp_check.jsonl"
+    monkeypatch.setattr(n42_12_udp_check, "run_checks", _fake_run_checks)
+    monkeypatch.setattr(sys, "argv", ["n42_12_udp_check", "--report", str(target)])
+    n42_12_udp_check.main()
+    assert target.read_text(encoding="utf-8") == '{"status":"PASS"}\n'

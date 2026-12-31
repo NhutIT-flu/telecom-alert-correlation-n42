@@ -79,12 +79,20 @@ class SyslogUDPProtocol(asyncio.DatagramProtocol):
                 return
 
             source_ip = _extract_source_ip(addr)
-            if self.device_cache is not None and not self.device_cache.authorize_udp(source_ip):
-                if source_ip in self.device_cache.snapshot.disabled_or_non_udp_ips:
-                    self.metrics.record_rejected_disabled_device(epoch)
-                else:
-                    self.metrics.record_rejected_unregistered_ip(epoch)
-                return
+            if self.device_cache is not None:
+                before_disabled = getattr(self.device_cache, "rejected_disabled_device", None)
+                if not self.device_cache.authorize_udp(source_ip):
+                    if before_disabled is not None:
+                        is_disabled = getattr(self.device_cache, "rejected_disabled_device", 0) > before_disabled
+                    else:
+                        snapshot = getattr(self.device_cache, "snapshot", None)
+                        disabled_ips = getattr(snapshot, "disabled_or_non_udp_ips", ()) if snapshot is not None else ()
+                        is_disabled = source_ip in disabled_ips
+                    if is_disabled:
+                        self.metrics.record_rejected_disabled_device(epoch)
+                    else:
+                        self.metrics.record_rejected_unregistered_ip(epoch)
+                    return
             received_at = datetime.now(timezone.utc)
 
             # TC-ING-004/005 & UC-03 (E2): Giữ trọn gói <= B; gói > B cắt về đúng B

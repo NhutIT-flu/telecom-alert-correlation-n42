@@ -14,6 +14,49 @@ from app.receiver.server import SyslogReceiverServer
 from tools.n42_12_replay import FIXTURE, ROOT, load_fixture, parser_observation, syslog_inputs
 
 
+def evaluate_receiver_metrics(case_id: str, expected_count: int, queue_empty: bool, metrics) -> dict:
+    """Kiểm tra chặt điều kiện PASS/FAIL của UDP receiver (tách riêng lỗi socket và lỗi xử lý datagram)."""
+    rejected_datagrams = (
+        metrics.udp_queue_full_drops
+        + metrics.udp_handoff_drops
+        + metrics.udp_dropped_empty
+        + metrics.udp_rejected_unregistered_ip
+        + metrics.udp_rejected_disabled_device
+    )
+    if (
+        metrics.udp_received_total != expected_count
+        or metrics.udp_enqueued_total != expected_count
+        or not queue_empty
+        or metrics.udp_truncated_total
+        or rejected_datagrams
+        or metrics.udp_errors
+        or metrics.udp_socket_errors
+    ):
+        raise RuntimeError(
+            f"{case_id}: receiver check failed "
+            f"(received={metrics.udp_received_total}, enqueued={metrics.udp_enqueued_total}, "
+            f"expected={expected_count}, queue_empty={queue_empty}, "
+            f"truncated={metrics.udp_truncated_total}, rejected_datagrams={rejected_datagrams}, "
+            f"datagram_errors={metrics.udp_errors}, socket_errors={metrics.udp_socket_errors})"
+        )
+    return {
+        "status": "PASS",
+        "sent_datagrams": expected_count,
+        "received_datagrams": metrics.udp_received_total,
+        "dequeued_raw_events": expected_count,
+        "queue_full_drops": metrics.udp_queue_full_drops,
+        "handoff_drops": metrics.udp_handoff_drops,
+        "empty_drops": metrics.udp_dropped_empty,
+        "rejected_unregistered_ip": metrics.udp_rejected_unregistered_ip,
+        "rejected_disabled_device": metrics.udp_rejected_disabled_device,
+        "truncated_datagrams": metrics.udp_truncated_total,
+        "rejected_datagrams": rejected_datagrams,
+        "receiver_errors": metrics.udp_errors,
+        "datagram_errors": metrics.udp_errors,
+        "socket_errors": metrics.udp_socket_errors,
+    }
+
+
 async def check_case(case_id, case):
     receiver = SyslogReceiverServer(host="127.0.0.1", port=0)
     await receiver.start()
@@ -64,29 +107,13 @@ async def check_case(case_id, case):
                         "parser_actual": actual,
                     }
                 )
-        metrics = receiver.metrics
-        if (
-            metrics.udp_received_total != len(rows)
-            or not receiver.queue.empty()
-            or metrics.udp_queue_full_drops
-            or metrics.udp_dropped_empty
-            or metrics.udp_errors
-        ):
-            raise RuntimeError(f"{case_id}: receiver count, queue state or drop counters did not match")
+        receiver_summary = evaluate_receiver_metrics(case_id, len(rows), receiver.queue.empty(), receiver.metrics)
+        receiver_summary["exact_raw_matches"] = sum(row["receiver"]["raw_exact_match"] for row in rows)
         return {
             "case": case_id,
             "scope": case.get("scope", "current"),
             "endpoint": f"{endpoint[0]}:{endpoint[1]}",
-            "receiver": {
-                "status": "PASS",
-                "sent_datagrams": len(rows),
-                "received_datagrams": metrics.udp_received_total,
-                "dequeued_raw_events": len(rows),
-                "exact_raw_matches": sum(row["receiver"]["raw_exact_match"] for row in rows),
-                "queue_full_drops": metrics.udp_queue_full_drops,
-                "empty_drops": metrics.udp_dropped_empty,
-                "receiver_errors": metrics.udp_errors,
-            },
+            "receiver": receiver_summary,
             "parser": {
                 "parsed": sum(row["parser_actual"]["parse_status"] == "parsed" for row in rows),
                 "fallback": sum(row["parser_actual"]["parse_status"] == "fallback" for row in rows),
@@ -123,6 +150,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True, help="Write the JSONL evidence to this path")
     args = parser.parse_args()
+    args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_bytes(asyncio.run(run_checks()).encode("utf-8"))
 
 
