@@ -97,6 +97,16 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
     from app.handlers.link_flap import LinkFlapHandler
 
     from app.handlers.bgp_peer_down import BgpPeerDownHandler
+    from app.handlers.signal_window import SignalHandler
+
+    if isinstance(rule.handler, SignalHandler):
+        if event.fields.get("scenario") in ("power_input_loss", "syn_flood") and (
+            event.fields["scenario"] != rule.handler.definition.parameters.scenario
+        ):
+            return InputDecision("NOT_APPLICABLE", "OTHER_SIGNAL")
+        return classify_signal_window_input(
+            event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified
+        )
 
     if isinstance(rule.handler, BgpPeerDownHandler):
         return classify_bgp_input(event, scope=scope, source_cutoff=source_cutoff, time_verified=time_verified)
@@ -127,6 +137,26 @@ def classify_rule_input(event, rule, *, scope, source_cutoff, time_verified):
             except ValueError:
                 return InputDecision("INVALID_FOR_RULE", "INVALID_FIELD_VALUE")
     return decision
+
+
+def classify_signal_window_input(event, *, scope, source_cutoff, time_verified):
+    from app.models.signal_window_rule import valid_subject
+
+    if event.correlation_scope != scope or event.event_type != "signal_window_observation":
+        return InputDecision("NOT_APPLICABLE", "UNSUPPORTED_EVENT_TYPE")
+    if event.device_id is None:
+        return InputDecision("INVALID_FOR_RULE", "MISSING_DEVICE")
+    if not valid_subject(event.fields):
+        return InputDecision("INVALID_FOR_RULE", "INVALID_SIGNAL_KEY")
+    if event.fields["scenario"] == "syn_flood" and event.source_metadata.get("ingest_source") != "file":
+        return InputDecision("INVALID_FOR_RULE", "UNAPPROVED_SIGNAL_SOURCE")
+    if event.source_metadata.get("signal_profile") != event.fields["profile"]:
+        return InputDecision("INVALID_FOR_RULE", "UNVERIFIED_SIGNAL_PROFILE")
+    if not has_source_time_evidence(event, clock_verified=time_verified):
+        return InputDecision("INVALID_FOR_RULE", "UNKNOWN_EVENT_TIME")
+    if event.event_time > source_cutoff:
+        return InputDecision("DEFER", "NOT_FINALIZED_YET")
+    return InputDecision("APPLY")
 
 
 def classify_bgp_input(event, *, scope, source_cutoff, time_verified):

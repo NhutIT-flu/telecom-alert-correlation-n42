@@ -133,6 +133,14 @@ def map_normalized_event(
             diagnostics.append("BGP_PROFILE_UNVERIFIED")
         if observation is None or not metadata["bgp_profile_verified"]:
             fields.pop("session_state", None)
+    elif device_id and not raw.payload_truncated and event.parse_status == "parsed" and not event.parse_error:
+        from app.pipeline.signal_mapping import map_signal
+
+        signal = map_signal(event, device_id, raw.channel)
+        if signal:
+            event_type = "signal_window_observation"
+            fields.update(signal)
+            metadata["signal_profile"] = signal["profile"]
     if event.parse_error:
         diagnostics.append(event.parse_error)
     status = "partial" if diagnostics or event.parse_status == "partial" else "success"

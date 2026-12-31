@@ -125,6 +125,9 @@ class NormalizationRuntime:
 
     async def start(self):
         try:
+            from app.pipeline.signal_mapping import configured_samples
+
+            configured_samples()
             await self._call(self.store.acquire_owner, self.scope)
             # Persist the startup gap before any producer can enqueue live input.
             await self._publish(force=True)

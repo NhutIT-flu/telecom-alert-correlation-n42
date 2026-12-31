@@ -191,6 +191,8 @@ class RuleRegistry:
                 data = definition.model_dump(mode="json")
                 handler = binding.build(definition.model_copy(deep=True))
                 metadata = handler.metadata
+                if row.handler_key == "signal_window" and row.rule_key != handler.definition.parameters.scenario:
+                    raise RegistryError("signal scenario must match rule key")
                 if (metadata.handler_key, metadata.handler_revision) != (row.handler_key, row.handler_revision):
                     raise RegistryError("handler metadata does not match published revision")
                 if metadata.parameter_schema is not binding.definition_schema:
@@ -277,11 +279,14 @@ def _build_link_flap(definition: LinkFlapDefinition) -> LinkFlapHandler:
 
 
 def default_registrations() -> tuple[HandlerRegistration, ...]:
+    from app.handlers.signal_window import SignalHandler
+    from app.models.signal_window_rule import SignalDefinition
     from app.handlers.bgp_peer_down import BgpPeerDownHandler
     from app.models.bgp_rule import BgpDefinition
     from app.services.bgp_profile import lab_devices
 
     return (
+        HandlerRegistration("signal_window", "1", SignalDefinition, SignalHandler, supports_recovery=True),
         HandlerRegistration("link_flap", "1", LinkFlapDefinition, _build_link_flap, supports_recovery=True),
         HandlerRegistration(
             "bgp_peer_down",
