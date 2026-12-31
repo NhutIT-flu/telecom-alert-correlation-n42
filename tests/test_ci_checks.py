@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tools.ci_checks import ROOT, check_health, check_results, record_metadata
+from tools.ci_checks import ROOT, check_health, check_results, record_metadata, summarize_junit
 import sys
 
 
@@ -151,3 +151,209 @@ class CISmokeTests(unittest.TestCase):
                     check_health(Path(directory))
         process.terminate.assert_called_once()
         process.wait.assert_called_once()
+
+    def test_summarize_junit_records_sha_group_and_skipped_reasons(self):
+        xml_body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<testsuite name="pytest" tests="3" errors="0" failures="0" skipped="1">'
+            '<testcase classname="tests.test_a" name="test_ok"/>'
+            '<testcase classname="tests.test_a" name="test_ok_2"/>'
+            '<testcase classname="tests.test_b" name="test_lab_only">'
+            '<skipped message="Requires N42_35_WRITER_DSN"/>'
+            "</testcase>"
+            "</testsuite>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            junit = Path(directory) / "junit.xml"
+            summary_md = Path(directory) / "step-summary.md"
+            junit.write_text(xml_body, encoding="utf-8")
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "GITHUB_SHA": "0123456789abcdef0123456789abcdef01234567",
+                        "GITHUB_STEP_SUMMARY": str(summary_md),
+                    },
+                ),
+            ):
+                payload = summarize_junit(reports, "unit-tests", [junit])
+            self.assertEqual(payload["commit_sha"], "0123456789abcdef0123456789abcdef01234567")
+            self.assertEqual(
+                payload["totals"],
+                {"testcases": 3, "total": 3, "passed": 2, "failed": 0, "errors": 0, "skipped": 1, "xfail": 0},
+            )
+            self.assertEqual(
+                payload["skipped_cases"],
+                [{"classname": "tests.test_b", "name": "test_lab_only", "reason": "Requires N42_35_WRITER_DSN"}],
+            )
+            saved = json.loads((reports / "unit-tests-summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["group"], "unit-tests")
+            self.assertIn("Requires N42_35_WRITER_DSN", summary_md.read_text(encoding="utf-8"))
+
+    def test_summarize_junit_counts_subtest_failures_and_combined_failure_error(self):
+        xml_body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<testsuite name="pytest" tests="3" errors="1" failures="4" skipped="0">'
+            '<testcase classname="tests.test_sub" name="test_subtests">'
+            '<failure message="subtest 1 failed"/>'
+            '<failure message="subtest 2 failed"/>'
+            '<failure message="subtest 3 failed"/>'
+            "</testcase>"
+            '<testcase classname="tests.test_combo" name="test_body_and_teardown">'
+            '<failure message="body assertion failed"/>'
+            '<error message="teardown error"/>'
+            "</testcase>"
+            '<testcase classname="tests.test_ok" name="test_clean"/>'
+            "</testsuite>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            junit = Path(directory) / "combo.xml"
+            junit.write_text(xml_body, encoding="utf-8")
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "4 failed and 1 errored"):
+                    summarize_junit(reports, "combo", [junit])
+            saved = json.loads((reports / "combo-summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                saved["totals"],
+                {"testcases": 3, "total": 6, "passed": 1, "failed": 4, "errors": 1, "skipped": 0, "xfail": 0},
+            )
+            self.assertEqual(len(saved["failed_cases"]), 4)
+            self.assertEqual(len(saved["error_cases"]), 1)
+
+    def test_summarize_junit_allows_pytest_xfail_under_forbid_skipped(self):
+        xml_body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<testsuite name="pytest" tests="2" errors="0" failures="0" skipped="1">'
+            '<testcase classname="tests.test_x" name="test_pass"/>'
+            '<testcase classname="tests.test_x" name="test_known_bug">'
+            '<skipped type="pytest.xfail" message="known upstream issue"/>'
+            "</testcase>"
+            "</testsuite>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            junit = Path(directory) / "xfail.xml"
+            summary_md = Path(directory) / "step-summary.md"
+            junit.write_text(xml_body, encoding="utf-8")
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(summary_md)}),
+            ):
+                payload = summarize_junit(reports, "correlation-unit", [junit], forbid_skipped=True)
+            self.assertEqual(
+                payload["totals"],
+                {"testcases": 2, "total": 2, "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "xfail": 1},
+            )
+            self.assertEqual(payload["skipped_cases"], [])
+            self.assertEqual(len(payload["xfail_cases"]), 1)
+            self.assertIn("known upstream issue", summary_md.read_text(encoding="utf-8"))
+
+    def test_summarize_junit_sanitizes_markdown_injection(self):
+        xml_body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<testsuite name="pytest" tests="2" skipped="2">'
+            '<testcase classname="tests.test_md" name="test_pipe|name">'
+            '<skipped message="line1&#10;| fake | col |&#10;line2`code`"/>'
+            "</testcase>"
+            '<testcase classname="" name="">'
+            '<skipped message="unnamed case"/>'
+            "</testcase>"
+            "</testsuite>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            junit = Path(directory) / "md.xml"
+            summary_md = Path(directory) / "step-summary.md"
+            junit.write_text(xml_body, encoding="utf-8")
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(summary_md)}),
+            ):
+                summarize_junit(reports, "grp|inject\n|evil|", [junit])
+            md_lines = summary_md.read_text(encoding="utf-8").splitlines()
+            table_rows = [line for line in md_lines if line.startswith("| ")]
+            self.assertEqual(len(table_rows), 3)
+            self.assertIn(r"grp\|inject \|evil\|", table_rows[2])
+            bullet_lines = [line for line in md_lines if line.startswith("- ")]
+            self.assertEqual(len(bullet_lines), 2)
+            self.assertNotIn("\n", bullet_lines[0])
+            self.assertIn(r"line1 \| fake \| col \| line2\`code\`", bullet_lines[0])
+            self.assertIn("`(unnamed)`", bullet_lines[1])
+            self.assertNotIn("``", bullet_lines[1])
+
+    def test_summarize_cli_preserves_pytest_exit_and_writes_summary_on_missing_xml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            summary_md = Path(directory) / "step-summary.md"
+            missing_xml = Path(directory) / "missing.xml"
+            env = {
+                **dict(__import__("os").environ),
+                "GITHUB_SHA": "abcdef0123456789abcdef0123456789abcdef01",
+                "GITHUB_STEP_SUMMARY": str(summary_md),
+            }
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-X",
+                    "utf8",
+                    str(ROOT / "tools/ci_checks.py"),
+                    "summarize",
+                    "--reports",
+                    str(reports),
+                    "--group",
+                    "unit-tests",
+                    "--junit",
+                    str(missing_xml),
+                    "--pytest-exit",
+                    "2",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 2)
+            saved = json.loads((reports / "unit-tests-summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "pytest_error_without_junit")
+            self.assertEqual(saved["pytest_exit"], 2)
+            md_text = summary_md.read_text(encoding="utf-8")
+            self.assertIn("exited with code `2`", md_text)
+            self.assertIn("abcdef012345", md_text)
+
+    def test_summarize_junit_fails_closed_on_failures_and_forbidden_skips(self):
+        skip_xml = (
+            '<testsuite name="pytest" tests="1" skipped="1">'
+            '<testcase classname="tests.test_db" name="test_pg">'
+            '<skipped message="N42_TEST_DB_DSN missing"/>'
+            "</testcase>"
+            "</testsuite>"
+        )
+        fail_xml = (
+            '<testsuite name="pytest" tests="1" failures="1">'
+            '<testcase classname="tests.test_x" name="test_bad">'
+            '<failure message="assert False"/>'
+            "</testcase>"
+            "</testsuite>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            skip_path = Path(directory) / "skip.xml"
+            fail_path = Path(directory) / "fail.xml"
+            skip_path.write_text(skip_xml, encoding="utf-8")
+            fail_path.write_text(fail_xml, encoding="utf-8")
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "must not skip"):
+                    summarize_junit(reports, "postgres-core", [skip_path], forbid_skipped=True)
+                with self.assertRaisesRegex(RuntimeError, "1 failed"):
+                    summarize_junit(reports, "unit-tests", [fail_path])
+                with self.assertRaisesRegex(RuntimeError, "not found"):
+                    summarize_junit(reports, "unit-tests", [Path(directory) / "missing.xml"])
