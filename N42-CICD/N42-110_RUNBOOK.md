@@ -30,7 +30,7 @@ $env:N42_TEST_DB_DSN = "postgresql://postgres:n42test@127.0.0.1:25433/postgres"
 docker rm -f n42-110-test-db
 ```
 
-Kết quả mong đợi: **136 passed, 0 failed, 0 skipped** (log bằng chứng UTF-8: `N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`, xác nhận **14/14** ca của N42-110 gồm 3 ca TimescaleDB thật đều chạy và PASS).
+Kết quả mong đợi: **138 passed, 0 failed, 0 skipped** (log bằng chứng UTF-8: `N42-CICD/evidence/n42-110/n42-110-stage1-pytest.txt`, xác nhận **16/16** ca của N42-110 gồm 4 ca TimescaleDB thật đều chạy và PASS).
 
 ---
 
@@ -66,7 +66,12 @@ $env:N42_REQUIRE_REST_DEVICE_AUTH = "true"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 18010
 
 # 3. PowerShell #2 — Chạy Runner phát đồng thời 2 nguồn + đối soát Storage v2
-# (Nếu server dùng PR #66 local auth thay vì prototype admin, thêm --auth-username, --auth-password-env, --auth-origin)
+# Lưu ý quyền PR #66: hiện tại trong `app/security/http_policy.py` và `app/security/local_auth.py`,
+# `POST/PATCH /api/v1/devices` yêu cầu quyền `device.manage`, trong khi `ROLES["admin"]` ở chế độ
+# `N42_USER_AUTH_MODE=local` chỉ có `device.read` và `udp_source.manage` (nên sẽ gặp `403 FORBIDDEN`
+# ở bước tự đăng ký thiết bị `_ensure_device`). Do đó khi tái chạy N42-110 bằng runner này, hãy bật
+# `N42_LAB_ALLOW_PROTOTYPE_ADMIN=true` như Bước 2 ở trên (không dùng local auth cho tới khi quyền
+# `device.manage` được cấp trong PR bảo mật tương ứng).
 .\.venv\Scripts\python.exe tools\n42_110_multi_vendor_runner.py `
   --mode fixture `
   --api-base http://127.0.0.1:18010 `
@@ -76,7 +81,7 @@ $env:N42_REQUIRE_REST_DEVICE_AUTH = "true"
   --output N42-CICD\N42-110_SOURCE_MANIFEST_STAGE1.json
 ```
 
-Kết quả mong đợi: `verification_passed=true`, `exit_code=0`, `pipeline_health_status=200`, `drain_status={"drained": true, "timed_out": false, "queue_depth": 0, "in_flight": false, "pending_rows": 0, "finalized_rows": 10}`, đối soát 1-1 toàn bộ `sent_cases` trong `case_reconciliation`, `raw_total=10`, `pending=0`, `success=6`, `partial=2`, `failed=2`, `raw_api_verified=8`, `rejected_unregistered_delta=1`, `unregistered_raw_rows=0`, `unregistered_event_rows=0`. Nếu hàng đợi chưa xả xong khi hết `--wait-seconds` (`queue_depth > 0` hoặc `in_flight = true`), script ghi rõ `drain_status.timed_out=true`, lý do timeout và thoát với mã **`1`** (bằng chứng: `N42-CICD/evidence/n42-110/n42-110-stage1-timeout-evidence.json`).
+Kết quả mong đợi: `verification_passed=true`, `exit_code=0`, `pipeline_health_status=200`, `drain_status={"drained": true, "timed_out": false, "deadline_exceeded": false, "queue_depth": 0, "in_flight": false, "pending_rows": 0, "finalized_rows": 10}`, đối soát 1-1 toàn bộ `sent_cases` trong `case_reconciliation`, `raw_total=10`, `pending=0`, `success=6`, `partial=2`, `failed=2`, `raw_api_verified=8`, `rejected_unregistered_delta=1`, `unregistered_raw_rows=0`, `unregistered_event_rows=0`. Nếu hàng đợi chưa xả xong (`queue_depth > 0` / `in_flight = true`) hoặc phản hồi health/DB về sau hạn `--wait-seconds`, script cắt timeout theo phần thời gian còn lại, ghi rõ `drain_status.drained=false`, `timed_out=true`, `deadline_exceeded=true`, lý do timeout và thoát với mã **`1`** (bằng chứng: `N42-CICD/evidence/n42-110/n42-110-stage1-timeout-evidence.json`).
 
 ---
 

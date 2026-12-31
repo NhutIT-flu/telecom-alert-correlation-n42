@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import http.cookiejar
+import inspect
 import ipaddress
 import json
 import math
@@ -96,7 +99,18 @@ class ApiClient:
         if not self.csrf_token:
             raise RuntimeError("Local auth login succeeded (HTTP 200) without setting n42_csrf cookie")
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        *,
+        timeout: float = 10.0,
+    ) -> tuple[int, dict]:
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout):
+            raise ValueError(f"timeout must be a finite positive number (got {timeout!r})")
+        if timeout <= 0.0:
+            raise TimeoutError(f"HTTP request timeout budget exhausted ({timeout}s)")
         url = f"{self.api_base}{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"}
@@ -106,7 +120,7 @@ class ApiClient:
             headers["X-CSRF-Token"] = self.csrf_token
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with self.opener.open(req, timeout=10) as resp:
+            with self.opener.open(req, timeout=float(timeout)) as resp:
                 raw_text = resp.read().decode("utf-8", errors="replace")
                 try:
                     parsed = json.loads(raw_text)
@@ -418,6 +432,18 @@ def build_fixture_cases(cisco_host: str, juniper_host: str, unverified_host: str
     ]
 
 
+def _callable_accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD
+        or (p.name == name and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY))
+        for p in params
+    )
+
+
 def _wait_for_drain(
     dsn: str,
     client: ApiClient,
@@ -426,8 +452,9 @@ def _wait_for_drain(
     target_ips: list[str],
     timeout_s: float,
     min_finalized: int = 0,
+    expected_scope: str | None = "live",
 ) -> tuple[int, dict, dict]:
-    """Poll pipeline health and DB until queue is drained; return (health_status, health, drain_status)."""
+    """Poll pipeline health and DB until queue is drained within timeout_s."""
     if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or not math.isfinite(timeout_s):
         raise ValueError(f"timeout_s must be a finite non-negative number (got {timeout_s!r})")
     if timeout_s < 0.0:
@@ -439,51 +466,112 @@ def _wait_for_drain(
     health_status, health = 0, {}
     pending_cnt, finalized_cnt = 0, 0
     last_poll_error: str | None = None
+    health_accepts_timeout = _callable_accepts_kwarg(client.request, "timeout")
+    db_accepts_connect_timeout = _callable_accepts_kwarg(psycopg2.connect, "connect_timeout")
+    db_accepts_options = _callable_accepts_kwarg(psycopg2.connect, "options")
+
     while True:
         poll_error: str | None = None
-        try:
-            health_status, health = client.request("GET", "/api/pipeline/health")
-        except (urllib.error.URLError, OSError) as exc:
-            health_status, health = 0, {}
-            poll_error = f"health_poll_error={exc}"
+        remaining_http = deadline - time.monotonic()
+        if remaining_http <= 0.0:
+            poll_error = last_poll_error or f"deadline exceeded before health poll (timeout={effective_timeout}s)"
+        else:
+            try:
+                if health_accepts_timeout:
+                    health_status, health = client.request("GET", "/api/pipeline/health", timeout=remaining_http)
+                else:
+                    health_status, health = client.request("GET", "/api/pipeline/health")
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+                health_status, health = 0, {}
+                poll_error = f"health_poll_error={exc}"
 
         if poll_error is None:
-            conn = None
-            try:
-                conn = psycopg2.connect(dsn)
-                with conn, conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT count(*) FILTER (WHERE parse_status = 'pending'),
-                               count(*) FILTER (WHERE parse_status <> 'pending')
-                        FROM public.raw_syslogs
-                        WHERE received_at >= %s
-                          AND source_metadata->>'source_ip' = ANY(%s)
-                        """,
-                        (since_utc, target_ips),
-                    )
-                    pending_cnt, finalized_cnt = cur.fetchone()
-            except psycopg2.Error as exc:
-                poll_error = f"db_poll_error={exc}"
-            finally:
-                if conn is not None:
-                    conn.close()
+            remaining_db = deadline - time.monotonic()
+            if remaining_db <= 0.0:
+                poll_error = f"deadline exceeded after health poll (timeout={effective_timeout}s)"
+            else:
+                conn = None
+                try:
+                    connect_kwargs: dict = {}
+                    if db_accepts_connect_timeout:
+                        connect_kwargs["connect_timeout"] = max(1, math.ceil(remaining_db))
+                    if db_accepts_options:
+                        stmt_timeout_ms = max(1, int(remaining_db * 1000))
+                        connect_kwargs["options"] = f"-c statement_timeout={stmt_timeout_ms}"
+                    conn = psycopg2.connect(dsn, **connect_kwargs)
+                    remaining_query = deadline - time.monotonic()
+                    if remaining_query <= 0.0:
+                        poll_error = f"deadline exceeded after DB connect (timeout={effective_timeout}s)"
+                    else:
+                        with conn, conn.cursor() as cur:
+                            stmt_ms = max(1, int(remaining_query * 1000))
+                            cur.execute("SELECT set_config('statement_timeout', %s, true)", (f"{stmt_ms}ms",))
+                            if expected_scope is not None:
+                                cur.execute(
+                                    """
+                                    SELECT count(*) FILTER (WHERE parse_status = 'pending'),
+                                           count(*) FILTER (WHERE parse_status <> 'pending')
+                                    FROM public.raw_syslogs
+                                    WHERE received_at >= %s
+                                      AND correlation_scope = %s
+                                      AND source_metadata->>'source_ip' = ANY(%s)
+                                    """,
+                                    (since_utc, expected_scope, target_ips),
+                                )
+                            else:
+                                cur.execute(
+                                    """
+                                    SELECT count(*) FILTER (WHERE parse_status = 'pending'),
+                                           count(*) FILTER (WHERE parse_status <> 'pending')
+                                    FROM public.raw_syslogs
+                                    WHERE received_at >= %s
+                                      AND source_metadata->>'source_ip' = ANY(%s)
+                                    """,
+                                    (since_utc, target_ips),
+                                )
+                            pending_cnt, finalized_cnt = cur.fetchone()
+                except psycopg2.Error as exc:
+                    poll_error = f"db_poll_error={exc}"
+                finally:
+                    if conn is not None:
+                        conn.close()
 
         last_poll_error = poll_error
         queue_depth = health.get("queue_depth") if isinstance(health, dict) else None
         in_flight = health.get("in_flight") if isinstance(health, dict) else None
-        health_ok = poll_error is None and health_status == 200
+        health_state = health.get("state") if isinstance(health, dict) else None
+        health_ready = health.get("ready") if isinstance(health, dict) and "ready" in health else True
+        health_ok = poll_error is None and health_status == 200 and health_state == "running" and health_ready is True
         queue_empty = isinstance(queue_depth, int) and not isinstance(queue_depth, bool) and queue_depth == 0
         not_in_flight = in_flight is False
-        drained = health_ok and queue_empty and not_in_flight and pending_cnt == 0 and finalized_cnt >= min_finalized
         now = time.monotonic()
+        elapsed_raw = now - start
+        deadline_exceeded = now > deadline
+        conditions_met = (
+            health_ok and queue_empty and not_in_flight and pending_cnt == 0 and finalized_cnt >= min_finalized
+        )
+        drained = conditions_met and not deadline_exceeded
         if drained or now >= deadline:
+            elapsed_out = round(elapsed_raw, 3)
+            if deadline_exceeded and elapsed_out <= effective_timeout:
+                elapsed_out = round(elapsed_raw, 6)
+            if deadline_exceeded and elapsed_out <= effective_timeout:
+                elapsed_out = elapsed_raw
+            if deadline_exceeded and elapsed_out <= effective_timeout:
+                elapsed_out = math.nextafter(effective_timeout, math.inf)
             reasons: list[str] = []
             if not drained:
+                if deadline_exceeded:
+                    reasons.append(f"deadline exceeded (elapsed={elapsed_out}s > timeout={effective_timeout}s)")
                 if last_poll_error:
                     reasons.append(last_poll_error)
                 if not health_ok and not last_poll_error:
-                    reasons.append(f"health_status={health_status}")
+                    if health_status != 200:
+                        reasons.append(f"health_status={health_status}")
+                    if health_state != "running":
+                        reasons.append(f"health_state={health_state!r}")
+                    if health_ready is not True:
+                        reasons.append(f"health_ready={health_ready!r}")
                 if not queue_empty:
                     reasons.append(f"queue_depth={queue_depth!r}")
                 if not not_in_flight:
@@ -495,8 +583,9 @@ def _wait_for_drain(
             drain_status = {
                 "drained": drained,
                 "timed_out": not drained,
+                "deadline_exceeded": deadline_exceeded,
                 "timeout_seconds": effective_timeout,
-                "elapsed_seconds": round(now - start, 3),
+                "elapsed_seconds": elapsed_out,
                 "health_status": health_status,
                 "queue_depth": queue_depth,
                 "in_flight": in_flight,
@@ -506,7 +595,8 @@ def _wait_for_drain(
                 "reason": None if drained else (f"drain timeout after {effective_timeout}s: " + ", ".join(reasons)),
             }
             return health_status, health, drain_status
-        time.sleep(min(0.1, max(0.01, deadline - now)))
+        remaining_sleep = deadline - now
+        time.sleep(min(0.1, remaining_sleep))
 
 
 def reconcile_storage_v2(
@@ -518,6 +608,7 @@ def reconcile_storage_v2(
     target_device_ids: list[str],
     unregistered_ips: list[str] | None = None,
     source_type: str = "fixture",
+    expected_scope: str | None = "live",
 ) -> dict:
     """Query Storage v2 raw_syslogs + events scoped to target devices and verify locator drill-down API."""
     unreg_ips = list(dict.fromkeys(unregistered_ips or []))
@@ -534,7 +625,10 @@ def reconcile_storage_v2(
                        r.parse_error,
                        r.ingest_source,
                        r.source_metadata->>'source_ip' AS raw_source_ip,
-                       r.source_metadata->>'raw_encoding' AS raw_encoding,
+                       COALESCE(
+                           r.source_metadata->>'payload_encoding',
+                           r.source_metadata->>'raw_encoding'
+                       ) AS raw_encoding,
                        r.received_at AS raw_received_at,
                        r.correlation_scope AS raw_scope,
                        r.event_id::text AS event_id,
@@ -559,13 +653,14 @@ def reconcile_storage_v2(
                   ON e.id = r.event_id
                  AND e.received_at = r.event_received_at
                 WHERE r.received_at >= %s
+                  AND (%s::text IS NULL OR r.correlation_scope = %s::text)
                   AND (
                       (e.device_id IS NOT NULL AND e.device_id::text = ANY(%s))
-                      OR (e.device_id IS NULL AND r.source_metadata->>'source_ip' = ANY(%s))
+                      OR r.source_metadata->>'source_ip' = ANY(%s)
                   )
                 ORDER BY r.received_at ASC
                 """,
-                (since_utc, target_device_ids, target_ips),
+                (since_utc, expected_scope, expected_scope, target_device_ids, target_ips),
             )
             rows = cur.fetchall()
             if unreg_ips:
@@ -574,9 +669,10 @@ def reconcile_storage_v2(
                     SELECT count(*) AS cnt
                     FROM public.raw_syslogs
                     WHERE received_at >= %s
+                      AND (%s::text IS NULL OR correlation_scope = %s::text)
                       AND source_metadata->>'source_ip' = ANY(%s)
                     """,
-                    (since_utc, unreg_ips),
+                    (since_utc, expected_scope, expected_scope, unreg_ips),
                 )
                 unregistered_raw_rows = int(cur.fetchone()["cnt"])
                 cur.execute(
@@ -584,9 +680,10 @@ def reconcile_storage_v2(
                     SELECT count(*) AS cnt
                     FROM public.events
                     WHERE received_at >= %s
+                      AND (%s::text IS NULL OR correlation_scope = %s::text)
                       AND source_ip = ANY(%s)
                     """,
-                    (since_utc, unreg_ips),
+                    (since_utc, expected_scope, expected_scope, unreg_ips),
                 )
                 unregistered_event_rows = int(cur.fetchone()["cnt"])
     finally:
@@ -615,7 +712,10 @@ def reconcile_storage_v2(
         if row["ev_id"] and row["ev_received_at"]:
             counts["events_total"] += 1
             q = urllib.parse.urlencode({"received_at": row["ev_received_at"].isoformat()})
-            code, body = client.request("GET", f"/api/v1/events/{row['ev_id']}/raws?{q}")
+            try:
+                code, body = client.request("GET", f"/api/v1/events/{row['ev_id']}/raws?{q}")
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
+                code, body = 0, {}
             drill_ok = (
                 code == 200
                 and body.get("total", 0) >= 1
@@ -858,11 +958,15 @@ def _reconcile_fixture_cases(sent_cases: list[dict], records: list[dict]) -> tup
                         case_errors.append(
                             f"partial case has unexpected extra diagnostics {extra_diags} in {actual_diags}"
                         )
+                    if not missing_diags and not extra_diags and Counter(actual_diags) != Counter(expected_diags):
+                        case_errors.append(
+                            f"partial case has duplicate diagnostics {actual_diags!r} (expected {expected_diags!r})"
+                        )
             elif "expected_diagnostics" in case:
                 expected_diags = case.get("expected_diagnostics") or []
                 if not isinstance(actual_diags, list):
                     case_errors.append(f"expected diagnostics list {expected_diags!r}, got {actual_diags!r}")
-                elif set(actual_diags) != set(expected_diags):
+                elif Counter(actual_diags) != Counter(expected_diags):
                     case_errors.append(f"expected diagnostics={expected_diags!r}, got {actual_diags!r}")
 
         if case_errors:
@@ -1015,6 +1119,45 @@ def build_pnetlab_summary(
     }
 
 
+def _validate_drain_status(drain_status: object, prefix: str) -> list[str]:
+    """Validate drain_status structure, numeric finiteness/bounds, and completion flags."""
+    errs: list[str] = []
+    if not isinstance(drain_status, dict):
+        return [f"{prefix}: drain_status must be a JSON object (got {type(drain_status).__name__})"]
+    elapsed_val = drain_status.get("elapsed_seconds")
+    timeout_val = drain_status.get("timeout_seconds")
+    elapsed_valid = (
+        isinstance(elapsed_val, (int, float))
+        and not isinstance(elapsed_val, bool)
+        and math.isfinite(elapsed_val)
+        and elapsed_val >= 0.0
+    )
+    timeout_valid = (
+        isinstance(timeout_val, (int, float))
+        and not isinstance(timeout_val, bool)
+        and math.isfinite(timeout_val)
+        and timeout_val >= 0.0
+    )
+    if not elapsed_valid:
+        errs.append(f"{prefix}: invalid elapsed_seconds={elapsed_val!r} (expected finite number >= 0)")
+    if not timeout_valid:
+        errs.append(f"{prefix}: invalid timeout_seconds={timeout_val!r} (expected finite number >= 0)")
+    elapsed_over_timeout = elapsed_valid and timeout_valid and elapsed_val > timeout_val
+    if (
+        drain_status.get("timed_out") is True
+        or drain_status.get("drained") is not True
+        or drain_status.get("deadline_exceeded") is True
+        or elapsed_over_timeout
+    ):
+        reason = (
+            drain_status.get("reason")
+            or f"drained={drain_status.get('drained')!r}, timed_out={drain_status.get('timed_out')!r}, "
+            f"elapsed={elapsed_val!r}s, timeout={timeout_val!r}s"
+        )
+        errs.append(f"{prefix}: {reason}")
+    return errs
+
+
 def verify_reconciliation(
     mode: str,
     health_status: int,
@@ -1048,12 +1191,7 @@ def verify_reconciliation(
         if in_flight is not False:
             errors.append(f"pipeline still has in-flight work: in_flight={in_flight!r} (expected False)")
     if drain_status is not None:
-        if drain_status.get("timed_out") is True or drain_status.get("drained") is not True:
-            reason = (
-                drain_status.get("reason")
-                or f"drained={drain_status.get('drained')!r}, timed_out={drain_status.get('timed_out')!r}"
-            )
-            errors.append(f"pipeline drain did not complete before timeout: {reason}")
+        errors.extend(_validate_drain_status(drain_status, "pipeline drain did not complete before timeout"))
     if counts["pending"] > 0:
         errors.append(f"{counts['pending']} raw_syslogs rows are still pending")
     if counts["raw_api_verified"] != counts["events_total"]:
@@ -1218,7 +1356,7 @@ def verify_reconciliation(
                             f"pnetlab mode referenced fixture manifest {fixture_manifest_path} is not a JSON object"
                         )
                     else:
-                        if loaded_manifest.get("mode") not in (None, "fixture"):
+                        if loaded_manifest.get("mode") != "fixture":
                             errors.append(
                                 f"pnetlab mode referenced fixture manifest has mode={loaded_manifest.get('mode')!r} "
                                 "(expected 'fixture')"
@@ -1228,28 +1366,39 @@ def verify_reconciliation(
                                 f"pnetlab mode referenced fixture manifest has "
                                 f"verification_passed={loaded_manifest.get('verification_passed')!r} (expected True)"
                             )
-                        manifest_errors = loaded_manifest.get("verification_errors")
-                        if manifest_errors:
-                            errors.append(
-                                f"pnetlab mode referenced fixture manifest has non-empty "
-                                f"verification_errors ({len(manifest_errors)} error(s))"
-                            )
-                        if "exit_code" in loaded_manifest and loaded_manifest.get("exit_code") != 0:
-                            errors.append(
-                                f"pnetlab mode referenced fixture manifest has "
-                                f"exit_code={loaded_manifest.get('exit_code')!r} (expected 0)"
-                            )
-                        manifest_drain = loaded_manifest.get("drain_status")
-                        if isinstance(manifest_drain, dict) and (
-                            manifest_drain.get("timed_out") is True or manifest_drain.get("drained") is not True
+                        if "verification_errors" not in loaded_manifest or not isinstance(
+                            loaded_manifest.get("verification_errors"), list
                         ):
                             errors.append(
-                                f"pnetlab mode referenced fixture manifest did not drain cleanly: {manifest_drain}"
+                                "pnetlab mode referenced fixture manifest missing required list 'verification_errors'"
                             )
+                        elif loaded_manifest["verification_errors"]:
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest has non-empty "
+                                f"verification_errors ({len(loaded_manifest['verification_errors'])} error(s))"
+                            )
+                        exit_code_val = loaded_manifest.get("exit_code")
+                        if isinstance(exit_code_val, bool) or exit_code_val != 0:
+                            errors.append(
+                                f"pnetlab mode referenced fixture manifest has "
+                                f"exit_code={exit_code_val!r} (expected 0)"
+                            )
+                        errors.extend(
+                            _validate_drain_status(
+                                loaded_manifest.get("drain_status"),
+                                "pnetlab mode referenced fixture manifest drain_status invalid",
+                            )
+                        )
                         manifest_reconciled = loaded_manifest.get("reconciliation")
-                        if isinstance(manifest_reconciled, dict):
-                            raw_total = (manifest_reconciled.get("counts") or {}).get("raw_total", 0)
-                            if not isinstance(raw_total, int) or raw_total <= 0:
+                        if not isinstance(manifest_reconciled, dict) or not isinstance(
+                            manifest_reconciled.get("counts"), dict
+                        ):
+                            errors.append(
+                                "pnetlab mode referenced fixture manifest missing required 'reconciliation.counts'"
+                            )
+                        else:
+                            raw_total = manifest_reconciled["counts"].get("raw_total", 0)
+                            if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total <= 0:
                                 errors.append(
                                     f"pnetlab mode referenced fixture manifest has invalid raw_total={raw_total!r}"
                                 )
