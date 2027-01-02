@@ -169,3 +169,84 @@ export interface DeviceUpdatePayload {
   timezone_name?: string;
   clock_verified?: boolean;
 }
+
+/* ---------- N42-115 ViewModel Types ---------- */
+
+export interface TimestampPair {
+  raw: string | null;
+  local: string;
+  utc: string;
+}
+
+export interface EvidenceLocatorRef {
+  label: string;
+  eventId?: string;
+  eventReceivedAt?: string;
+}
+
+export interface EvidenceLocatorView {
+  eventId: string;
+  eventReceivedAt: TimestampPair;
+  effectiveAt: TimestampPair;
+  locatorKey: string;
+  relationType: string;
+  isActive: boolean;
+  matchedAt: TimestampPair;
+  invalidatedAt: TimestampPair;
+  invalidationReason: string | null;
+  statusLabel: 'Còn hiệu lực' | 'Đã vô hiệu hóa';
+}
+
+export type LifecycleTag = 'ACTIVATE' | 'RECOVER' | 'OPERATOR' | 'UPDATE';
+
+export interface LifecycleTransitionView {
+  stateVersion: number;
+  lifecycleTag: LifecycleTag;
+  reasonCode: string | null;
+  reasonLabel: string;
+  effectiveAt: TimestampPair;
+  recordedAt: TimestampPair;
+  sourceLabel: string;
+  beforeState: Record<string, unknown> | null;
+  afterState: Record<string, unknown> | null;
+  changedLocators: EvidenceLocatorRef[];
+}
+
+export interface AlertSummaryView {
+  id: string;
+  incidentName: string;
+  ruleKey: string;
+  ruleVersion: string;
+  ruleLabel: string;
+  targetLabel: string;
+  hostname: string;
+  severity: number | null;
+  signalStatus: AlertSignalStatus;
+  signalLabel: string;
+  workflowStatus: AlertWorkflowStatus;
+  workflowLabel: string;
+  stateVersion: number;
+  firstSeen: TimestampPair;
+  lastSeen: TimestampPair;
+  eventCount: number;
+  summary: string | null;
+  evidenceReviewRequired: boolean;
+}
+
+export type ResourceStatus = 'idle' | 'loading' | 'success' | 'empty' | 'error';
+
+export interface ResourceErrorInfo {
+  errorCode: string;
+  errorMessage: string;
+  httpStatus: number | null;
+}
+
+export interface ResourceLoadState<T> {
+  status: ResourceStatus;
+  data: T;
+  errorCode: string | null;
+  errorMessage: string | null;
+  httpStatus: number | null;
+}
+
+export type RestPollingInterval = 'off' | '10s' | '15s' | '30s';

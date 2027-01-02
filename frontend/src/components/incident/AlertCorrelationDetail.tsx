@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Eye,
   History,
   ListTree,
@@ -17,11 +20,22 @@ import type {
   AlertStateHistoryItem,
   CorrelationAlert,
   CorrelationAlertEvent,
+  LifecycleTag,
+  ResourceLoadState,
   RuleRevision,
 } from '../../types/correlation';
 import { correlationAlertService } from '../../services';
 import { useAuth } from '../../context/useAuth';
 import { AlertDetailDrawer, SeverityBadge } from '../common';
+import {
+  SIGNAL_LABELS,
+  WORKFLOW_LABELS,
+  classifyRestError,
+  formatGroupValues,
+  formatTimestampPair,
+  mapEvidenceLocator,
+  mapLifecycleTransition,
+} from '../../utils/correlationMapper';
 
 interface AlertCorrelationDetailProps {
   alert: CorrelationAlert;
@@ -32,37 +46,21 @@ interface AlertCorrelationDetailProps {
 type DetailTab = 'timeline' | 'events' | 'history';
 type TimelineFilter = 'all' | 'updates' | 'events';
 
-const SIGNAL_LABEL: Record<string, string> = {
-  active: 'Đang lỗi (Active)',
-  recovered: 'Đã phục hồi (Recovered)',
+const LIFECYCLE_BADGE: Record<LifecycleTag, string> = {
+  ACTIVATE: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
+  RECOVER: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
+  OPERATOR: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
+  UPDATE: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30',
 };
 
-const WORKFLOW_LABEL: Record<string, string> = {
-  new: 'Mới',
-  acknowledged: 'Đã xác nhận (ACK)',
-  closed: 'Đã đóng (CLOSED)',
-};
-
-const REASON_LABEL: Record<string, string> = {
-  THRESHOLD_REACHED: 'Đạt ngưỡng kích hoạt cảnh báo',
-  LINK_FLAP_THRESHOLD: 'Đạt ngưỡng Link Flap',
-  LINK_FLAP_EXTENDED: 'Ghi nhận thêm dao động cổng',
-  LINK_FLAP_QUIET_PERIOD: 'Hết thời gian im lặng (Phục hồi)',
-  RULE_TRIGGERED: 'Luật tương quan kích hoạt',
-  RECOVERY_CONDITION_MET: 'Đạt điều kiện phục hồi',
-  AUTO_RECOVERED: 'Tự động phục hồi',
-  OPERATOR_ACK: 'Operator xác nhận (ACK)',
-  OPERATOR_CLOSE: 'Operator đóng cảnh báo (CLOSE)',
-  EVIDENCE_UPDATED: 'Cập nhật bằng chứng mới',
-  EVIDENCE_INVALIDATED: 'Hủy hiệu lực bằng chứng',
-  REOPENED: 'Mở lại cảnh báo',
-};
-
-function fmtTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('vi-VN', { hour12: false });
+function createEmptyResource<T>(data: T): ResourceLoadState<T> {
+  return {
+    status: 'loading',
+    data,
+    errorCode: null,
+    errorMessage: null,
+    httpStatus: null,
+  };
 }
 
 function fmtDuration(ms: number): string {
@@ -70,16 +68,6 @@ function fmtDuration(ms: number): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
-}
-
-function fmtGroupValues(groupValues: Record<string, unknown> | null): string {
-  if (!groupValues) return '—';
-  const entries = Object.entries(groupValues).filter(
-    ([k]) => !/^(device_id|probe_id|tenant_id)$/i.test(k)
-  );
-  const list = entries.length ? entries : Object.entries(groupValues);
-  if (!list.length) return '—';
-  return list.map(([k, v]) => `${k}: ${String(v)}`).join(' · ');
 }
 
 function mapCorrelationEventToAlertEvent(ev: CorrelationAlertEvent): AlertEvent {
@@ -113,16 +101,27 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all');
   const [timelineAsc, setTimelineAsc] = useState<boolean>(true);
 
-  const [events, setEvents] = useState<CorrelationAlertEvent[]>([]);
+  const [eventsState, setEventsState] = useState<ResourceLoadState<CorrelationAlertEvent[]>>(() =>
+    createEmptyResource([])
+  );
   const [eventsNextCursor, setEventsNextCursor] = useState<string | null>(null);
   const [eventsHasMore, setEventsHasMore] = useState<boolean>(false);
 
-  const [history, setHistory] = useState<AlertStateHistoryItem[]>([]);
-  const [ruleRevision, setRuleRevision] = useState<RuleRevision | null>(null);
+  const [historyState, setHistoryState] = useState<ResourceLoadState<AlertStateHistoryItem[]>>(() =>
+    createEmptyResource([])
+  );
+  const [historyNextCursor, setHistoryNextCursor] = useState<string | null>(null);
+  const [historyHasMore, setHistoryHasMore] = useState<boolean>(false);
+
+  const [ruleRevisionState, setRuleRevisionState] = useState<
+    ResourceLoadState<RuleRevision | null>
+  >(() => createEmptyResource(null));
 
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingMoreEvents, setLoadingMoreEvents] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState<boolean>(false);
+  const [alertError, setAlertError] = useState<string | null>(null);
+  const [copiedLocator, setCopiedLocator] = useState<string | null>(null);
 
   const [operatorToken, setOperatorToken] = useState<string>('');
   const [actionLoading, setActionLoading] = useState<'ack' | 'close' | null>(null);
@@ -134,42 +133,151 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [drawerEvent, setDrawerEvent] = useState<AlertEvent | null>(null);
 
+  const events = eventsState.data;
+  const history = historyState.data;
+  const ruleRevision = ruleRevisionState.data;
+
+  const firstSeenPair = useMemo(() => formatTimestampPair(alert.first_seen), [alert.first_seen]);
+  const lastSeenPair = useMemo(() => formatTimestampPair(alert.last_seen), [alert.last_seen]);
+
+  const fetchEvents = useCallback(
+    async (signal?: AbortSignal) => {
+      setEventsState((prev) => ({
+        ...prev,
+        status: 'loading',
+        errorCode: null,
+        errorMessage: null,
+        httpStatus: null,
+      }));
+      try {
+        const res = await correlationAlertService.getAlertEvents(alert.id, { limit: 50, signal });
+        if (signal?.aborted) return;
+        const items = res.items ?? [];
+        setEventsState({
+          status: items.length === 0 ? 'empty' : 'success',
+          data: items,
+          errorCode: null,
+          errorMessage: null,
+          httpStatus: 200,
+        });
+        setEventsNextCursor(res.next_cursor ?? null);
+        setEventsHasMore(Boolean(res.has_more));
+      } catch (err) {
+        if (signal?.aborted) return;
+        const info = classifyRestError(err, 'bằng chứng (events)');
+        setEventsState({
+          status: 'error',
+          data: [],
+          errorCode: info.errorCode,
+          errorMessage: info.errorMessage,
+          httpStatus: info.httpStatus,
+        });
+        setEventsNextCursor(null);
+        setEventsHasMore(false);
+      }
+    },
+    [alert.id]
+  );
+
+  const fetchHistory = useCallback(
+    async (signal?: AbortSignal) => {
+      setHistoryState((prev) => ({
+        ...prev,
+        status: 'loading',
+        errorCode: null,
+        errorMessage: null,
+        httpStatus: null,
+      }));
+      try {
+        const res = await correlationAlertService.getAlertHistory(alert.id, { limit: 50, signal });
+        if (signal?.aborted) return;
+        const items = res.items ?? [];
+        setHistoryState({
+          status: items.length === 0 ? 'empty' : 'success',
+          data: items,
+          errorCode: null,
+          errorMessage: null,
+          httpStatus: 200,
+        });
+        setHistoryNextCursor(res.next_cursor ?? null);
+        setHistoryHasMore(Boolean(res.has_more));
+      } catch (err) {
+        if (signal?.aborted) return;
+        const info = classifyRestError(err, 'lịch sử trạng thái');
+        setHistoryState({
+          status: 'error',
+          data: [],
+          errorCode: info.errorCode,
+          errorMessage: info.errorMessage,
+          httpStatus: info.httpStatus,
+        });
+        setHistoryNextCursor(null);
+        setHistoryHasMore(false);
+      }
+    },
+    [alert.id]
+  );
+
+  const fetchRuleRevision = useCallback(
+    async (signal?: AbortSignal) => {
+      setRuleRevisionState((prev) => ({
+        ...prev,
+        status: 'loading',
+        errorCode: null,
+        errorMessage: null,
+        httpStatus: null,
+      }));
+      try {
+        const rev = await correlationAlertService.getRuleRevision(
+          alert.rule_key,
+          alert.rule_version,
+          signal
+        );
+        if (signal?.aborted) return;
+        setRuleRevisionState({
+          status: 'success',
+          data: rev,
+          errorCode: null,
+          errorMessage: null,
+          httpStatus: 200,
+        });
+      } catch (err) {
+        if (signal?.aborted) return;
+        const info = classifyRestError(err, 'phiên bản luật');
+        setRuleRevisionState({
+          status: 'error',
+          data: null,
+          errorCode: info.errorCode,
+          errorMessage: info.errorMessage,
+          httpStatus: info.httpStatus,
+        });
+      }
+    },
+    [alert.rule_key, alert.rule_version]
+  );
+
   const loadDetailData = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
-      setError(null);
+      setAlertError(null);
       try {
-        const [freshAlert, eventsRes, historyRes, revRes] = await Promise.allSettled([
+        const [freshAlert] = await Promise.allSettled([
           correlationAlertService.getAlert(alert.id, signal),
-          correlationAlertService.getAlertEvents(alert.id, { limit: 50, signal }),
-          correlationAlertService.getAlertHistory(alert.id, { limit: 50, signal }),
-          correlationAlertService.getRuleRevision(alert.rule_key, alert.rule_version, signal),
+          fetchEvents(signal),
+          fetchHistory(signal),
+          fetchRuleRevision(signal),
         ]);
-
         if (signal?.aborted) return;
-
         if (freshAlert.status === 'fulfilled') {
           onAlertUpdated(freshAlert.value);
-        }
-        if (eventsRes.status === 'fulfilled') {
-          setEvents(eventsRes.value.items ?? []);
-          setEventsNextCursor(eventsRes.value.next_cursor ?? null);
-          setEventsHasMore(Boolean(eventsRes.value.has_more));
-        }
-        if (historyRes.status === 'fulfilled') {
-          setHistory(historyRes.value.items ?? []);
-        }
-        if (revRes.status === 'fulfilled') {
-          setRuleRevision(revRes.value);
-        }
-        if (eventsRes.status === 'rejected' && historyRes.status === 'rejected') {
-          setError('Không thể tải chi tiết sự kiện và lịch sử cảnh báo.');
+        } else {
+          setAlertError(classifyRestError(freshAlert.reason, 'chi tiết cảnh báo').errorMessage);
         }
       } finally {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [alert.id, alert.rule_key, alert.rule_version, onAlertUpdated]
+    [alert.id, fetchEvents, fetchHistory, fetchRuleRevision, onAlertUpdated]
   );
 
   useEffect(() => {
@@ -188,6 +296,18 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
     return () => clearInterval(timer);
   }, [alert.signal_status]);
 
+  const handleCopyLocator = async (locator: string) => {
+    try {
+      await navigator.clipboard.writeText(locator);
+      setCopiedLocator(locator);
+      window.setTimeout(() => {
+        setCopiedLocator((prev) => (prev === locator ? null : prev));
+      }, 1500);
+    } catch {
+      // Clipboard may be unavailable in restricted lab browser contexts.
+    }
+  };
+
   const handleLoadMoreEvents = async () => {
     if (!eventsHasMore || !eventsNextCursor || loadingMoreEvents) return;
     setLoadingMoreEvents(true);
@@ -196,16 +316,65 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
         limit: 50,
         cursor: eventsNextCursor,
       });
-      setEvents((prev) => [...prev, ...(res.items ?? [])]);
+      const incoming = res.items ?? [];
+      setEventsState((prev) => {
+        const map = new Map(prev.data.map((item) => [`${item.event_id}:${item.event_received_at}`, item]));
+        for (const item of incoming) {
+          map.set(`${item.event_id}:${item.event_received_at}`, item);
+        }
+        const merged = Array.from(map.values());
+        return {
+          status: merged.length === 0 ? 'empty' : 'success',
+          data: merged,
+          errorCode: null,
+          errorMessage: null,
+          httpStatus: 200,
+        };
+      });
       setEventsNextCursor(res.next_cursor ?? null);
       setEventsHasMore(Boolean(res.has_more));
     } catch (err) {
       setActionFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Không tải thêm được sự kiện.',
+        text: classifyRestError(err, 'thêm bằng chứng').errorMessage,
       });
     } finally {
       setLoadingMoreEvents(false);
+    }
+  };
+
+  const handleLoadMoreHistory = async () => {
+    if (!historyHasMore || !historyNextCursor || loadingMoreHistory) return;
+    setLoadingMoreHistory(true);
+    try {
+      const res = await correlationAlertService.getAlertHistory(alert.id, {
+        limit: 50,
+        cursor: historyNextCursor,
+      });
+      const incoming = res.items ?? [];
+      setHistoryState((prev) => {
+        const map = new Map(prev.data.map((item) => [item.state_version, item]));
+        for (const item of incoming) {
+          map.set(item.state_version, item);
+        }
+        const merged = Array.from(map.values()).sort((a, b) => b.state_version - a.state_version);
+        return {
+          status: merged.length === 0 ? 'empty' : 'success',
+          data: merged,
+          errorCode: null,
+          errorMessage: null,
+          httpStatus: 200,
+        };
+      });
+      setHistoryNextCursor(res.next_cursor ?? null);
+      setHistoryHasMore(Boolean(res.has_more));
+    } catch (err) {
+      setActionFeedback({
+        type: 'error',
+        text: classifyRestError(err, 'thêm lịch sử trạng thái').errorMessage,
+      });
+    } finally {
+      setLoadingMoreHistory(false);
     }
   };
 
@@ -259,7 +428,7 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
       return {
         tone: 'recovered' as const,
         title: 'Cảnh báo đã tự động phục hồi theo điều kiện Rule',
-        desc: `Cập nhật cuối lúc ${fmtTime(alert.last_seen)}.`,
+        desc: `Cập nhật cuối lúc ${lastSeenPair.local} (UTC: ${lastSeenPair.utc}).`,
         remainingMs: 0,
         progressPct: 100,
       };
@@ -274,19 +443,18 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
     const remainingMs = Math.max(0, deadlineMs - nowMs);
     const elapsedMs = Math.min(totalMs, Math.max(0, nowMs - lastSeenMs));
     const progressPct = Math.round((elapsedMs / totalMs) * 100);
+    const deadlinePair = formatTimestampPair(new Date(deadlineMs).toISOString());
     return {
       tone: 'waiting' as const,
       title:
         remainingMs > 0
           ? `Đang chờ hết khoảng im lặng (${quietPeriodSeconds}s) để phục hồi`
           : 'Đã hết khoảng im lặng — chờ worker đánh giá phục hồi',
-      desc: `Mốc cuối: ${fmtTime(alert.last_seen)} · Dự kiến phục hồi: ${fmtTime(
-        new Date(deadlineMs).toISOString()
-      )}`,
+      desc: `Mốc cuối: ${lastSeenPair.local} (UTC: ${lastSeenPair.utc}) · Dự kiến phục hồi: ${deadlinePair.local}`,
       remainingMs,
       progressPct,
     };
-  }, [alert.last_seen, alert.signal_status, nowMs, quietPeriodSeconds]);
+  }, [alert.last_seen, alert.signal_status, lastSeenPair.local, lastSeenPair.utc, nowMs, quietPeriodSeconds]);
 
   const timelineItems = useMemo(() => {
     type Entry =
@@ -350,7 +518,7 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
                   : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
               }`}
             >
-              {SIGNAL_LABEL[alert.signal_status] ?? alert.signal_status}
+              {SIGNAL_LABELS[alert.signal_status] ?? alert.signal_status}
             </span>
             <span
               className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
@@ -361,8 +529,9 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
                     : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
               }`}
             >
-              {WORKFLOW_LABEL[alert.workflow_status] ?? alert.workflow_status}
+              {WORKFLOW_LABELS[alert.workflow_status] ?? alert.workflow_status}
             </span>
+            {alert.severity !== null && <SeverityBadge severity={alert.severity} />}
             <span className="px-2.5 py-0.5 rounded-full text-xs font-mono bg-zinc-900 text-slate-300 border border-white/10">
               {alert.rule_key} · v{alert.rule_version}
             </span>
@@ -375,6 +544,34 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
           <p className="text-xs font-mono text-slate-400">ID: {alert.id}</p>
         </div>
 
+        {alert.evidence_review_required && (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-2.5 text-xs">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">Cần rà soát lại bằng chứng (evidence_review_required)</div>
+              <div className="opacity-85 mt-0.5">
+                Phiên bản tính bù hoặc sự kiện đến trễ đã làm thay đổi bằng chứng kích hoạt trước đó.
+                Vui lòng đối chiếu các mục còn hiệu lực và đã vô hiệu hóa ở tab Sự kiện.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {ruleRevisionState.status === 'error' && (
+          <div className="px-3 py-2 rounded-lg bg-zinc-900/70 border border-amber-500/20 text-[11px] text-amber-300 flex items-center justify-between gap-2">
+            <span>
+              Không tải được cấu hình phiên bản luật ({ruleRevisionState.errorMessage})
+            </span>
+            <button
+              type="button"
+              onClick={() => void fetchRuleRevision()}
+              className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 transition"
+            >
+              Thử lại
+            </button>
+          </div>
+        )}
+
         {/* Metrics Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/10">
@@ -386,13 +583,16 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
           <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/10">
             <span className="text-[11px] text-slate-400">Đối tượng / Cổng</span>
             <div className="text-sm font-mono text-cyan-300 mt-0.5 break-all">
-              {fmtGroupValues(alert.group_values)}
+              {formatGroupValues(alert.group_values)}
             </div>
           </div>
           <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/10">
             <span className="text-[11px] text-slate-400">Xuất hiện đầu → cuối</span>
             <div className="text-xs font-mono text-slate-200 mt-0.5">
-              {fmtTime(alert.first_seen)} → {fmtTime(alert.last_seen)}
+              <div>{firstSeenPair.local} → {lastSeenPair.local}</div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                UTC: {firstSeenPair.utc} → {lastSeenPair.utc}
+              </div>
             </div>
           </div>
           <div className="p-3 rounded-lg bg-zinc-900/70 border border-white/10">
@@ -545,9 +745,16 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
           </div>
         )}
 
-        {error && (
-          <div className="p-3 rounded-lg text-xs bg-rose-500/15 border border-rose-500/30 text-rose-300">
-            {error}
+        {alertError && (
+          <div className="p-3 rounded-lg text-xs bg-rose-500/15 border border-rose-500/30 text-rose-300 flex items-center justify-between gap-2">
+            <span>{alertError}</span>
+            <button
+              type="button"
+              onClick={() => void loadDetailData()}
+              className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 font-medium"
+            >
+              Thử lại
+            </button>
           </div>
         )}
 
@@ -623,45 +830,68 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
 
             {timelineItems.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                {loading ? 'Đang tải timeline...' : 'Chưa có mục timeline nào.'}
+                {eventsState.status === 'loading' || historyState.status === 'loading'
+                  ? 'Đang tải timeline...'
+                  : eventsState.status === 'error' && historyState.status === 'error'
+                    ? 'Không tải được bằng chứng và lịch sử trạng thái.'
+                    : 'Chưa có mục timeline nào.'}
               </div>
             ) : (
               <div className="space-y-2.5">
-                {timelineItems.map((entry) =>
-                  entry.kind === 'update' ? (
-                    <div
-                      key={entry.key}
-                      className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-500/25 flex items-start justify-between gap-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono text-[11px]">
-                            v{entry.data.state_version}
-                          </span>
-                          <span className="font-semibold text-white">
-                            {REASON_LABEL[entry.data.reason_code ?? ''] ??
-                              entry.data.reason_code ??
-                              'Cập nhật trạng thái'}
-                          </span>
+                {timelineItems.map((entry) => {
+                  if (entry.kind === 'update') {
+                    const tr = mapLifecycleTransition(entry.data);
+                    return (
+                      <div
+                        key={entry.key}
+                        className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-500/25 flex items-start justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`px-2 py-0.5 rounded border font-semibold text-[10px] ${LIFECYCLE_BADGE[tr.lifecycleTag]}`}
+                            >
+                              {tr.lifecycleTag}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono text-[11px]">
+                              v{tr.stateVersion}
+                            </span>
+                            <span className="font-semibold text-white">{tr.reasonLabel}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Nguồn: {tr.sourceLabel}
+                            {tr.reasonCode ? ` · Mã: ${tr.reasonCode}` : ''}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-400">
-                          Tác nhân: {entry.data.actor || entry.data.decision_source || 'system'}
+                        <div className="text-right font-mono text-[11px] text-slate-400 shrink-0">
+                          <div>{tr.effectiveAt.local}</div>
+                          <div className="text-[10px] text-slate-500">UTC: {tr.effectiveAt.utc}</div>
                         </div>
                       </div>
-                      <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                        {fmtTime(entry.data.effective_at || entry.data.recorded_at)}
-                      </span>
-                    </div>
-                  ) : (
+                    );
+                  }
+                  const evView = mapEvidenceLocator(entry.data);
+                  return (
                     <div
                       key={entry.key}
                       onClick={() => setDrawerEvent(mapCorrelationEventToAlertEvent(entry.data))}
-                      className="p-3 rounded-lg bg-zinc-900/70 hover:bg-zinc-900 border border-white/10 cursor-pointer flex items-start justify-between gap-3 transition"
+                      className={`p-3 rounded-lg bg-zinc-900/70 hover:bg-zinc-900 border cursor-pointer flex items-start justify-between gap-3 transition ${
+                        evView.isActive ? 'border-white/10' : 'border-amber-500/30 opacity-85'
+                      }`}
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[11px] font-medium">
-                            {entry.data.relation_type}
+                            {evView.relationType}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] border ${
+                              evView.isActive
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            }`}
+                          >
+                            {evView.statusLabel}
                           </span>
                           <SeverityBadge severity={entry.data.severity ?? -1} />
                           <span className="font-mono text-slate-300">
@@ -671,13 +901,17 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
                         <p className="text-xs font-mono text-slate-300 truncate">
                           {entry.data.message || '—'}
                         </p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          Locator: {evView.locatorKey}
+                        </p>
                       </div>
-                      <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                        {fmtTime(entry.data.effective_ts)}
-                      </span>
+                      <div className="text-right font-mono text-[11px] text-slate-400 shrink-0">
+                        <div>{evView.effectiveAt.local}</div>
+                        <div className="text-[10px] text-slate-500">UTC: {evView.effectiveAt.utc}</div>
+                      </div>
                     </div>
-                  )
-                )}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -686,64 +920,143 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
         {/* Tab 2: Events */}
         {activeTab === 'events' && (
           <div className="space-y-3">
-            <div className="overflow-x-auto rounded-lg border border-white/10">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-zinc-900 text-slate-400 uppercase text-[11px]">
-                  <tr>
-                    <th className="px-3 py-2.5">Thời gian</th>
-                    <th className="px-3 py-2.5">Thiết bị / IP</th>
-                    <th className="px-3 py-2.5">Mức độ</th>
-                    <th className="px-3 py-2.5">Loại / Mnemonic</th>
-                    <th className="px-3 py-2.5">Nội dung</th>
-                    <th className="px-3 py-2.5 text-right">Raw</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {events.length === 0 ? (
+            {eventsState.status === 'error' ? (
+              <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold">
+                    Không truy cập được dữ liệu bằng chứng ({eventsState.errorCode})
+                  </div>
+                  <div className="opacity-85 mt-0.5">{eventsState.errorMessage}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchEvents()}
+                  className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium transition"
+                >
+                  Thử lại tải bằng chứng
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-white/10">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-900 text-slate-400 uppercase text-[11px]">
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
-                        Chưa có sự kiện nào gắn với cảnh báo này.
-                      </td>
+                      <th className="px-3 py-2.5">Thời gian</th>
+                      <th className="px-3 py-2.5">Evidence Locator</th>
+                      <th className="px-3 py-2.5">Trạng thái</th>
+                      <th className="px-3 py-2.5">Thiết bị / IP</th>
+                      <th className="px-3 py-2.5">Mức độ</th>
+                      <th className="px-3 py-2.5">Nội dung</th>
+                      <th className="px-3 py-2.5 text-right">Raw</th>
                     </tr>
-                  ) : (
-                    events.map((ev) => (
-                      <tr
-                        key={`${ev.event_id}:${ev.event_received_at}`}
-                        onClick={() => setDrawerEvent(mapCorrelationEventToAlertEvent(ev))}
-                        className="hover:bg-white/[0.04] cursor-pointer transition"
-                      >
-                        <td className="px-3 py-2 font-mono text-slate-300 whitespace-nowrap">
-                          {fmtTime(ev.effective_ts)}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-slate-200">
-                          {ev.hostname}
-                          {ev.source_ip ? (
-                            <span className="text-slate-500"> · {ev.source_ip}</span>
-                          ) : null}
-                        </td>
-                        <td className="px-3 py-2">
-                          <SeverityBadge severity={ev.severity ?? -1} />
-                        </td>
-                        <td className="px-3 py-2 font-mono text-cyan-300">
-                          {ev.mnemonic || ev.relation_type}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-slate-300 max-w-md truncate">
-                          {ev.message || '—'}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <span className="inline-flex items-center space-x-1 text-cyan-400">
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Raw</span>
-                          </span>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {eventsState.status === 'loading' && events.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-3 py-6 text-center text-slate-400">
+                          Đang tải danh sách bằng chứng...
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                    ) : events.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                          Cảnh báo này chưa có bằng chứng liên kết (0 evidence).
+                        </td>
+                      </tr>
+                    ) : (
+                      events.map((ev) => {
+                        const evView = mapEvidenceLocator(ev);
+                        return (
+                          <tr
+                            key={`${ev.event_id}:${ev.event_received_at}`}
+                            onClick={() => setDrawerEvent(mapCorrelationEventToAlertEvent(ev))}
+                            className={`hover:bg-white/[0.04] cursor-pointer transition ${
+                              evView.isActive ? '' : 'bg-amber-950/10'
+                            }`}
+                          >
+                            <td className="px-3 py-2 font-mono text-slate-300 whitespace-nowrap">
+                              <div>{evView.effectiveAt.local}</div>
+                              <div className="text-[10px] text-slate-500">
+                                UTC: {evView.effectiveAt.utc}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-300">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate max-w-[200px]" title={evView.locatorKey}>
+                                  {evView.locatorKey}
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Sao chép evidence locator"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCopyLocator(evView.locatorKey);
+                                  }}
+                                  className="text-slate-400 hover:text-cyan-300 shrink-0"
+                                >
+                                  {copiedLocator === evView.locatorKey ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                              <div className="text-[10px] text-cyan-400/90 mt-0.5">
+                                {evView.relationType}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium border ${
+                                  evView.isActive
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                }`}
+                              >
+                                {evView.statusLabel}
+                              </span>
+                              {!evView.isActive && evView.invalidationReason && (
+                                <div className="text-[10px] text-amber-300/90 mt-0.5 font-mono">
+                                  {evView.invalidationReason}
+                                </div>
+                              )}
+                              {!evView.isActive && evView.invalidatedAt.raw && (
+                                <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                                  {evView.invalidatedAt.utc}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-200">
+                              {ev.hostname}
+                              {ev.source_ip ? (
+                                <span className="text-slate-500"> · {ev.source_ip}</span>
+                              ) : null}
+                            </td>
+                            <td className="px-3 py-2">
+                              <SeverityBadge severity={ev.severity ?? -1} />
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-300 max-w-md truncate">
+                              {ev.mnemonic ? (
+                                <span className="text-cyan-300 mr-1.5">{ev.mnemonic}</span>
+                              ) : null}
+                              {ev.message || '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <span className="inline-flex items-center space-x-1 text-cyan-400">
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Raw</span>
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-            {eventsHasMore && (
+            {eventsHasMore && eventsState.status !== 'error' && (
               <button
                 type="button"
                 onClick={handleLoadMoreEvents}
@@ -759,43 +1072,106 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
         {/* Tab 3: State History */}
         {activeTab === 'history' && (
           <div className="space-y-2.5">
-            {history.length === 0 ? (
+            {historyState.status === 'error' ? (
+              <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold">
+                    Không tải được lịch sử trạng thái ({historyState.errorCode})
+                  </div>
+                  <div className="opacity-85 mt-0.5">{historyState.errorMessage}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchHistory()}
+                  className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium transition"
+                >
+                  Thử lại tải lịch sử
+                </button>
+              </div>
+            ) : historyState.status === 'loading' && history.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Đang tải lịch sử chuyển trạng thái...
+              </div>
+            ) : history.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
                 Chưa có lịch sử chuyển trạng thái.
               </div>
             ) : (
-              history.map((h) => (
-                <div
-                  key={h.state_version}
-                  className="p-3.5 rounded-lg bg-zinc-900/70 border border-white/10 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      <ShieldAlert className="w-4 h-4 text-cyan-400" />
-                      <span className="font-mono text-cyan-300">v{h.state_version}</span>
-                      <span className="font-semibold text-white">
-                        {REASON_LABEL[h.reason_code ?? ''] ?? h.reason_code ?? 'Cập nhật'}
-                      </span>
+              history.map((h) => {
+                const tr = mapLifecycleTransition(h);
+                return (
+                  <div
+                    key={tr.stateVersion}
+                    className="p-3.5 rounded-lg bg-zinc-900/70 border border-white/10 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ShieldAlert className="w-4 h-4 text-cyan-400" />
+                        <span
+                          className={`px-2 py-0.5 rounded border font-semibold text-[10px] ${LIFECYCLE_BADGE[tr.lifecycleTag]}`}
+                        >
+                          {tr.lifecycleTag}
+                        </span>
+                        <span className="font-mono text-cyan-300">v{tr.stateVersion}</span>
+                        <span className="font-semibold text-white">{tr.reasonLabel}</span>
+                        {tr.reasonCode && (
+                          <span className="font-mono text-[10px] text-slate-400">
+                            ({tr.reasonCode})
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-right font-mono text-[11px] text-slate-400">
+                        <div>
+                          {tr.effectiveAt.local} · {tr.sourceLabel}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          effective UTC: {tr.effectiveAt.utc} · recorded UTC: {tr.recordedAt.utc}
+                        </div>
+                      </div>
                     </div>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {fmtTime(h.effective_at || h.recorded_at)} ·{' '}
-                      {h.actor || h.decision_source || 'system'}
-                    </span>
+                    {(tr.beforeState || tr.afterState) && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
+                        <div className="p-2 rounded bg-black/40 border border-white/5 text-slate-400 overflow-x-auto">
+                          <span className="text-slate-500 block mb-0.5">Before:</span>
+                          {JSON.stringify(tr.beforeState ?? {})}
+                        </div>
+                        <div className="p-2 rounded bg-black/40 border border-white/5 text-emerald-300/90 overflow-x-auto">
+                          <span className="text-slate-500 block mb-0.5">After:</span>
+                          {JSON.stringify(tr.afterState ?? {})}
+                        </div>
+                      </div>
+                    )}
+                    {tr.changedLocators.length > 0 && (
+                      <div className="p-2 rounded bg-black/30 border border-white/5 text-[11px]">
+                        <span className="text-slate-400 block mb-1">
+                          Evidence locators thay đổi ({tr.changedLocators.length}):
+                        </span>
+                        <div className="flex flex-wrap gap-1.5 font-mono">
+                          {tr.changedLocators.map((loc, idx) => (
+                            <span
+                              key={`${tr.stateVersion}-${loc.label}-${idx}`}
+                              className="px-2 py-0.5 rounded bg-zinc-800 text-cyan-300 border border-white/10"
+                            >
+                              {loc.label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  {(h.before_state || h.after_state) && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
-                      <div className="p-2 rounded bg-black/40 border border-white/5 text-slate-400 overflow-x-auto">
-                        <span className="text-slate-500 block mb-0.5">Before:</span>
-                        {JSON.stringify(h.before_state ?? {})}
-                      </div>
-                      <div className="p-2 rounded bg-black/40 border border-white/5 text-emerald-300/90 overflow-x-auto">
-                        <span className="text-slate-500 block mb-0.5">After:</span>
-                        {JSON.stringify(h.after_state ?? {})}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))
+                );
+              })
+            )}
+
+            {historyHasMore && historyState.status !== 'error' && (
+              <button
+                type="button"
+                onClick={handleLoadMoreHistory}
+                disabled={loadingMoreHistory}
+                className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-slate-800 border border-white/10 text-xs text-cyan-300 transition"
+              >
+                {loadingMoreHistory ? 'Đang tải thêm...' : 'Tải thêm lịch sử'}
+              </button>
             )}
           </div>
         )}

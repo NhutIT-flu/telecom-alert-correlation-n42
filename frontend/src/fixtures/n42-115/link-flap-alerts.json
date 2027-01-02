@@ -1,0 +1,72 @@
+{
+  "description": "Synthetic lab fixture for N42-115 Link Flap alerts (no production data or credentials).",
+  "items": [
+    {
+      "id": "11111111-1111-4111-8111-111111111101",
+      "incident_name": "Link Flap detected on GigabitEthernet0/0/0/1",
+      "rule_key": "link_flap",
+      "rule_version": "1.0.0",
+      "group_values": {
+        "interface_name": "GigabitEthernet0/0/0/1",
+        "signal_layer": "physical"
+      },
+      "hostname": "LAB-XR-PE01",
+      "severity": 3,
+      "signal_status": "recovered",
+      "workflow_status": "new",
+      "state_version": 3,
+      "first_seen": "2026-12-29T02:00:05Z",
+      "last_seen": "2026-12-29T02:01:21Z",
+      "event_count": 6,
+      "summary": "Interface Gi0/0/0/1 transitioned UP/DOWN 5 times within 60s and recovered after quiet period.",
+      "evidence_review_required": false,
+      "created_at": "2026-12-29T02:00:24Z",
+      "updated_at": "2026-12-29T02:01:24Z"
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111102",
+      "incident_name": "Link Flap detected on GigabitEthernet0/0/0/2",
+      "rule_key": "link_flap",
+      "rule_version": "1.0.0",
+      "group_values": {
+        "interface_name": "GigabitEthernet0/0/0/2",
+        "signal_layer": "physical"
+      },
+      "hostname": "LAB-XR-PE01",
+      "severity": 2,
+      "signal_status": "active",
+      "workflow_status": "new",
+      "state_version": 2,
+      "first_seen": "2026-12-29T02:10:00Z",
+      "last_seen": "2026-12-29T02:10:42Z",
+      "event_count": 5,
+      "summary": "Out-of-order late log invalidated one prior trigger; manual evidence review required.",
+      "evidence_review_required": true,
+      "created_at": "2026-12-29T02:10:25Z",
+      "updated_at": "2026-12-29T02:10:45Z"
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111103",
+      "incident_name": "Link Flap (Empty evidence edge case)",
+      "rule_key": "link_flap",
+      "rule_version": "1.0.0",
+      "group_values": {
+        "interface_name": "GigabitEthernet0/0/0/3"
+      },
+      "hostname": "LAB-XR-PE02",
+      "severity": null,
+      "signal_status": "active",
+      "workflow_status": "new",
+      "state_version": 1,
+      "first_seen": "2026-12-29T02:15:00Z",
+      "last_seen": "2026-12-29T02:15:00Z",
+      "event_count": 0,
+      "summary": null,
+      "evidence_review_required": false,
+      "created_at": "2026-12-29T02:15:03Z",
+      "updated_at": "2026-12-29T02:15:03Z"
+    }
+  ],
+  "has_more": false,
+  "next_cursor": null
+}
