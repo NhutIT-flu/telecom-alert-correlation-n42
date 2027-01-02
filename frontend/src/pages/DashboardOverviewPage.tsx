@@ -171,11 +171,24 @@ export const DashboardOverviewPage: React.FC = () => {
   }, [appliedCriteria]);
 
   const displayedEvents = useMemo(() => {
+    const hostname = appliedCriteria.hostname?.trim().toLowerCase();
     const cat = appliedCriteria.category?.trim().toLowerCase();
-    if (!cat) return events;
-    return events.filter((e) => (e.category || '').toLowerCase().includes(cat));
-  }, [appliedCriteria.category, events]);
+    if (!hostname && !cat) return events;
+    return events.filter(
+      (e) =>
+        (!hostname || e.hostname.toLowerCase().includes(hostname)) &&
+        (!cat || (e.category || '').toLowerCase().includes(cat))
+    );
+  }, [appliedCriteria.category, appliedCriteria.hostname, events]);
+  const hasLocalHostnameFilter = Boolean(appliedCriteria.hostname?.trim());
   const hasLocalCategoryFilter = Boolean(appliedCriteria.category?.trim());
+  const hasLocalPageFilter = hasLocalHostnameFilter || hasLocalCategoryFilter;
+  const localFilterLabel = [
+    hasLocalHostnameFilter ? 'hostname' : '',
+    hasLocalCategoryFilter ? 'category' : '',
+  ]
+    .filter(Boolean)
+    .join('/');
 
   const handleApplyFilters = useCallback(() => {
     setSelectedEventForDrawer(null);
@@ -441,7 +454,7 @@ export const DashboardOverviewPage: React.FC = () => {
         onApply={handleApplyFilters}
         onReset={handleResetFilters}
         totalFilteredCount={displayedEvents.length}
-        totalCount={!hasLocalCategoryFilter && totalMatched !== null ? totalMatched : undefined}
+        totalCount={!hasLocalPageFilter && totalMatched !== null ? totalMatched : undefined}
         singleSeverityMode={sourceMode === 'api'}
       />
 
@@ -465,8 +478,8 @@ export const DashboardOverviewPage: React.FC = () => {
               <span className="text-slate-600">|</span>
               <span>
                 Hiển thị <b className="text-cyan-400">{displayedEvents.length}</b> bản ghi
-                {hasLocalCategoryFilter
-                  ? ` (lọc category trên trang hiện tại)${totalMatched !== null ? ` · Tổng khớp server: ${totalMatched}` : ''}`
+                {hasLocalPageFilter
+                  ? ` (lọc ${localFilterLabel} trên trang hiện tại)${totalMatched !== null ? ` · Tổng khớp server: ${totalMatched}` : ''}`
                   : totalMatched !== null ? ` / ${totalMatched}` : ''}
               </span>
             </div>
@@ -654,7 +667,7 @@ export const DashboardOverviewPage: React.FC = () => {
                   <span>
                     Hiển thị <b className="text-white font-mono">{displayedEvents.length}</b> bản ghi trên trang{' '}
                     <b className="text-cyan-400 font-mono">{pageNumber}</b>
-                    {hasLocalCategoryFilter && ' (lọc category trên trang hiện tại)'}
+                    {hasLocalPageFilter && ` (lọc ${localFilterLabel} trên trang hiện tại)`}
                     {totalMatched !== null && (
                       <>
                         {' '}
