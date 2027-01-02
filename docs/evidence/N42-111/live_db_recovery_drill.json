@@ -1,0 +1,336 @@
+{
+  "ticket": "N42-111",
+  "executed_at_utc": "2026-12-31T08:06:16.912119+00:00",
+  "base_git_sha_before_commit": "f4122f1a6cb56d55297ac21c206e5e22da8a3a77",
+  "environment": {
+    "db_image": "timescale/timescaledb:latest-pg16",
+    "container": "n42-111-live-db",
+    "http_port": 18111,
+    "udp_port": 15515,
+    "normalization_queue_size": 2
+  },
+  "phases": {
+    "1_before_startup_ready": {
+      "liveness_http": 200,
+      "liveness_body": {
+        "status": "UP",
+        "service": "n42-api",
+        "version": "0.1.0"
+      },
+      "readiness_http": 200,
+      "state": "running",
+      "ready": true,
+      "unready_reasons": [],
+      "routes": {
+        "udp": {
+          "enabled": true,
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 0,
+          "socket_errors": 0,
+          "processing_errors": 0
+        },
+        "rest": {
+          "enabled": true,
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 0
+        },
+        "file_import": {
+          "enabled": true,
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 0,
+          "rejected_lines": 0,
+          "rejected_requests": 0
+        },
+        "file_tailer": {
+          "enabled": true,
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 0,
+          "oversized_lines_dropped": 0
+        }
+      },
+      "queue": {
+        "depth": 0,
+        "maxsize": 2,
+        "pending": 0,
+        "full": false,
+        "utilization_pct": 0.0
+      },
+      "raw": {
+        "committed": 0,
+        "shutdown_uncommitted": 0
+      },
+      "event": {
+        "normalized_success": 0,
+        "normalized_partial": 0,
+        "normalized_failed": 0,
+        "persisted_total": 0,
+        "db_retries": 0
+      }
+    },
+    "2_before_incident_four_routes_verified": {
+      "readiness_http": 200,
+      "state": "running",
+      "ready": true,
+      "routes": {
+        "udp": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "socket_errors": 0,
+          "processing_errors": 0
+        },
+        "rest": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        },
+        "file_import": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "rejected_lines": 1,
+          "rejected_requests": 0
+        },
+        "file_tailer": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "oversized_lines_dropped": 1
+        }
+      },
+      "delta_from_startup": {
+        "udp": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        },
+        "rest": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        },
+        "file_import": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        },
+        "file_tailer": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        }
+      },
+      "queue": {
+        "depth": 0,
+        "maxsize": 2,
+        "pending": 0,
+        "full": false,
+        "utilization_pct": 0.0
+      },
+      "raw": {
+        "committed": 4,
+        "shutdown_uncommitted": 0
+      },
+      "event": {
+        "normalized_success": 0,
+        "normalized_partial": 4,
+        "normalized_failed": 0,
+        "persisted_total": 4,
+        "db_retries": 0
+      },
+      "db_counts": {
+        "raw_syslogs": 4,
+        "events": 4
+      }
+    },
+    "3_during_incident_db_outage_and_queue_full": {
+      "detected_after_seconds": 0.44,
+      "liveness_http": 200,
+      "liveness_body": {
+        "status": "UP",
+        "service": "n42-api",
+        "version": "0.1.0"
+      },
+      "readiness_http": 503,
+      "rest_queue_full_http": 503,
+      "rest_queue_full_body": {
+        "detail": "Ingest queue is full"
+      },
+      "state": "degraded",
+      "ready": false,
+      "unready_reasons": [
+        "NORMALIZATION_DEGRADED",
+        "QUEUE_FULL"
+      ],
+      "routes": {
+        "udp": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 2,
+          "socket_errors": 0,
+          "processing_errors": 0
+        },
+        "rest": {
+          "enabled": true,
+          "accepted": 4,
+          "pending": 3,
+          "rejected": 2
+        },
+        "file_import": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "rejected_lines": 1,
+          "rejected_requests": 0
+        },
+        "file_tailer": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "oversized_lines_dropped": 1
+        }
+      },
+      "delta_from_phase2": {
+        "udp": {
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 1
+        },
+        "rest": {
+          "accepted": 3,
+          "pending": 3,
+          "rejected": 1
+        },
+        "file_import": {
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 0
+        },
+        "file_tailer": {
+          "accepted": 0,
+          "pending": 0,
+          "rejected": 0
+        }
+      },
+      "queue": {
+        "depth": 2,
+        "maxsize": 2,
+        "pending": 3,
+        "full": true,
+        "utilization_pct": 100.0
+      },
+      "raw": {
+        "committed": 4,
+        "shutdown_uncommitted": 0
+      },
+      "event": {
+        "normalized_success": 0,
+        "normalized_partial": 4,
+        "normalized_failed": 0,
+        "persisted_total": 4,
+        "db_retries": 1
+      }
+    },
+    "4_after_recovery_verified": {
+      "recovered_after_seconds": 1.17,
+      "liveness_http": 200,
+      "liveness_body": {
+        "status": "UP",
+        "service": "n42-api",
+        "version": "0.1.0"
+      },
+      "readiness_http": 200,
+      "post_recovery_rest_http": 201,
+      "state": "running",
+      "ready": true,
+      "unready_reasons": [],
+      "routes": {
+        "udp": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 2,
+          "socket_errors": 0,
+          "processing_errors": 0
+        },
+        "rest": {
+          "enabled": true,
+          "accepted": 5,
+          "pending": 0,
+          "rejected": 2
+        },
+        "file_import": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "rejected_lines": 1,
+          "rejected_requests": 0
+        },
+        "file_tailer": {
+          "enabled": true,
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1,
+          "oversized_lines_dropped": 1
+        }
+      },
+      "total_delta_from_startup": {
+        "udp": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 2
+        },
+        "rest": {
+          "accepted": 5,
+          "pending": 0,
+          "rejected": 2
+        },
+        "file_import": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        },
+        "file_tailer": {
+          "accepted": 1,
+          "pending": 0,
+          "rejected": 1
+        }
+      },
+      "queue": {
+        "depth": 0,
+        "maxsize": 2,
+        "pending": 0,
+        "full": false,
+        "utilization_pct": 0.0
+      },
+      "raw": {
+        "committed": 8,
+        "shutdown_uncommitted": 0
+      },
+      "event": {
+        "normalized_success": 0,
+        "normalized_partial": 8,
+        "normalized_failed": 0,
+        "persisted_total": 8,
+        "db_retries": 1
+      },
+      "db_counts": {
+        "raw_syslogs": 8,
+        "events": 8
+      }
+    }
+  },
+  "overall_status": "PASSED"
+}
