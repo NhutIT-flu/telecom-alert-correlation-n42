@@ -10,6 +10,8 @@ import type { CorrelationAlert } from '../types/correlation';
 import type { AlertEvent } from '../types';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
 import { fetchAlertStatistics } from '../api/statisticsApi';
+import { classifyApiError } from '../services/api';
+import { DataSourceBadge } from '../components/common';
 import {
   alertService,
   correlationAlertService,
@@ -108,7 +110,7 @@ export const ReportsPage: React.FC = () => {
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Xuất CSV sự kiện thất bại.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setBusyKind(null);
@@ -140,7 +142,7 @@ export const ReportsPage: React.FC = () => {
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Xuất CSV cảnh báo tương quan thất bại.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setBusyKind(null);
@@ -184,7 +186,7 @@ export const ReportsPage: React.FC = () => {
       printWin.close();
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Tạo báo cáo PDF thất bại.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setBusyKind(null);
@@ -195,9 +197,10 @@ export const ReportsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+          <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-cyan-400" />
             <span>Xuất báo cáo tổng hợp (Reporting &amp; Export)</span>
+            <DataSourceBadge mode="api" />
           </h2>
           <p className="text-sm text-slate-400">
             Xuất dữ liệu thực từ API Backend ra CSV (escape chuẩn RFC 4180) hoặc báo cáo tổng hợp

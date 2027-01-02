@@ -18,6 +18,12 @@ import type {
   DeviceStatus,
 } from '../types/correlation';
 import { deviceService } from '../services';
+import {
+  classifyApiError,
+  isRequestCanceled,
+  type ClassifiedApiError,
+} from '../services/api';
+import { ApiErrorBanner, DataSourceBadge } from '../components/common';
 import { useAuth } from '../context/useAuth';
 
 type StatusFilter = 'all' | DeviceStatus;
@@ -42,7 +48,7 @@ export const DeviceDetailPage: React.FC = () => {
   const { isAdmin } = useAuth();
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ClassifiedApiError | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
@@ -72,10 +78,11 @@ export const DeviceDetailPage: React.FC = () => {
       if (signal?.aborted) return;
       setDevices(res.items ?? []);
     } catch (err) {
-      if (signal?.aborted) return;
-      setError(
-        err instanceof Error ? err.message : 'Không thể tải danh bạ thiết bị từ backend.'
-      );
+      if (signal?.aborted || isRequestCanceled(err)) return;
+      const classified = classifyApiError(err);
+      setDevices([]);
+      setSelectedDevice(null);
+      setError(classified);
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -149,7 +156,7 @@ export const DeviceDetailPage: React.FC = () => {
     } catch (err) {
       setActionMsg({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Đăng ký thiết bị thất bại.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setCreating(false);
@@ -175,7 +182,7 @@ export const DeviceDetailPage: React.FC = () => {
     } catch (err) {
       setActionMsg({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Cập nhật trạng thái thiết bị thất bại.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setDrawerBusy(false);
@@ -196,7 +203,7 @@ export const DeviceDetailPage: React.FC = () => {
     } catch (err) {
       setActionMsg({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Xoay token thất bại.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setDrawerBusy(false);
@@ -219,9 +226,10 @@ export const DeviceDetailPage: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+          <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
             <Server className="w-5 h-5 text-cyan-400" />
             <span>Danh bạ &amp; Tra cứu thiết bị (Device Registry)</span>
+            <DataSourceBadge mode="api" />
           </h2>
           <p className="text-sm text-slate-400">
             Đồng bộ trực tiếp từ <code className="text-slate-300">GET /api/v1/devices</code> —
@@ -432,20 +440,26 @@ export const DeviceDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => loadDevices()}
-            className="px-3 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-xs"
-          >
-            Thử lại
-          </button>
+      {!isAdmin && (
+        <div
+          role="status"
+          className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2"
+        >
+          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            Chế độ chỉ đọc — Tài khoản hiện tại chưa được cấp quyền quản trị để đăng ký, thay đổi
+            trạng thái hoặc xoay token thiết bị.
+          </span>
         </div>
+      )}
+
+      {error && (
+        <ApiErrorBanner
+          kind={error.kind}
+          status={error.status}
+          message={error.message}
+          onRetry={() => void loadDevices()}
+        />
       )}
 
       {/* Devices Table */}

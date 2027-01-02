@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   RefreshCw,
   ChevronRight,
-  AlertTriangle,
   FolderOpen,
   Keyboard,
   ChevronLeft,
@@ -21,7 +20,7 @@ import type { StatisticsQuery } from '../types/statistics';
 import { SEVERITY_COLOR_GROUP } from '../types';
 import { useAlertEvents } from '../hooks';
 import { useAlertStatistics } from '../hooks/useAlertStatistics';
-import { SeverityBadge, AlertDetailDrawer } from '../components/common';
+import { SeverityBadge, AlertDetailDrawer, DataSourceBadge, ApiErrorBanner } from '../components/common';
 import { AlertFilterPanel } from '../components/filter';
 import { AlertStatisticsChart } from '../components/AlertStatisticsChart';
 import { PipelineOverviewPanel } from '../components/PipelineOverviewPanel';
@@ -36,6 +35,8 @@ export const DashboardOverviewPage: React.FC = () => {
       events,
       loading,
       error,
+      errorKind,
+      errorStatus,
       sourceMode,
       filterCriteria,
       appliedCriteria,
@@ -60,8 +61,12 @@ export const DashboardOverviewPage: React.FC = () => {
   ] = useAlertEvents();
 
   const [selectedEventForDrawer, setSelectedEventForDrawer] = useState<AlertEvent | null>(null);
+  if (error && selectedEventForDrawer) {
+    setSelectedEventForDrawer(null);
+  }
   const [openAlerts, setOpenAlerts] = useState<number | null>(null);
   const [messageRate, setMessageRate] = useState<number | null>(null);
+  const [pipelineHealthError, setPipelineHealthError] = useState<boolean>(false);
   const throughputSampleRef = useRef<{ value: number; at: number } | null>(null);
 
   const buildAllTimeStatsQuery = useCallback((): StatisticsQuery => {
@@ -113,6 +118,7 @@ export const DashboardOverviewPage: React.FC = () => {
 
       try {
         const health = await pipelineService.getHealth(controller.signal);
+        if (!stopped) setPipelineHealthError(false);
         const udpAccepted = health.udp_receiver?.accepted_packets;
         const rawCommitted = health.raw_committed ?? health.raw_writer?.committed_raws;
         const counter =
@@ -133,7 +139,10 @@ export const DashboardOverviewPage: React.FC = () => {
           throughputSampleRef.current = { value: counter, at: now };
         }
       } catch {
-        if (!stopped) setMessageRate(null);
+        if (!stopped) {
+          setMessageRate(null);
+          setPipelineHealthError(true);
+        }
       } finally {
         loadRunning = false;
         if (!stopped) {
@@ -155,26 +164,83 @@ export const DashboardOverviewPage: React.FC = () => {
       appliedCriteria.startTime?.trim() ||
         appliedCriteria.endTime?.trim() ||
         appliedCriteria.hostname?.trim() ||
+        appliedCriteria.category?.trim() ||
         (appliedCriteria.vendor && appliedCriteria.vendor !== 'ALL') ||
         (appliedCriteria.severity && appliedCriteria.severity.length > 0)
     );
   }, [appliedCriteria]);
 
+  const displayedEvents = useMemo(() => {
+    const hostname = appliedCriteria.hostname?.trim().toLowerCase();
+    const cat = appliedCriteria.category?.trim().toLowerCase();
+    if (!hostname && !cat) return events;
+    return events.filter(
+      (e) =>
+        (!hostname || e.hostname.toLowerCase().includes(hostname)) &&
+        (!cat || (e.category || '').toLowerCase().includes(cat))
+    );
+  }, [appliedCriteria.category, appliedCriteria.hostname, events]);
+  const hasLocalHostnameFilter = Boolean(appliedCriteria.hostname?.trim());
+  const hasLocalCategoryFilter = Boolean(appliedCriteria.category?.trim());
+  const hasLocalPageFilter = hasLocalHostnameFilter || hasLocalCategoryFilter;
+  const localFilterLabel = [
+    hasLocalHostnameFilter ? 'hostname' : '',
+    hasLocalCategoryFilter ? 'category' : '',
+  ]
+    .filter(Boolean)
+    .join('/');
+
+  const handleApplyFilters = useCallback(() => {
+    setSelectedEventForDrawer(null);
+    applyFilters();
+  }, [applyFilters]);
+
+  const handleResetFilters = useCallback(() => {
+    setSelectedEventForDrawer(null);
+    resetFilters();
+  }, [resetFilters]);
+
+  const appliedScopeKey = useMemo(
+    () =>
+      JSON.stringify({
+        startTime: appliedCriteria.startTime ?? '',
+        endTime: appliedCriteria.endTime ?? '',
+        hostname: appliedCriteria.hostname ?? '',
+        vendor: appliedCriteria.vendor ?? '',
+        category: appliedCriteria.category ?? '',
+        severity: appliedCriteria.severity ?? [],
+      }),
+    [appliedCriteria]
+  );
+
+  const [drawerScopeKey, setDrawerScopeKey] = useState<string>(appliedScopeKey);
+  const handleSelectEvent = useCallback(
+    (evt: AlertEvent) => {
+      setDrawerScopeKey(appliedScopeKey);
+      setSelectedEventForDrawer(evt);
+    },
+    [appliedScopeKey]
+  );
+
+  const activeDrawerEvent =
+    !error && drawerScopeKey === appliedScopeKey ? selectedEventForDrawer : null;
+
   // Xử lý phím tắt mở chi tiết dòng bằng bàn phím (TC-UI-006: A11y Enter / Space)
   const handleKeyDown = (e: React.KeyboardEvent, eventItem: AlertEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      setSelectedEventForDrawer(eventItem);
+      handleSelectEvent(eventItem);
     }
   };
 
   // Tổng số sự kiện đã nhận từ trước đến nay (không phụ thuộc pageSize của trang 1)
   const totalReceivedEvents = allTimeStats?.summary.total ?? null;
   const totalEventsDisplay = totalReceivedEvents !== null ? totalReceivedEvents : '—';
-  const systemStatus = error ? 'DEGRADED' : 'HEALTHY';
+  const isSystemDegraded = Boolean(error) || pipelineHealthError;
+  const systemStatus = isSystemDegraded ? 'DEGRADED' : 'HEALTHY';
 
   // Thống kê phân bố mức độ RFC 5424 trên trang dữ liệu hiện hành
-  const knownSeverityEvents = events.filter((e) => e.severity >= 0 && e.severity <= 7);
+  const knownSeverityEvents = displayedEvents.filter((e) => e.severity >= 0 && e.severity <= 7);
   const criticalCount = knownSeverityEvents.filter(
     (e) => SEVERITY_COLOR_GROUP(e.severity) === 'critical'
   ).length;
@@ -195,41 +261,37 @@ export const DashboardOverviewPage: React.FC = () => {
       {/* Thanh tiêu đề & Bộ chuyển đổi nguồn dữ liệu */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+          <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
             <span>Dòng thời gian cảnh báo mạng viễn thông</span>
+            <DataSourceBadge mode="api" />
             {error ? (
               <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
-                <Server className="w-3 h-3 mr-1" /> API Lab (Lỗi kết nối)
+                <Server className="w-3 h-3 mr-1" /> Lỗi kết nối API
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="inline-flex items-center text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  <Server className="w-3 h-3 mr-1" /> API Lab
+              sseStatus !== 'idle' && (
+                <span
+                  className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
+                    sseStatus === 'connected'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : sseStatus === 'connecting' || sseStatus === 'reconnecting'
+                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                        : sseStatus === 'paused'
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                  }`}
+                >
+                  {sseStatus === 'connected'
+                    ? 'SSE: Đã kết nối'
+                    : sseStatus === 'connecting'
+                      ? 'SSE: Đang kết nối...'
+                      : sseStatus === 'reconnecting'
+                        ? 'SSE: Đang kết nối lại...'
+                        : sseStatus === 'paused'
+                          ? 'SSE: Tạm dừng'
+                          : 'SSE: Mất kết nối'}
                 </span>
-                {sseStatus !== 'idle' && (
-                  <span
-                    className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
-                      sseStatus === 'connected'
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : sseStatus === 'connecting' || sseStatus === 'reconnecting'
-                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
-                          : sseStatus === 'paused'
-                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                    }`}
-                  >
-                    {sseStatus === 'connected'
-                      ? 'SSE: Đã kết nối'
-                      : sseStatus === 'connecting'
-                        ? 'SSE: Đang kết nối...'
-                        : sseStatus === 'reconnecting'
-                          ? 'SSE: Đang kết nối lại...'
-                          : sseStatus === 'paused'
-                            ? 'SSE: Tạm dừng'
-                            : 'SSE: Mất kết nối'}
-                  </span>
-                )}
-              </span>
+              )
             )}
           </h2>
           <p className="text-sm text-slate-400">
@@ -332,12 +394,12 @@ export const DashboardOverviewPage: React.FC = () => {
         {/* KPI 4: Trạng thái hệ thống */}
         <div
           className={`p-4 rounded-xl bg-[#141619] border ${
-            error ? 'border-amber-500/40' : 'border-emerald-500/30'
+            isSystemDegraded ? 'border-amber-500/40' : 'border-emerald-500/30'
           }`}
         >
           <div
             className={`flex items-center justify-between mb-2 ${
-              error ? 'text-amber-400' : 'text-emerald-400'
+              isSystemDegraded ? 'text-amber-400' : 'text-emerald-400'
             }`}
           >
             <span className="text-xs font-semibold uppercase tracking-wider">Trạng thái hệ thống</span>
@@ -345,13 +407,17 @@ export const DashboardOverviewPage: React.FC = () => {
           </div>
           <div
             className={`text-base font-bold mt-1 ${
-              error ? 'text-amber-400' : 'text-emerald-400'
+              isSystemDegraded ? 'text-amber-400' : 'text-emerald-400'
             }`}
           >
             {systemStatus}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            Đang kết nối Query API
+            {pipelineHealthError
+              ? 'Lỗi kết nối Pipeline Health'
+              : error
+                ? 'Lỗi kết nối Query API'
+                : 'Đang kết nối Query API'}
           </div>
         </div>
       </div>
@@ -385,10 +451,10 @@ export const DashboardOverviewPage: React.FC = () => {
       <AlertFilterPanel
         criteria={filterCriteria}
         onChange={setFilterCriteria}
-        onApply={applyFilters}
-        onReset={resetFilters}
-        totalFilteredCount={events.length}
-        totalCount={totalMatched !== null ? totalMatched : undefined}
+        onApply={handleApplyFilters}
+        onReset={handleResetFilters}
+        totalFilteredCount={displayedEvents.length}
+        totalCount={!hasLocalPageFilter && totalMatched !== null ? totalMatched : undefined}
         singleSeverityMode={sourceMode === 'api'}
       />
 
@@ -411,8 +477,10 @@ export const DashboardOverviewPage: React.FC = () => {
               </span>
               <span className="text-slate-600">|</span>
               <span>
-                Hiển thị <b className="text-cyan-400">{events.length}</b> bản ghi
-                {totalMatched !== null ? ` / ${totalMatched}` : ''}
+                Hiển thị <b className="text-cyan-400">{displayedEvents.length}</b> bản ghi
+                {hasLocalPageFilter
+                  ? ` (lọc ${localFilterLabel} trên trang hiện tại)${totalMatched !== null ? ` · Tổng khớp server: ${totalMatched}` : ''}`
+                  : totalMatched !== null ? ` / ${totalMatched}` : ''}
               </span>
             </div>
           </div>
@@ -426,27 +494,16 @@ export const DashboardOverviewPage: React.FC = () => {
               <p className="text-center text-xs text-slate-500 pt-2">Đang nạp dữ liệu cảnh báo...</p>
             </div>
           ) : error ? (
-            /* 2. TRẠNG THÁI LỖI (ERROR STATE — Giữ bộ lọc khi thử lại) */
-            <div role="alert" className="p-12 text-center space-y-4">
-              <div className="w-12 h-12 bg-red-500/10 text-red-400 rounded-full flex items-center justify-center mx-auto border border-red-500/20">
-                <AlertTriangle className="w-6 h-6" />
-              </div>
-              <div>
-                <h4 className="text-white font-semibold text-sm">Không thể nạp dữ liệu sự kiện</h4>
-                <p className="text-xs text-red-400/90 mt-1 max-w-md mx-auto">{error}</p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={retry}
-                  className="inline-flex items-center space-x-2 px-4 py-2 rounded-lg bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30 text-xs font-medium transition"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Thử lại kết nối (Retry)</span>
-                </button>
-              </div>
+            <div className="p-4">
+              <ApiErrorBanner
+                kind={errorKind}
+                status={errorStatus}
+                message={error}
+                title={errorKind === 'unauthorized' && errorStatus === 403 ? 'Yêu cầu đăng nhập lại' : undefined}
+                onRetry={retry}
+              />
             </div>
-          ) : events.length === 0 && hasActiveFilters ? (
+          ) : displayedEvents.length === 0 && hasActiveFilters ? (
             /* 3. TRẠNG THÁI RỖNG CHUYÊN BIỆT DO BỘ LỌC (EMPTY FILTER STATE) */
             <div role="status" aria-live="polite" className="p-12 text-center space-y-4">
               <div className="w-12 h-12 bg-cyan-950/40 text-cyan-400 rounded-full flex items-center justify-center mx-auto border border-cyan-500/30">
@@ -502,7 +559,7 @@ export const DashboardOverviewPage: React.FC = () => {
                 </div>
               )}
             </div>
-          ) : events.length === 0 ? (
+          ) : displayedEvents.length === 0 ? (
             /* 4. TRẠNG THÁI RỖNG DỮ LIỆU GỐC (EMPTY DATASET STATE) */
             <div role="status" className="p-12 text-center space-y-3">
               <div className="w-12 h-12 bg-zinc-900 text-slate-500 rounded-full flex items-center justify-center mx-auto">
@@ -542,7 +599,7 @@ export const DashboardOverviewPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800 font-sans">
-                    {events.map((evt) => {
+                    {displayedEvents.map((evt) => {
                       const isSelected =
                         selectedEventForDrawer?.id === evt.id &&
                         (selectedEventForDrawer?.received_at ?? '') === (evt.received_at ?? '');
@@ -552,7 +609,7 @@ export const DashboardOverviewPage: React.FC = () => {
                           tabIndex={0}
                           role="button"
                           aria-label={`Xem chi tiết cảnh báo từ ${evt.hostname}`}
-                          onClick={() => setSelectedEventForDrawer(evt)}
+                          onClick={() => handleSelectEvent(evt)}
                           onKeyDown={(e) => handleKeyDown(e, evt)}
                           className={`cursor-pointer transition hover:bg-white/5 focus:outline-none focus:ring-1 focus:ring-cyan-500 ${
                             isSelected ? 'bg-cyan-950/30 border-l-2 border-cyan-400' : ''
@@ -608,8 +665,9 @@ export const DashboardOverviewPage: React.FC = () => {
               >
                 <div className="flex items-center space-x-3 text-slate-400">
                   <span>
-                    Hiển thị <b className="text-white font-mono">{events.length}</b> bản ghi trên trang{' '}
+                    Hiển thị <b className="text-white font-mono">{displayedEvents.length}</b> bản ghi trên trang{' '}
                     <b className="text-cyan-400 font-mono">{pageNumber}</b>
+                    {hasLocalPageFilter && ` (lọc ${localFilterLabel} trên trang hiện tại)`}
                     {totalMatched !== null && (
                       <>
                         {' '}
@@ -682,8 +740,8 @@ export const DashboardOverviewPage: React.FC = () => {
 
         {/* Cửa sổ chi tiết dạng Cột kế bên */}
         <AlertDetailDrawer
-          event={selectedEventForDrawer}
-          isOpen={Boolean(selectedEventForDrawer)}
+          event={activeDrawerEvent}
+          isOpen={Boolean(activeDrawerEvent)}
           onClose={() => setSelectedEventForDrawer(null)}
         />
       </div>

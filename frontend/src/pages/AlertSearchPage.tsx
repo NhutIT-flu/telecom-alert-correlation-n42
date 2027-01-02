@@ -10,7 +10,8 @@ import {
 import type { AlertEvent, FilterCriteria } from '../types';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
 import { alertService } from '../services';
-import { AlertDetailDrawer, SeverityBadge } from '../components/common';
+import { classifyApiError, isRequestCanceled, type ClassifiedApiError } from '../services/api';
+import { AlertDetailDrawer, ApiErrorBanner, DataSourceBadge, SeverityBadge } from '../components/common';
 
 const RANGE_OPTIONS = [
   { value: '24h', label: '24 giờ qua', ms: 24 * 3600 * 1000 },
@@ -37,14 +38,19 @@ export const AlertSearchPage: React.FC = () => {
 
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ClassifiedApiError | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [cursorStack, setCursorStack] = useState<(string | null)[]>([]);
   const [currentCursor, setCurrentCursor] = useState<string | null>(null);
-  const [selectedEvent, setSelectedEvent] = useState<AlertEvent | null>(null);
+  const [activeScopeId, setActiveScopeId] = useState<number>(0);
+  const [selectedEntry, setSelectedEntry] = useState<{
+    event: AlertEvent;
+    scopeId: number;
+  } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const querySeqRef = useRef<number>(0);
   const appliedRef = useRef<{ criteria: FilterCriteria; sourceIp: string } | null>(null);
   const ipResultsRef = useRef<{
     matches: AlertEvent[];
@@ -78,9 +84,15 @@ export const AlertSearchPage: React.FC = () => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      const scopeId = ++querySeqRef.current;
 
+      setActiveScopeId(scopeId);
       setLoading(true);
       setError(null);
+      setEvents([]);
+      setSelectedEntry(null);
+      setNextCursor(null);
+      setHasMore(false);
       try {
         if (applied.sourceIp) {
           const offset = cursor ? Number(cursor) : 0;
@@ -93,7 +105,7 @@ export const AlertSearchPage: React.FC = () => {
               criteria: applied.criteria, limit: 500, cursor: cache.cursor,
               signal: controller.signal,
             });
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || scopeId !== querySeqRef.current) return;
             if (page.hasMore && (!page.nextCursor || cache.seenCursors.has(page.nextCursor))) {
               throw new Error('Con trỏ phân trang API không hợp lệ.');
             }
@@ -104,6 +116,7 @@ export const AlertSearchPage: React.FC = () => {
             cache.cursor = page.nextCursor;
             if (page.nextCursor) cache.seenCursors.add(page.nextCursor);
           }
+          if (controller.signal.aborted || scopeId !== querySeqRef.current) return;
           ipResultsRef.current = cache;
           setEvents(cache.matches.slice(offset, offset + 25));
           const moreMatches = offset + 25 < cache.matches.length;
@@ -117,21 +130,27 @@ export const AlertSearchPage: React.FC = () => {
           cursor,
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || scopeId !== querySeqRef.current) return;
         setEvents(res.items);
         setNextCursor(res.nextCursor);
         setHasMore(res.hasMore);
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || isRequestCanceled(err) || scopeId !== querySeqRef.current) {
+          return;
+        }
+        const classified = classifyApiError(err);
         setEvents([]);
+        setSelectedEntry(null);
         setNextCursor(null);
         setHasMore(false);
-        setCursorStack([]);
-        setCurrentCursor(null);
         ipResultsRef.current = null;
-        setError(err instanceof Error ? err.message : 'Truy vấn sự kiện thất bại.');
+        if (classified.code === 'CURSOR_FILTER_MISMATCH') {
+          setCursorStack([]);
+          setCurrentCursor(null);
+        }
+        setError(classified);
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted && scopeId === querySeqRef.current) setLoading(false);
       }
     },
     [buildCriteria]
@@ -147,12 +166,14 @@ export const AlertSearchPage: React.FC = () => {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    setSelectedEntry(null);
     setCursorStack([]);
     setCurrentCursor(null);
     void executeQuery(null, { criteria: buildCriteria(), sourceIp: sourceIp.trim().toLowerCase() });
   };
 
   const handleReset = () => {
+    setSelectedEntry(null);
     setHostname('');
     setVendor('ALL');
     setSeverityStr('');
@@ -174,6 +195,7 @@ export const AlertSearchPage: React.FC = () => {
 
   const handleNext = () => {
     if (!hasMore || !nextCursor) return;
+    setSelectedEntry(null);
     setCursorStack((prev) => [...prev, currentCursor]);
     setCurrentCursor(nextCursor);
     executeQuery(nextCursor);
@@ -181,20 +203,32 @@ export const AlertSearchPage: React.FC = () => {
 
   const handlePrev = () => {
     if (cursorStack.length === 0) return;
+    setSelectedEntry(null);
     const prevCursor = cursorStack[cursorStack.length - 1] ?? null;
     setCursorStack((prev) => prev.slice(0, -1));
     setCurrentCursor(prevCursor);
     executeQuery(prevCursor);
   };
 
-  const visibleEvents = useMemo(() => events, [events]);
+  const handleSelectEvent = (ev: AlertEvent) => {
+    if (loading) return;
+    setSelectedEntry({ event: ev, scopeId: activeScopeId });
+  };
+
+  const activeSelectedEvent =
+    !loading && !error && selectedEntry && selectedEntry.scopeId === activeScopeId
+      ? selectedEntry.event
+      : null;
+
+  const visibleEvents = useMemo(() => (loading ? [] : events), [events, loading]);
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+        <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
           <Filter className="w-5 h-5 text-cyan-400" />
           <span>Bộ lọc &amp; Tra cứu sự kiện đa chiều (Event Explorer)</span>
+          <DataSourceBadge mode="api" />
         </h2>
         <p className="text-sm text-slate-400">
           Truy vấn trực tiếp <code className="text-slate-300">GET /api/v1/events</code> theo khoảng
@@ -307,9 +341,12 @@ export const AlertSearchPage: React.FC = () => {
       </form>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
-          {error}
-        </div>
+        <ApiErrorBanner
+          kind={error.kind}
+          status={error.status}
+          message={error.message}
+          onRetry={() => void executeQuery(currentCursor)}
+        />
       )}
 
       {/* Results Table */}
@@ -327,7 +364,7 @@ export const AlertSearchPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {loading && visibleEvents.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                     Đang truy vấn sự kiện...
@@ -343,7 +380,7 @@ export const AlertSearchPage: React.FC = () => {
                 visibleEvents.map((ev) => (
                   <tr
                     key={`${ev.id}:${ev.received_at}`}
-                    onClick={() => setSelectedEvent(ev)}
+                    onClick={() => handleSelectEvent(ev)}
                     className="hover:bg-white/[0.04] cursor-pointer transition"
                   >
                     <td className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap">
@@ -403,9 +440,9 @@ export const AlertSearchPage: React.FC = () => {
       </div>
 
       <AlertDetailDrawer
-        event={selectedEvent}
-        isOpen={Boolean(selectedEvent)}
-        onClose={() => setSelectedEvent(null)}
+        event={activeSelectedEvent}
+        isOpen={Boolean(activeSelectedEvent)}
+        onClose={() => setSelectedEntry(null)}
       />
     </div>
   );

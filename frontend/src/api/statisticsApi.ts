@@ -1,17 +1,18 @@
-import axios from 'axios';
+import { apiClient, classifyApiError } from '../services/api';
 import type { DataSourceMode } from '../hooks/useAlertEvents';
 import type {
   AlertStatisticsResponse,
   StatisticsQuery,
 } from '../types/statistics';
 
-const RAW_API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
-const API_BASE_URL = RAW_API_BASE_URL.replace(/\/api\/?$/, '');
-const STATISTICS_REQUEST_TIMEOUT_MS = 25_000;
+export const STATISTICS_REQUEST_TIMEOUT_MS = 25_000;
 
 /**
  * Gọi API thống kê cảnh báo theo hợp đồng OpenAPI review.2:
  * GET /api/v1/statistics/events?from=<UTC>&to=<UTC>&bucket=<bucket>
+ *
+ * Dùng apiClient để hưởng cấu hình withCredentials và interceptor 401/CSRF chung,
+ * đồng thời áp dụng timeout riêng 25.000 ms theo quyết định GAP-06 (23/12/2026).
  */
 export async function fetchAlertStatistics(
   query: StatisticsQuery,
@@ -21,8 +22,8 @@ export async function fetchAlertStatistics(
   void _sourceMode;
 
   try {
-    const response = await axios.get<AlertStatisticsResponse>(
-      `${API_BASE_URL}/api/v1/statistics/events`,
+    const response = await apiClient.get<AlertStatisticsResponse>(
+      '/v1/statistics/events',
       {
         params: {
           from: query.from,
@@ -36,11 +37,12 @@ export async function fetchAlertStatistics(
 
     return response.data;
   } catch (err) {
-    if (axios.isAxiosError(err) && err.code === 'ECONNABORTED') {
-      throw new Error('Yêu cầu thống kê quá thời gian chờ (25 giây). Vui lòng thử lại.', {
-        cause: err,
-      });
+    const classified = classifyApiError(err, {
+      timeoutMs: STATISTICS_REQUEST_TIMEOUT_MS,
+    });
+    if (classified.kind === 'canceled') {
+      throw err;
     }
-    throw err;
+    throw new Error(classified.message, { cause: err });
   }
 }

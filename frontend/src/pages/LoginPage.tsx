@@ -16,6 +16,7 @@ import {
 import { MIN_PASSWORD_LENGTH } from '../types/auth';
 import { useAuth } from '../context/useAuth';
 import { useTheme } from '../hooks/useTheme';
+import { DataSourceBadge } from '../components/common/DataSourceBadge';
 
 type AuthFormMode = 'login' | 'activate';
 
@@ -142,9 +143,12 @@ export const LoginPage: React.FC = () => {
       <div className="flex-1 flex items-center justify-center px-4 py-8">
         <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#111316] shadow-2xl overflow-hidden">
           <div className="px-6 pt-6 pb-4 space-y-1.5 border-b border-white/[0.08]">
-            <div className="flex items-center gap-2 text-cyan-400 text-xs font-medium">
-              <ShieldCheck className="w-4 h-4" />
-              <span>Xác thực nội bộ (Cookie HttpOnly & CSRF)</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-cyan-400 text-xs font-medium">
+                <ShieldCheck className="w-4 h-4" />
+                <span>Xác thực nội bộ (Cookie HttpOnly &amp; CSRF)</span>
+              </div>
+              <DataSourceBadge mode="api" />
             </div>
             <h1 className="text-lg font-semibold text-zinc-100">
               {formMode === 'login' ? 'Đăng nhập hệ thống' : 'Kích hoạt tài khoản'}

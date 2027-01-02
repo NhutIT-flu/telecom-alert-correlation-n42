@@ -8,10 +8,15 @@ import {
   Check,
   ShieldAlert,
   Loader2,
-  AlertCircle,
 } from 'lucide-react';
 import type { AlertEvent, EventRawView } from '../../types';
 import { alertService } from '../../services/alertService';
+import {
+  classifyApiError,
+  isRequestCanceled,
+  type ClassifiedApiError,
+} from '../../services/api';
+import { ApiErrorBanner } from './ApiErrorBanner';
 import { SeverityBadge } from '../common/SeverityBadge';
 
 export interface AlertDetailDrawerProps {
@@ -92,7 +97,8 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
     total: number;
     nextCursor: string | null;
     hasMore: boolean;
-    error: string | null;
+    error: ClassifiedApiError | null;
+    errorSource: 'initial' | 'more' | null;
   }>({
     key: null,
     items: [],
@@ -100,7 +106,9 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
     nextCursor: null,
     hasMore: false,
     error: null,
+    errorSource: null,
   });
+  const [rawRetryNonce, setRawRetryNonce] = React.useState<number>(0);
   const [rawLoadingMore, setRawLoadingMore] = React.useState<boolean>(false);
   const [base64RawIds, setBase64RawIds] = React.useState<Record<string, boolean>>({});
   const dialogRef = React.useRef<HTMLDivElement | null>(null);
@@ -117,6 +125,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
   const rawNextCursor = isCurrentRaw ? rawState.nextCursor : null;
   const rawHasMore = isCurrentRaw ? rawState.hasMore : false;
   const rawError = isCurrentRaw ? rawState.error : null;
+  const rawErrorSource = isCurrentRaw ? rawState.errorSource : null;
   const rawLoading = requestKey !== null && !isCurrentRaw;
   const copiedId = copiedState?.scope === eventKey ? copiedState.id : null;
 
@@ -145,19 +154,19 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
           nextCursor: res.next_cursor ?? null,
           hasMore: Boolean(res.has_more),
           error: null,
+          errorSource: null,
         });
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        const message =
-          err instanceof Error ? err.message : 'Không thể tải bản tin thô từ API Lab.';
+        if (controller.signal.aborted || isRequestCanceled(err)) return;
         setRawState({
           key: requestKey,
           items: [],
           total: 0,
           nextCursor: null,
           hasMore: false,
-          error: message,
+          error: classifyApiError(err),
+          errorSource: 'initial',
         });
       });
 
@@ -168,7 +177,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
       setRawState((prev) => prev.key === requestKey ? { ...prev, key: null } : prev);
       setRawLoadingMore(false);
     };
-  }, [requestKey, event]);
+  }, [requestKey, event, rawRetryNonce]);
 
   const handleLoadMoreRaws = () => {
     if (!event || !requestKey || !rawNextCursor || rawLoadingMore) return;
@@ -194,15 +203,17 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
                 nextCursor: res.next_cursor ?? null,
                 hasMore: Boolean(res.has_more),
                 error: null,
+                errorSource: null,
               }
         );
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        const message =
-          err instanceof Error ? err.message : 'Không thể tải thêm bản tin thô.';
+        if (controller.signal.aborted || isRequestCanceled(err)) return;
+        const classified = classifyApiError(err);
         setRawState((prev) =>
-          prev.key !== requestKey ? prev : { ...prev, error: message }
+          prev.key !== requestKey
+            ? prev
+            : { ...prev, error: classified, errorSource: 'more' }
         );
       })
       .finally(() => {
@@ -421,13 +432,27 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
               <span>Đang tải bản tin raw syslog...</span>
             </div>
           ) : rawError ? (
-            <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 flex items-start space-x-2 text-xs text-rose-200">
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <p className="font-medium">Không tải được Raw Syslog</p>
-                <p className="text-[11px] text-rose-300/80 break-words">{rawError}</p>
-              </div>
-            </div>
+            <ApiErrorBanner
+              kind={rawError.kind}
+              status={rawError.status}
+              title={
+                rawError.kind === 'forbidden'
+                  ? 'Chưa được cấp quyền xem Raw Syslog (HTTP 403)'
+                  : rawError.kind === 'unauthorized'
+                    ? 'Yêu cầu xác thực để xem Raw Syslog (HTTP 401)'
+                    : rawError.kind === 'timeout'
+                      ? 'Quá thời gian chờ tải Raw Syslog'
+                      : 'Không tải được Raw Syslog'
+              }
+              message={rawError.message}
+              onRetry={() => {
+                if (rawErrorSource === 'more' && rawNextCursor) {
+                  handleLoadMoreRaws();
+                } else {
+                  setRawRetryNonce((n) => n + 1);
+                }
+              }}
+            />
           ) : rawItems.length === 0 ? (
             <div className="p-3 rounded-xl bg-[#0d1017] border border-white/10 text-xs text-slate-400">
               Không có bản tin raw syslog gắn với sự kiện này.

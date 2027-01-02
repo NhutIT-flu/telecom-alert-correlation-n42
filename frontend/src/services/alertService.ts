@@ -171,11 +171,17 @@ export function buildEventStreamUrl(
  */
 function formatApiErrorMessage(err: unknown): string {
   if (err instanceof AxiosError) {
-    if (err.code === 'ECONNABORTED') {
+    if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
       return 'Kết nối tới máy chủ truy vấn bị quá thời gian (Timeout). Vui lòng thử lại.';
     }
     const status = err.response?.status;
     const detailCode = (err.response?.data as { detail?: { code?: string } } | undefined)?.detail?.code;
+    if (status === 401) {
+      return 'Chưa đăng nhập hoặc phiên đăng nhập đã hết hạn (HTTP 401). Vui lòng đăng nhập lại.';
+    }
+    if (status === 403) {
+      return 'Chưa được cấp quyền truy cập dữ liệu hoặc phạm vi này (HTTP 403).';
+    }
     if (status === 409 || detailCode === 'AMBIGUOUS_EVENT_LOCATOR') {
       return 'Có nhiều sự kiện trùng (id, event_timestamp); cần bổ sung received_at để định vị chính xác (HTTP 409).';
     }

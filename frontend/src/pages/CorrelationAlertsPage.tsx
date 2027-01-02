@@ -15,6 +15,12 @@ import type {
 } from '../types/correlation';
 import type { AlertQueryParams } from '../services/correlationAlertService';
 import { correlationAlertService, exportAlertsToCsv, notifyUnauthorized } from '../services';
+import {
+  classifyApiError,
+  isRequestCanceled,
+  type ClassifiedApiError,
+} from '../services/api';
+import { ApiErrorBanner, DataSourceBadge } from '../components/common';
 import { AlertCorrelationDetail } from '../components/incident/AlertCorrelationDetail';
 
 type SignalFilter = 'all' | AlertSignalStatus;
@@ -77,7 +83,7 @@ export const CorrelationAlertsPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [exportingCsv, setExportingCsv] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ClassifiedApiError | null>(null);
 
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('all');
   const [workflowFilter, setWorkflowFilter] = useState<WorkflowFilter>('all');
@@ -339,12 +345,16 @@ export const CorrelationAlertsPage: React.FC = () => {
         loadedPageCountRef.current = 1;
         return true;
       } catch (err) {
-        if (controller.signal.aborted || seq !== loadSeqRef.current) return false;
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Không thể tải danh sách cảnh báo tương quan từ API.'
-        );
+        if (controller.signal.aborted || isRequestCanceled(err) || seq !== loadSeqRef.current) return false;
+        const classified = classifyApiError(err);
+        if (classified.kind === 'unauthorized' || classified.kind === 'forbidden') {
+          setAlerts([]);
+          setSelectedAlert(null);
+          setNextCursor(null);
+          setHasMore(false);
+          hasMoreRef.current = false;
+        }
+        setError(classified);
         return false;
       } finally {
         if (seq === loadSeqRef.current) {
@@ -712,7 +722,11 @@ export const CorrelationAlertsPage: React.FC = () => {
         const syncResult = await (cursorSyncPromiseRef.current ?? syncAlertsCursorFromRest());
         if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
         if (!syncResult.ok) {
-          setError('Không thể đồng bộ con trỏ phân trang mới nhất từ API. Vui lòng thử lại.');
+          setError({
+            kind: 'unknown',
+            code: 'CURSOR_SYNC_FAILED',
+            message: 'Không thể đồng bộ con trỏ phân trang mới nhất từ API. Vui lòng thử lại.',
+          });
           return;
         }
         if (!syncResult.hasMore || !syncResult.nextCursor) {
@@ -736,8 +750,8 @@ export const CorrelationAlertsPage: React.FC = () => {
       hasMoreRef.current = Boolean(res.has_more);
       loadedPageCountRef.current += 1;
     } catch (err) {
-      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
-      setError(err instanceof Error ? err.message : 'Không tải thêm được cảnh báo.');
+      if (controller.signal.aborted || isRequestCanceled(err) || reqSeq !== loadSeqRef.current) return;
+      setError(classifyApiError(err));
     } finally {
       if (loadMoreAbortRef.current === controller) {
         loadMoreAbortRef.current = null;
@@ -796,8 +810,8 @@ export const CorrelationAlertsPage: React.FC = () => {
       );
       exportAlertsToCsv(sorted);
     } catch (err) {
-      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
-      setError(err instanceof Error ? err.message : 'Không thể xuất đầy đủ CSV từ API.');
+      if (controller.signal.aborted || isRequestCanceled(err) || reqSeq !== loadSeqRef.current) return;
+      setError(classifyApiError(err));
     } finally {
       if (exportAbortRef.current === controller) {
         exportAbortRef.current = null;
@@ -821,7 +835,7 @@ export const CorrelationAlertsPage: React.FC = () => {
 
   const handleAlertUpdated = useCallback(
     (updated: CorrelationAlert) => {
-      setSelectedAlert(updated);
+      setSelectedAlert((prev) => (prev && prev.id === updated.id ? updated : prev));
       applyAlertStreamDelta([updated]);
     },
     [applyAlertStreamDelta]
@@ -844,9 +858,10 @@ export const CorrelationAlertsPage: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+          <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
             <Layers className="w-5 h-5 text-cyan-400" />
             <span>Cảnh báo tương quan (Correlation Engine)</span>
+            <DataSourceBadge mode="api" />
             <span
               className={`inline-flex items-center text-xs font-normal px-2 py-0.5 rounded border ${
                 effectiveSseStatus === 'connected'
@@ -862,14 +877,14 @@ export const CorrelationAlertsPage: React.FC = () => {
             >
               <Server className="w-3 h-3 mr-1" />
               {effectiveSseStatus === 'connected'
-                ? 'API Lab + SSE'
+                ? 'SSE: Đã kết nối'
                 : effectiveSseStatus === 'connecting'
-                  ? 'API Lab · Đang kết nối SSE...'
+                  ? 'SSE: Đang kết nối...'
                   : effectiveSseStatus === 'reconnecting'
-                    ? 'API Lab · Đang kết nối lại SSE...'
+                    ? 'SSE: Đang kết nối lại...'
                     : effectiveSseStatus === 'paused'
-                      ? 'API Lab · SSE tạm dừng'
-                      : 'API Lab · Mất kết nối SSE'}
+                      ? 'SSE: Tạm dừng'
+                      : 'SSE: Mất kết nối'}
             </span>
           </h2>
           <p className="text-sm text-slate-400">
@@ -1004,16 +1019,12 @@ export const CorrelationAlertsPage: React.FC = () => {
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300 flex items-center justify-between">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => loadAlerts()}
-            className="px-3 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium"
-          >
-            Thử lại
-          </button>
-        </div>
+        <ApiErrorBanner
+          kind={error.kind}
+          status={error.status}
+          message={error.message}
+          onRetry={() => void loadAlerts()}
+        />
       )}
 
       {/* Alerts Table */}

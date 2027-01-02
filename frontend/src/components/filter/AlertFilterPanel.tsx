@@ -258,8 +258,8 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
             </div>
           </div>
 
-          {/* Hàng 2: Thiết bị & Hãng */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* Hàng 2: Thiết bị, Hãng & Phân loại */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {/* Hostname */}
             <div>
               <label
@@ -304,6 +304,27 @@ export const AlertFilterPanel: React.FC<AlertFilterPanelProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+
+            {/* Category (lọc cục bộ trên trang hiện tại) */}
+            <div>
+              <label
+                htmlFor="filter-category"
+                className="block text-xs font-medium text-slate-300 mb-1 flex items-center space-x-1.5"
+              >
+                <Filter className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Phân loại (Category)</span>
+              </label>
+              <input
+                id="filter-category"
+                type="text"
+                placeholder="Lọc trên trang (VD: LINK, BGP...)"
+                value={criteria.category || ''}
+                onChange={(e) =>
+                  onChange({ ...criteria, category: e.target.value })
+                }
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-[#050507] border border-white/10 text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 transition"
+              />
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -20,8 +20,13 @@ import type {
   RuleRevision,
 } from '../../types/correlation';
 import { correlationAlertService } from '../../services';
+import {
+  classifyApiError,
+  isRequestCanceled,
+  type ClassifiedApiError,
+} from '../../services/api';
 import { useAuth } from '../../context/useAuth';
-import { AlertDetailDrawer, SeverityBadge } from '../common';
+import { AlertDetailDrawer, ApiErrorBanner, DataSourceBadge, SeverityBadge } from '../common';
 
 interface AlertCorrelationDetailProps {
   alert: CorrelationAlert;
@@ -122,7 +127,7 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
 
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingMoreEvents, setLoadingMoreEvents] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ClassifiedApiError | null>(null);
 
   const [operatorToken, setOperatorToken] = useState<string>('');
   const [actionLoading, setActionLoading] = useState<'ack' | 'close' | null>(null);
@@ -133,20 +138,58 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [drawerEvent, setDrawerEvent] = useState<AlertEvent | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailRequestSeqRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const activeAlertIdRef = useRef<string>(alert.id);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeAlertIdRef.current = alert.id;
+  }, [alert.id]);
 
   const loadDetailData = useCallback(
-    async (signal?: AbortSignal) => {
+    async () => {
+      detailAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      const reqSeq = ++detailRequestSeqRef.current;
+      const targetAlertId = alert.id;
+      const isStale = () =>
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        reqSeq !== detailRequestSeqRef.current ||
+        activeAlertIdRef.current !== targetAlertId;
+
       setLoading(true);
       setError(null);
       try {
         const [freshAlert, eventsRes, historyRes, revRes] = await Promise.allSettled([
-          correlationAlertService.getAlert(alert.id, signal),
-          correlationAlertService.getAlertEvents(alert.id, { limit: 50, signal }),
-          correlationAlertService.getAlertHistory(alert.id, { limit: 50, signal }),
-          correlationAlertService.getRuleRevision(alert.rule_key, alert.rule_version, signal),
+          correlationAlertService.getAlert(targetAlertId, controller.signal),
+          correlationAlertService.getAlertEvents(targetAlertId, {
+            limit: 50,
+            signal: controller.signal,
+          }),
+          correlationAlertService.getAlertHistory(targetAlertId, {
+            limit: 50,
+            signal: controller.signal,
+          }),
+          correlationAlertService.getRuleRevision(
+            alert.rule_key,
+            alert.rule_version,
+            controller.signal
+          ),
         ]);
 
-        if (signal?.aborted) return;
+        if (isStale()) return;
 
         if (freshAlert.status === 'fulfilled') {
           onAlertUpdated(freshAlert.value);
@@ -155,31 +198,59 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
           setEvents(eventsRes.value.items ?? []);
           setEventsNextCursor(eventsRes.value.next_cursor ?? null);
           setEventsHasMore(Boolean(eventsRes.value.has_more));
+        } else {
+          setEvents([]);
+          setEventsNextCursor(null);
+          setEventsHasMore(false);
         }
         if (historyRes.status === 'fulfilled') {
           setHistory(historyRes.value.items ?? []);
+        } else {
+          setHistory([]);
         }
         if (revRes.status === 'fulfilled') {
           setRuleRevision(revRes.value);
+        } else {
+          setRuleRevision(null);
         }
-        if (eventsRes.status === 'rejected' && historyRes.status === 'rejected') {
-          setError('Không thể tải chi tiết sự kiện và lịch sử cảnh báo.');
+
+        const rejectedErrors: ClassifiedApiError[] = [];
+        for (const res of [eventsRes, historyRes, freshAlert, revRes]) {
+          if (res.status === 'rejected') {
+            const classified = classifyApiError(res.reason);
+            if (classified.kind !== 'canceled') {
+              rejectedErrors.push(classified);
+            }
+          }
+        }
+        if (rejectedErrors.length > 0) {
+          const authErr = rejectedErrors.find(
+            (e) => e.kind === 'unauthorized' || e.kind === 'forbidden'
+          );
+          setError(authErr ?? rejectedErrors[0]);
         }
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!isStale()) {
+          setLoading(false);
+          if (detailAbortRef.current === controller) {
+            detailAbortRef.current = null;
+          }
+        }
       }
     },
     [alert.id, alert.rule_key, alert.rule_version, onAlertUpdated]
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    queueMicrotask(() => {
-      if (!controller.signal.aborted) {
-        void loadDetailData(controller.signal);
+    const timer = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        void loadDetailData();
       }
-    });
-    return () => controller.abort();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      detailAbortRef.current?.abort();
+    };
   }, [loadDetailData]);
 
   useEffect(() => {
@@ -200,9 +271,10 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
       setEventsNextCursor(res.next_cursor ?? null);
       setEventsHasMore(Boolean(res.has_more));
     } catch (err) {
+      if (isRequestCanceled(err)) return;
       setActionFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Không tải thêm được sự kiện.',
+        text: classifyApiError(err).message,
       });
     } finally {
       setLoadingMoreEvents(false);
@@ -234,9 +306,7 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
       });
       await loadDetailData();
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : `Thao tác ${action.toUpperCase()} thất bại.`;
-      setActionFeedback({ type: 'error', text: message });
+      setActionFeedback({ type: 'error', text: classifyApiError(err).message });
     } finally {
       setActionLoading(null);
     }
@@ -371,7 +441,10 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
             </span>
           </div>
 
-          <h3 className="text-lg font-bold text-white">{alert.incident_name || alert.rule_key}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <DataSourceBadge mode="api" />
+            <h3 className="text-lg font-bold text-white">{alert.incident_name || alert.rule_key}</h3>
+          </div>
           <p className="text-xs font-mono text-slate-400">ID: {alert.id}</p>
         </div>
 
@@ -546,9 +619,12 @@ export const AlertCorrelationDetail: React.FC<AlertCorrelationDetailProps> = ({
         )}
 
         {error && (
-          <div className="p-3 rounded-lg text-xs bg-rose-500/15 border border-rose-500/30 text-rose-300">
-            {error}
-          </div>
+          <ApiErrorBanner
+            kind={error.kind}
+            status={error.status}
+            message={error.message}
+            onRetry={() => void loadDetailData()}
+          />
         )}
 
         {/* Sub-tabs */}

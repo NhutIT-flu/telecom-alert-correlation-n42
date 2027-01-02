@@ -7,10 +7,16 @@ import type { AlertStatisticsResponse } from '../types/statistics';
 import type { DeviceRecord, PipelineHealthSnapshot } from '../types/correlation';
 import type { AlertEvent } from '../types';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
-import { formatApiErrorLabel } from '../services/api';
+import { ApiErrorBanner, DataSourceBadge } from '../components/common';
+import {
+  classifyApiError,
+  formatApiErrorLabel,
+  type ClassifiedApiError,
+} from '../services/api';
 
 export const DeviceStatsPage: React.FC = () => {
   const [stats, setStats] = useState<AlertStatisticsResponse | null>(null);
+  const [statsError, setStatsError] = useState<ClassifiedApiError | null>(null);
   const [health, setHealth] = useState<PipelineHealthSnapshot | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
@@ -19,7 +25,7 @@ export const DeviceStatsPage: React.FC = () => {
   const [eventsTruncated, setEventsTruncated] = useState<boolean>(false);
   const [eventsError, setEventsError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ClassifiedApiError | null>(null);
 
   const fetchAllEvents24h = useCallback(
     async (from: string, to: string, signal?: AbortSignal) => {
@@ -52,6 +58,7 @@ export const DeviceStatsPage: React.FC = () => {
   const loadStats = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
+    setStatsError(null);
     setEventsError(null);
     setHealthError(null);
     setDevicesError(null);
@@ -73,6 +80,7 @@ export const DeviceStatsPage: React.FC = () => {
         setStats(statsRes.value);
       } else {
         setStats(null);
+        setStatsError(classifyApiError(statsRes.reason));
       }
 
       if (healthRes.status === 'fulfilled') {
@@ -95,7 +103,12 @@ export const DeviceStatsPage: React.FC = () => {
       } else {
         setRecentEvents([]);
         setEventsTruncated(false);
-        setEventsError('Không thể tải dữ liệu sự kiện 24h để thống kê Vendor.');
+        const evErr = classifyApiError(eventsRes.reason);
+        setEventsError(
+          evErr.kind === 'forbidden' || evErr.kind === 'unauthorized'
+            ? evErr.message
+            : `Không thể tải dữ liệu sự kiện 24h để thống kê Vendor. (${evErr.message})`
+        );
       }
 
       if (
@@ -103,7 +116,8 @@ export const DeviceStatsPage: React.FC = () => {
         healthRes.status === 'rejected' &&
         devicesRes.status === 'rejected'
       ) {
-        setError('Không thể kết nối API thống kê & pipeline.');
+        const primaryErr = classifyApiError(statsRes.reason);
+        setError(primaryErr);
       }
     } finally {
       if (!signal?.aborted) setLoading(false);
@@ -141,9 +155,10 @@ export const DeviceStatsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white flex items-center space-x-2">
+          <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
             <BarChart3 className="w-5 h-5 text-cyan-400" />
             <span>Thống kê thiết bị &amp; Phân loại viễn thông</span>
+            <DataSourceBadge mode="api" />
           </h2>
           <p className="text-sm text-slate-400">
             Nguồn dữ liệu API Lab. Số liệu sự kiện 24h từ <code className="text-slate-300">/api/v1/statistics/events</code>
@@ -163,11 +178,30 @@ export const DeviceStatsPage: React.FC = () => {
         </button>
       </div>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
-          {error}
-        </div>
-      )}
+      {error ? (
+        <ApiErrorBanner
+          kind={error.kind}
+          status={error.status}
+          message={error.message}
+          onRetry={() => void loadStats()}
+        />
+      ) : statsError ? (
+        <ApiErrorBanner
+          kind={statsError.kind}
+          status={statsError.status}
+          title={
+            statsError.kind === 'forbidden'
+              ? 'Chưa được cấp quyền xem thống kê 24h (HTTP 403)'
+              : statsError.kind === 'unauthorized'
+                ? 'Yêu cầu xác thực để xem thống kê 24h (HTTP 401)'
+                : statsError.kind === 'timeout'
+                  ? 'Quá thời gian chờ tải thống kê 24h'
+                  : 'Không thể tải số liệu thống kê 24h'
+          }
+          message={statsError.message}
+          onRetry={() => void loadStats()}
+        />
+      ) : null}
 
       {/* Real-time Chart.js Component */}
       <AlertStatisticsChart sourceMode="api" />

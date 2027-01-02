@@ -11,9 +11,10 @@ import {
   type Plugin,
 } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Clock, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAlertStatistics } from '../hooks/useAlertStatistics';
 import type { DataSourceMode } from '../hooks/useAlertEvents';
+import { DataSourceBadge } from './common/DataSourceBadge';
 import {
   SEVERITY_META,
   SEVERITY_ORDER,
@@ -113,12 +114,13 @@ export function AlertStatisticsChart({
     };
   }, [bucket, rangeKey]);
 
-  const { data, isLoading, error, lastUpdated, refetch } = useAlertStatistics({
-    filterKey: `${rangeKey}:${bucket}`,
-    buildQuery,
-    sourceMode,
-    refreshIntervalMs: 30_000,
-  });
+  const { data, isLoading, error, errorKind, errorStatus, lastUpdated, refetch } =
+    useAlertStatistics({
+      filterKey: `${rangeKey}:${bucket}`,
+      buildQuery,
+      sourceMode,
+      refreshIntervalMs: 30_000,
+    });
 
   const bucketOptions = BUCKET_OPTIONS_BY_RANGE[rangeKey];
 
@@ -224,9 +226,12 @@ export function AlertStatisticsChart({
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-zinc-100">
-            Thống kê cảnh báo theo thời gian
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold text-zinc-100">
+              Thống kê cảnh báo theo thời gian
+            </h2>
+            <DataSourceBadge mode="api" />
+          </div>
           <p className="text-xs text-zinc-400">
             {lastUpdated
               ? `Cập nhật lúc ${formatTimeLabel(lastUpdated)}`
@@ -289,17 +294,61 @@ export function AlertStatisticsChart({
       {error ? (
         <div
           role="alert"
-          className="flex h-64 flex-col items-center justify-center gap-2 rounded-lg border border-red-900/60 bg-red-950/40 p-4 text-center"
+          className={`flex h-64 flex-col items-center justify-center gap-2 rounded-lg border p-4 text-center ${
+            errorKind === 'forbidden' || errorKind === 'unauthorized' || errorStatus === 401 || errorStatus === 403
+              ? 'border-amber-900/60 bg-amber-950/35'
+              : errorKind === 'timeout'
+                ? 'border-orange-900/60 bg-orange-950/35'
+                : 'border-red-900/60 bg-red-950/40'
+          }`}
         >
-          <AlertTriangle className="h-6 w-6 text-red-400" />
-          <p className="text-sm font-medium text-red-200">
-            Không thể tải biểu đồ thống kê
+          {errorKind === 'forbidden' || errorStatus === 403 ? (
+            <Lock className="h-6 w-6 text-amber-400" />
+          ) : errorKind === 'unauthorized' || errorStatus === 401 ? (
+            <ShieldAlert className="h-6 w-6 text-amber-400" />
+          ) : errorKind === 'timeout' ? (
+            <Clock className="h-6 w-6 text-orange-400" />
+          ) : (
+            <AlertTriangle className="h-6 w-6 text-red-400" />
+          )}
+          <p
+            className={`text-sm font-medium ${
+              errorKind === 'forbidden' || errorKind === 'unauthorized' || errorStatus === 401 || errorStatus === 403
+                ? 'text-amber-200'
+                : errorKind === 'timeout'
+                  ? 'text-orange-200'
+                  : 'text-red-200'
+            }`}
+          >
+            {errorKind === 'forbidden' || errorStatus === 403
+              ? 'Chưa được cấp quyền xem biểu đồ thống kê (HTTP 403)'
+              : errorKind === 'unauthorized' || errorStatus === 401
+                ? 'Yêu cầu xác thực để xem biểu đồ thống kê (HTTP 401)'
+                : errorKind === 'timeout'
+                  ? 'Yêu cầu thống kê quá thời gian chờ (25 giây)'
+                  : 'Không thể tải biểu đồ thống kê'}
           </p>
-          <p className="text-xs text-red-300">{error}</p>
+          <p
+            className={`max-w-md text-xs ${
+              errorKind === 'forbidden' || errorKind === 'unauthorized' || errorStatus === 401 || errorStatus === 403
+                ? 'text-amber-300/90'
+                : errorKind === 'timeout'
+                  ? 'text-orange-300/90'
+                  : 'text-red-300'
+            }`}
+          >
+            {error}
+          </p>
           <button
             type="button"
             onClick={handleRefresh}
-            className="mt-1 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 focus:outline-none focus:ring-2 focus:ring-red-400"
+            className={`mt-1 rounded-md px-3 py-1.5 text-xs font-medium text-white focus:outline-none focus:ring-2 ${
+              errorKind === 'forbidden' || errorKind === 'unauthorized' || errorStatus === 401 || errorStatus === 403
+                ? 'bg-amber-600 hover:bg-amber-500 focus:ring-amber-400'
+                : errorKind === 'timeout'
+                  ? 'bg-orange-600 hover:bg-orange-500 focus:ring-orange-400'
+                  : 'bg-red-600 hover:bg-red-500 focus:ring-red-400'
+            }`}
           >
             Thử lại
           </button>

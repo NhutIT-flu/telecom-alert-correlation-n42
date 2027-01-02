@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AxiosError } from 'axios';
 import { alertService, buildEventStreamUrl, mapEventViewToAlertEvent, notifyUnauthorized } from '../services';
+import { classifyApiError, type ApiErrorKind } from '../services/api';
 import { DEFAULT_FILTER_CRITERIA } from '../types';
 import type { AlertEvent, EventView, FilterCriteria } from '../types';
 
@@ -18,6 +19,8 @@ export interface UseAlertEventsState {
   events: AlertEvent[];
   loading: boolean;
   error: string | null;
+  errorKind: ApiErrorKind | null;
+  errorStatus: number | null;
   sourceMode: DataSourceMode;
   activeSource: 'api';
   /** Bộ lọc đang chỉnh sửa trên UI */
@@ -109,6 +112,13 @@ export function useAlertEvents(
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<ApiErrorKind | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const clearError = useCallback(() => {
+    setError(null);
+    setErrorKind(null);
+    setErrorStatus(null);
+  }, []);
   const [sourceMode, setSourceModeState] = useState<DataSourceMode>(initialMode);
   const [activeSource, setActiveSource] = useState<'api'>('api');
 
@@ -501,7 +511,7 @@ export function useAlertEvents(
         setHasNextPage(result.hasMore);
         setTotalMatched(result.totalMatched);
         setActiveSource(result.source);
-        setError(null);
+        clearError();
         setLoading(false);
 
         if (result.source === 'api') {
@@ -520,14 +530,20 @@ export function useAlertEvents(
         if (currentCursor !== null && isCursorFilterMismatchError(err)) {
           setCurrentCursor(null);
           setCursorStack([]);
-          setError(null);
+          clearError();
           setLoading(true);
           return;
         }
 
-        const message =
-          err instanceof Error ? err.message : 'Lỗi không xác định khi truy vấn sự kiện.';
-        setError(message);
+        seenKeysRef.current.clear();
+        setEvents([]);
+        setNextCursor(null);
+        setHasNextPage(false);
+        setTotalMatched(null);
+        const classified = classifyApiError(err);
+        setError(classified.message);
+        setErrorKind(classified.kind);
+        setErrorStatus(classified.status ?? null);
         setLoading(false);
       }
     };
@@ -550,11 +566,16 @@ export function useAlertEvents(
         eventSourceRef.current = null;
       }
     };
-  }, [appliedCriteria, currentCursor, cursorStack.length, pageSize, sourceMode, reloadNonce, syncPage1Snapshot]);
+  }, [appliedCriteria, currentCursor, cursorStack.length, pageSize, sourceMode, reloadNonce, syncPage1Snapshot, clearError]);
 
   const applyFilters = useCallback(() => {
     setLoading(true);
-    setError(null);
+    clearError();
+    seenKeysRef.current.clear();
+    setEvents([]);
+    setNextCursor(null);
+    setHasNextPage(false);
+    setTotalMatched(null);
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(filterCriteria, sourceMode);
@@ -562,11 +583,16 @@ export function useAlertEvents(
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [filterCriteria, lockTimeWindow, sourceMode]);
+  }, [filterCriteria, lockTimeWindow, sourceMode, clearError]);
 
   const resetFilters = useCallback(() => {
     setLoading(true);
-    setError(null);
+    clearError();
+    seenKeysRef.current.clear();
+    setEvents([]);
+    setNextCursor(null);
+    setHasNextPage(false);
+    setTotalMatched(null);
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(DEFAULT_FILTER_CRITERIA, sourceMode);
@@ -575,12 +601,17 @@ export function useAlertEvents(
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [lockTimeWindow, sourceMode]);
+  }, [lockTimeWindow, sourceMode, clearError]);
 
   const setPageSize = useCallback((size: number) => {
     if (loading) return;
     setLoading(true);
-    setError(null);
+    clearError();
+    seenKeysRef.current.clear();
+    setEvents([]);
+    setNextCursor(null);
+    setHasNextPage(false);
+    setTotalMatched(null);
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
     lockedCriteriaRef.current = lockTimeWindow(appliedCriteria, sourceMode);
@@ -588,7 +619,7 @@ export function useAlertEvents(
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [appliedCriteria, loading, lockTimeWindow, sourceMode]);
+  }, [appliedCriteria, loading, lockTimeWindow, sourceMode, clearError]);
 
   const goToNextPage = useCallback(() => {
     if (loading || !hasNextPage || !nextCursor) return;
@@ -598,11 +629,13 @@ export function useAlertEvents(
         pageSyncTimerRef.current = null;
       }
       setLoading(true);
-      setError(null);
+      clearError();
       const activeSync = pageSyncPromiseRef.current ?? syncPage1Snapshot();
       void activeSync.then((syncResult) => {
         if (!syncResult.ok) {
           setError('Không thể đồng bộ con trỏ phân trang mới nhất từ API. Vui lòng thử lại.');
+          setErrorKind('unknown');
+          setErrorStatus(null);
           setLoading(false);
           return;
         }
@@ -616,23 +649,23 @@ export function useAlertEvents(
       return;
     }
     setLoading(true);
-    setError(null);
+    clearError();
     setCursorStack((prev) => [...prev, currentCursor]);
     setCurrentCursor(nextCursor);
-  }, [currentCursor, hasNextPage, loading, nextCursor, syncPage1Snapshot]);
+  }, [currentCursor, hasNextPage, loading, nextCursor, syncPage1Snapshot, clearError]);
 
   const goToPrevPage = useCallback(() => {
     if (loading || cursorStack.length === 0) return;
     const prevCursor = cursorStack[cursorStack.length - 1];
     setLoading(true);
-    setError(null);
+    clearError();
     setCursorStack((prev) => prev.slice(0, -1));
     setCurrentCursor(prevCursor ?? null);
-  }, [cursorStack, loading]);
+  }, [cursorStack, loading, clearError]);
 
   const setSourceMode = useCallback((mode: DataSourceMode) => {
     setLoading(true);
-    setError(null);
+    clearError();
     streamCursorRef.current = null;
     reconnectAttemptRef.current = 0;
 
@@ -652,14 +685,14 @@ export function useAlertEvents(
     setCurrentCursor(null);
     setCursorStack([]);
     setReloadNonce((n) => n + 1);
-  }, [appliedCriteria, filterCriteria.severity, lockTimeWindow]);
+  }, [appliedCriteria, filterCriteria.severity, lockTimeWindow, clearError]);
 
   const retry = useCallback(() => {
     // Giữ nguyên bộ lọc và con trỏ hiện hành khi thử lại
     setLoading(true);
-    setError(null);
+    clearError();
     setReloadNonce((n) => n + 1);
-  }, []);
+  }, [clearError]);
 
   const toggleSsePaused = useCallback(() => {
     setSsePaused((prev) => {
@@ -696,6 +729,8 @@ export function useAlertEvents(
       events,
       loading,
       error,
+      errorKind,
+      errorStatus,
       sourceMode,
       activeSource,
       filterCriteria,
