@@ -1,0 +1,349 @@
+{
+  "ticket": "N42-110",
+  "git_base_sha": "e773ffd",
+  "stage": "stage2_real_pnetlab",
+  "captured_at_utc": "2026-12-23T11:11:57.324238+00:00",
+  "relay_note": "Both PNETLab routers forwarded via shared Tailscale relay (<PNETLAB_RELAY_TAILSCALE>:5514) and local demux forwarder preserving 100% raw payload (127.0.0.1=n42-11-xrv, 127.0.0.2=n42-11-jvrr).",
+  "devices": [
+    {
+      "device_id": "0eecb813-41f2-4eac-be66-a96f36a5a4c2",
+      "hostname": "n42-11-jvrr",
+      "status": "active",
+      "vendor": "juniper",
+      "description": "PNETLab Juniper JVRR (em0=192.168.79.172, em1=10.10.10.2)",
+      "allowed_ips": [
+        "127.0.0.2",
+        "192.168.79.172"
+      ],
+      "channels": [
+        "udp"
+      ],
+      "token_prefix": "n42_dev_U66k",
+      "time_policy": {
+        "timezone_name": "UTC",
+        "reference_year": 2026,
+        "clock_margin_ms": 500,
+        "clock_verified": true,
+        "verified_until": null
+      },
+      "interface_layer": "physical",
+      "created_at": "2026-12-23T11:03:27.081462Z",
+      "updated_at": "2026-12-23T11:03:27.089997Z"
+    },
+    {
+      "device_id": "d091ae59-c5b3-4152-9650-4b15ba9a1c7b",
+      "hostname": "n42-11-xrv",
+      "status": "active",
+      "vendor": "cisco",
+      "description": "PNETLab Cisco IOS XRv (MgmtEth0/0/CPU0/0=192.168.79.171, Gi0/0/0/0=10.10.10.1)",
+      "allowed_ips": [
+        "127.0.0.1",
+        "192.168.79.171"
+      ],
+      "channels": [
+        "udp"
+      ],
+      "token_prefix": "n42_dev_wvta",
+      "time_policy": {
+        "timezone_name": "UTC",
+        "reference_year": 2026,
+        "clock_margin_ms": 500,
+        "clock_verified": true,
+        "verified_until": null
+      },
+      "interface_layer": "physical",
+      "created_at": "2026-12-23T11:03:26.997045Z",
+      "updated_at": "2026-12-23T11:03:27.008380Z"
+    }
+  ],
+  "pipeline_health": {
+    "state": "running",
+    "queue_depth": 0,
+    "in_flight": false,
+    "recovery_complete": true,
+    "coverage_gap": true,
+    "last_error": null,
+    "coverage_state": "unsafe",
+    "raw_committed": 549,
+    "normalized_success": 109,
+    "normalized_partial": 0,
+    "normalized_failed": 440,
+    "db_retries": 0,
+    "shutdown_uncommitted": 0,
+    "device_registry": {
+      "active_devices": 2,
+      "disabled_devices": 0,
+      "active_udp_ips": 4,
+      "last_refreshed_at": "2026-12-23T11:11:53.129919+00:00",
+      "snapshot_age_seconds": 3.9444421000080183,
+      "max_stale_seconds": 30.0,
+      "status": "fresh",
+      "last_refresh_error_at": null,
+      "refresh_errors": 0
+    },
+    "udp_auth": {
+      "allowlist_enabled": true,
+      "rejected_unregistered_ip": 0,
+      "rejected_disabled_device": 0,
+      "recent_rejected_sources": []
+    }
+  },
+  "raw_summary_by_source": [
+    {
+      "source_ip": "127.0.0.1",
+      "parse_status": "success",
+      "cnt": 8
+    },
+    {
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "cnt": 440
+    },
+    {
+      "source_ip": "127.0.0.2",
+      "parse_status": "success",
+      "cnt": 101
+    }
+  ],
+  "real_pnetlab_link_events": [
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "e3d2e955-4213-4caa-ae95-01edaedb2983",
+      "raw_sha256": "56b6ba2a1a8b566c46fec0b399d20316eb33f9e16dfe565d4d4683b9137783fe",
+      "event_locator": {
+        "id": "e3d2e955-4213-4caa-ae95-01edaedb2983",
+        "received_at": "2026-12-23T11:06:57.616179+00:00"
+      },
+      "creator_raw_id_matches": true,
+      "event_time": "2026-12-23T11:03:51.252000+00:00",
+      "time_status": "inferred",
+      "device_id": "d091ae59-c5b3-4152-9650-4b15ba9a1c7b",
+      "source_ip": "127.0.0.1",
+      "hostname": "n42-11-xrv",
+      "vendor": "cisco",
+      "correlation_scope": "live",
+      "normalization_status": "success",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "DOWN",
+      "interface_layer": "physical",
+      "raw_api_drilldown_status": 200,
+      "raw_api_is_creator": true,
+      "raw_payload": "<189>39: n42-11-xrv RP/0/0/CPU0:Dec 23 11:03:51.252 : ifmgr[228]: %PKT_INFRA-LINK-5-CHANGED : Interface GigabitEthernet0/0/0/0, changed state to Administratively Down \n"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "e5e62742-b21a-4251-85b3-6833a659244f",
+      "raw_sha256": "4f8fca32020b90e374458ff1954b4fab40be58cd24a35224839ae7bfb84a4b56",
+      "event_locator": {
+        "id": "e5e62742-b21a-4251-85b3-6833a659244f",
+        "received_at": "2026-12-23T11:07:35.350791+00:00"
+      },
+      "creator_raw_id_matches": true,
+      "event_time": "2026-12-23T11:04:29.010000+00:00",
+      "time_status": "inferred",
+      "device_id": "d091ae59-c5b3-4152-9650-4b15ba9a1c7b",
+      "source_ip": "127.0.0.1",
+      "hostname": "n42-11-xrv",
+      "vendor": "cisco",
+      "correlation_scope": "live",
+      "normalization_status": "success",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "DOWN",
+      "interface_layer": "physical",
+      "raw_api_drilldown_status": 200,
+      "raw_api_is_creator": true,
+      "raw_payload": "<187>41: n42-11-xrv RP/0/0/CPU0:Dec 23 11:04:29.010 : ifmgr[228]: %PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Down \n"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "43887ae0-94f7-4556-b211-48609d3fa9d3",
+      "raw_sha256": "40452c6ba18369790029648fb73377fa80c3c50f1cb84786d0fb5b2b92f62f7d",
+      "event_locator": {
+        "id": "43887ae0-94f7-4556-b211-48609d3fa9d3",
+        "received_at": "2026-12-23T11:07:35.441135+00:00"
+      },
+      "creator_raw_id_matches": true,
+      "event_time": "2026-12-23T11:04:29.010000+00:00",
+      "time_status": "inferred",
+      "device_id": "d091ae59-c5b3-4152-9650-4b15ba9a1c7b",
+      "source_ip": "127.0.0.1",
+      "hostname": "n42-11-xrv",
+      "vendor": "cisco",
+      "correlation_scope": "live",
+      "normalization_status": "success",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "DOWN",
+      "interface_layer": "physical",
+      "raw_api_drilldown_status": 200,
+      "raw_api_is_creator": true,
+      "raw_payload": "<189>42: n42-11-xrv RP/0/0/CPU0:Dec 23 11:04:29.010 : ifmgr[228]: %PKT_INFRA-LINEPROTO-5-UPDOWN : Line protocol on Interface GigabitEthernet0/0/0/0, changed state to Down \n"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "a2cca120-fa85-4093-af41-68ad6b3bc196",
+      "raw_sha256": "c13ee7016451ca51a202600d98813179dd8d50fe7a005220292854ae57f618ff",
+      "event_locator": {
+        "id": "a2cca120-fa85-4093-af41-68ad6b3bc196",
+        "received_at": "2026-12-23T11:07:35.568412+00:00"
+      },
+      "creator_raw_id_matches": true,
+      "event_time": "2026-12-23T11:04:29.050000+00:00",
+      "time_status": "inferred",
+      "device_id": "d091ae59-c5b3-4152-9650-4b15ba9a1c7b",
+      "source_ip": "127.0.0.1",
+      "hostname": "n42-11-xrv",
+      "vendor": "cisco",
+      "correlation_scope": "live",
+      "normalization_status": "success",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "UP",
+      "interface_layer": "physical",
+      "raw_api_drilldown_status": 200,
+      "raw_api_is_creator": true,
+      "raw_payload": "<187>43: n42-11-xrv RP/0/0/CPU0:Dec 23 11:04:29.050 : ifmgr[228]: %PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Up \n"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "a645aa2c-ef41-4858-9123-87993e4f5dcc",
+      "raw_sha256": "dfbbb3ee591588801b9dc1cd429d4f295f00bca0f5df6a8ece5bf1d8feabbb9e",
+      "event_locator": {
+        "id": "a645aa2c-ef41-4858-9123-87993e4f5dcc",
+        "received_at": "2026-12-23T11:07:35.644005+00:00"
+      },
+      "creator_raw_id_matches": true,
+      "event_time": "2026-12-23T11:04:29.050000+00:00",
+      "time_status": "inferred",
+      "device_id": "d091ae59-c5b3-4152-9650-4b15ba9a1c7b",
+      "source_ip": "127.0.0.1",
+      "hostname": "n42-11-xrv",
+      "vendor": "cisco",
+      "correlation_scope": "live",
+      "normalization_status": "success",
+      "interface_name": "GigabitEthernet0/0/0/0",
+      "interface_state": "UP",
+      "interface_layer": "physical",
+      "raw_api_drilldown_status": 200,
+      "raw_api_is_creator": true,
+      "raw_payload": "<189>44: n42-11-xrv RP/0/0/CPU0:Dec 23 11:04:29.050 : ifmgr[228]: %PKT_INFRA-LINEPROTO-5-UPDOWN : Line protocol on Interface GigabitEthernet0/0/0/0, changed state to Up \n"
+    }
+  ],
+  "real_pnetlab_jvrr_raw_samples": [
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "fc9f0ab0-293a-47f4-8d33-357f912cf8c6",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:09:17.227376+00:00",
+      "raw_payload": "<182>Dec 23 11:09:18 n42-11-jvrr mgd[21555]: %CHANGE-6-UI_CFG_AUDIT_SET: User 'root' set: [interfaces em1] unconfigured -- \"disable\""
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "a4d54160-ebb2-43b8-b40a-899211a055d7",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:09:17.227720+00:00",
+      "raw_payload": "<190>Dec 23 11:09:18 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_CMDLINE_READ_LINE: User 'root', command 'set interfaces em1 disable '"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "8ae2b56f-b3bf-4aa9-a823-a4a257c96e3a",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:09:23.295167+00:00",
+      "raw_payload": "<190>Dec 23 11:09:24 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_CHILD_START: Starting child '/usr/sbin/mib2d'"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "36b5eeb5-edcc-4027-be2b-2e4ad348dada",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:09:23.388963+00:00",
+      "raw_payload": "<190>Dec 23 11:09:24 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_CHILD_STATUS: Cleanup child '/usr/sbin/mib2d', PID 23160, status 0"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "417edf7a-8013-4cce-b424-ef3afc95a374",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:09:24.862221+00:00",
+      "raw_payload": "<190>Dec 23 11:09:25 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_COMMIT_PROGRESS: Commit operation in progress:  notifying mib2d(18)"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "6e3a58a6-4762-4928-9771-189474fad36e",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:10:13.819533+00:00",
+      "raw_payload": "<190>Dec 23 11:10:14 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_CMDLINE_READ_LINE: User 'root', command 'delete interfaces em1 disable '"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "8ee24d87-7ade-45b5-8438-f2d05dcaf2f9",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:10:13.820045+00:00",
+      "raw_payload": "<182>Dec 23 11:10:14 n42-11-jvrr mgd[21555]: %CHANGE-6-UI_CFG_AUDIT_OTHER: User 'root' delete: [interfaces em1] \"disable"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "b98c215a-aed1-40a8-ba2f-72523789cef8",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:10:17.281884+00:00",
+      "raw_payload": "<190>Dec 23 11:10:18 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_CHILD_START: Starting child '/usr/sbin/mib2d'"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "c2dab50a-222e-4d2f-9b1e-c47a39480248",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:10:17.346162+00:00",
+      "raw_payload": "<190>Dec 23 11:10:18 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_CHILD_STATUS: Cleanup child '/usr/sbin/mib2d', PID 23225, status 0"
+    },
+    {
+      "source_type": "real_pnetlab",
+      "raw_id": "2ea01fd2-f8ea-4ee1-bc5d-2c0588f3ba6a",
+      "source_ip": "127.0.0.2",
+      "parse_status": "failed",
+      "parse_error": "unsupported_format",
+      "received_at": "2026-12-23T11:10:18.521081+00:00",
+      "raw_payload": "<190>Dec 23 11:10:19 n42-11-jvrr mgd[21555]: %INTERACT-6-UI_COMMIT_PROGRESS: Commit operation in progress:  notifying mib2d(18)"
+    }
+  ],
+  "real_pnetlab_jvrr_rfc3164_success_samples": [
+    {
+      "ev_id": "9e03f7af-680d-43f2-a171-a57b8aca0f7a",
+      "vendor": "unknown",
+      "category": "unknown",
+      "event_type": null,
+      "normalization_status": "success",
+      "raw_payload": "<78>Dec 23 11:05:00 n42-11-jvrr /usr/sbin/cron[23131]: %CRON-6: (root) CMD (   /usr/libexec/atrun)"
+    },
+    {
+      "ev_id": "f4d5f1d8-1f21-4a8c-825a-fd64525ff100",
+      "vendor": "unknown",
+      "category": "unknown",
+      "event_type": null,
+      "normalization_status": "success",
+      "raw_payload": "<78>Dec 23 11:05:00 n42-11-jvrr /usr/sbin/cron[23130]: %CRON-6: (root) MAIL (mailed 39 bytes of output but got status 0x0001 )"
+    },
+    {
+      "ev_id": "e101c3a5-4d6d-4380-9482-6076a14527c9",
+      "vendor": "unknown",
+      "category": "unknown",
+      "event_type": null,
+      "normalization_status": "success",
+      "raw_payload": "<38>Dec 23 11:09:23 n42-11-jvrr jlaunchd[21284]: %AUTH-6: Registered PID 23154(disk-monitoring): exec_command"
+    }
+  ],
+  "jvrr_limitation": "PNETLab JVRR node (Junos 23.4R2-S3.9 vRR, control-plane only without PFE) keeps em1 operational status down; disable/enable triggers mgd/mib2d notification logs captured in raw_syslogs, and OS background logs (cron/smartd/etc.) parse via RFC3164 with event_type=null (0 real interface_state_change events). Juniper SNMP_TRAP_LINK_DOWN/UP events are validated via N42-68 fixture in Stage 1 manifest."
+}
